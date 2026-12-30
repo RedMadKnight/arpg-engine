@@ -196,6 +196,17 @@ bool parse_weather(const uint8_t *data, size_t size, const std::string &build, W
 		const float tick = 1.0f / 60.0f;
 		out.flags = v.u32(r + 12, "dwFlags");
 		out.duration = v.i32(r + 120, "dwWeatherDuration") * tick;
+		out.wind_duration = v.i32(r + 16, "dwWindDuration") * tick;
+		for (int k = 0; k < 2; k++) {
+			View path = v.pair_data(v.pair(r + (k == 0 ? 64 : 112), "wind nodes"), "wind nodes");
+			for (uint64_t i = 0; i + 28 <= path.size; i += 28) {
+				std::array<float, 7> n;
+				for (uint64_t f = 0; f < 7; f++) {
+					n[f] = path.f32(i + 4 * f);
+				}
+				(k == 0 ? out.wind : out.wind_local).push_back(n);
+			}
+		}
 		View nodes = v.pair_data(v.pair(r + 168, "intensity nodes"), "intensity nodes");
 		for (uint64_t i = 0; i + NODE_SIZE <= nodes.size; i += NODE_SIZE) {
 			PathNode n;

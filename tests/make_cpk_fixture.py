@@ -688,7 +688,11 @@ def switch_snd() -> bytes:
     struct.pack_into("<I", out, 0x1C, 0x200)
     struct.pack_into("<3fi", out, 0x24, 10.0, 100.0, 1.0, 3)
     struct.pack_into("<f", out, 0x3C, -5.0)
-    struct.pack_into("<i", out, 0x9C, 12)
+    struct.pack_into("<2i", out, 0x98, 120, 12)
+    fx = bytearray(264)  # a high pass, 90 Hz + up to 30
+    struct.pack_into("<2i2f", fx, 0, 5, 0, 90.0, 30.0)
+    struct.pack_into("<f", fx, 24, 1.0)
+    struct.pack_into("<2I", out, 0x80, *_put(out, bytes(fx)))
     rec = bytearray(64)
     struct.pack_into("<iII4f", rec, 0, 110, BELL_HASH, 100, -6.0, 6.0, -1.0, 2.0)
     struct.pack_into("<i", rec, 0x34, 6)

@@ -28,7 +28,9 @@
 ## are 0); the world's Environment far plane cap on the game's camera (start); its height fog
 ## (_height_fog: height_fog.gdshader on the camera) from Height Fog Start (none) down to Height Fog
 ## End (all), a set without one (both 0) fading it (ours: the unfogged defaults are not read).
-## Not done: the skybox actor and the random weathers a weather lists. Ours: the fog's strength (FOG_MOST) and the blending, and that
+## Its wind (_blow) goes to the cloth and the foliage; its sky actor (_put_sky) stands round the hero; in Adventure
+## Mode the weather shown is one of those it lists as its random ones (_variant); in the cold ones people's
+## breath shows (_breathe). Not done: rain's ripples, its local wind path. Ours: the fog's strength (FOG_MOST) and the blending, and that
 ## a weather shown stays at least MIN_HOLD seconds: a script's change asked for sooner waits (the
 ## last one asked wins; asking for the weather shown drops it), the same weather is not restarted.
 extends Node
@@ -40,6 +42,7 @@ const MIN_HOLD := 90.0          # seconds a weather shown stays before a script'
 var main: Node = null
 var info := {}                  # the weather shown: weather_info
 var file := ""
+var shown := ""                 # what is shown for it: itself, or one of its random ones (_variant)
 var starting := false
 var world := ""                 # the shown world's name ("trOUT_Town")
 var world_weather := ""         # the world's own weather file
@@ -60,10 +63,18 @@ var place_wait := 0.0
 var pending := ""               # a script's weather waiting for MIN_HOLD to pass
 var has_pending := false
 var scripted := false           # the base shown is a script's
+var variants := randi()         # what a game's pick among the random weathers is made of (_variant)
+var wind := Vector3.ZERO        # the wind now, units a second, in the world's space (y up)
+var sky: Node3D = null          # the weather's sky actor
+var breath_at := 0.0
 var blend := 1.0                # how far the weather shown has come from the one before it
 var left := {}                  # what that one showed as it went: {fogged, colour, span, band, alt, az, shadow}
 var seen := {}                  # the same of now
 const BLEND_FRAMES := 60.0      # flBlendApproachSpeed is a share of the way a frame (ours: of 60 a second)
+
+
+func new_game() -> void:
+	variants = randi()
 
 
 func start(g: Object, w: Dictionary, world_name: String, its: String) -> void:
@@ -131,7 +142,7 @@ func _want(path: String) -> void:
 	if path == base:
 		scripted = overrides.has(world.to_lower())
 		has_pending = false  # back to the weather shown: nothing changes
-		if _due() != file:
+		if not _is_shown():
 			_show(main.call("_native_game"), _due())
 		return
 	if clock - shown_at >= MIN_HOLD:
@@ -146,8 +157,16 @@ func _set_base(path: String) -> void:
 	scripted = overrides.has(world.to_lower())
 	shown_at = clock
 	has_pending = false
-	if _due() != file:
+	if not _is_shown():
 		_show(main.call("_native_game"), _due())
+
+
+## Whether what is due is what is shown (a script's own weather is shown itself, not one of its random ones).
+func _is_shown() -> bool:
+	if _due() != file:
+		return false
+	var g: Object = main.call("_native_game")
+	return file.is_empty() or g == null or not bool(g.call("has", file)) or _variant(g, file, g.call("weather_info", file)) == shown
 
 
 ## A script's WeatherIntensityOverride on the world `name`, for `seconds`.
@@ -187,6 +206,9 @@ func _show(g: Object, path: String) -> void:
 	left = {} if starting else seen.duplicate()
 	blend = 1.0 if left.is_empty() else 0.0
 	info = g.call("weather_info", path) if g != null and not path.is_empty() and bool(g.call("has", path)) else {}
+	shown = _variant(g, path, info)
+	if shown != path:
+		info = g.call("weather_info", shown)
 	if main.get("grading") != null:
 		main.grading.call("show_look", g, info.get("grading", []), starting)
 	if info.is_empty():
@@ -195,23 +217,187 @@ func _show(g: Object, path: String) -> void:
 		_fog(false, Color.BLACK, Vector2.ZERO)
 		_no_lights()
 		return
+	_put_sky(g)
 	var part := String(info.get("particle", ""))
 	if not part.is_empty():
 		particle = _weather_particle(g, part)  # put in the world in _process
-	var sound := String(info.get("sound", ""))
-	if sound.ends_with(".snd") and main.get("audio") != null:
-		var pick: Dictionary = main.audio.call("background_pick", sound)
-		if not pick.is_empty():
-			var s: AudioStream = pick["stream"]
-			player = AudioStreamPlayer.new()
-			player.volume_db = float(pick["volume_db"])
-			player.pitch_scale = float(pick["pitch"])
-			player.bus = "Effects" if AudioServer.get_bus_index("Effects") != -1 else "Master"
-			player.stream = s
-			add_child(player)
-			player.play()
+	_put_sound()
 	next_strike = clock + _delay()
 	_apply()
+
+
+## The weather to show for one: in Adventure Mode one of those it lists as its random ones (by night, overcast..),
+## the same for the whole game and for all of its weather group, so that lands side by side match; else itself (the
+## story keeps to its own: ours, as is what the pick is made of).
+func _variant(g: Object, path: String, data: Dictionary) -> String:
+	var list: Array = (data.get("random", []) as Array).filter(func(f: String) -> bool: return not f.is_empty())
+	if list.is_empty() or not bool(main.get("adventure_mode")) or scripted and path == base:
+		return path
+	var group := int(data.get("weather_group", -1))
+	var pick := hash([variants, group if group >= 0 else hash(path)])
+	var other := String(list[pick % list.size()])
+	return other if bool(g.call("has", other)) else path
+
+
+## The weather's sky: its actor (clouds, a far city below) round the hero wherever they are (ours: the record only
+## names it), painted, without the fog and shadows.
+func _put_sky(g: Object) -> void:
+	var actor := String(info.get("skybox", ""))
+	if actor.is_empty() or not bool(g.call("has", actor)):
+		return
+	var at := shown
+	if not starting and bool(main.live_reader.call("postpone", "actor", actor, func() -> void:
+			if shown == at and sky == null:
+				_put_sky(main.call("_native_game")))):
+		return
+	var data: Dictionary = g.call("actor_info", actor)
+	sky = main.call("_world_piece", g, String(data.get("appearance", "")), data.get("looks", []), actor)
+	if sky == null:
+		return
+	sky.name = "WeatherSky"
+	for mi: MeshInstance3D in sky.find_children("*", "MeshInstance3D", true, false):
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var shader := String(mi.get_meta("shader", "")).to_lower()
+		for i in mi.mesh.get_surface_count() if mi.mesh != null else 0:
+			var worn := mi.get_active_material(i)
+			var layer: ShaderMaterial = null
+			if worn is BaseMaterial3D:
+				layer = ShaderMaterial.new()
+				layer.shader = SKY_SHADER
+				layer.set_shader_parameter("albedo_tex", (worn as BaseMaterial3D).albedo_texture)
+				layer.set_shader_parameter("whole", shader.begins_with("scene_skybox_opaque"))
+			elif worn is ShaderMaterial and (worn as ShaderMaterial).shader != null:
+				if shader.contains("skybox_clouds") and not worn.has_meta("fx_layers"):
+					mi.visible = false  # its cloud masks are not in the material: their product, its opacity, is none (ours)
+					continue
+				layer = worn.duplicate() as ShaderMaterial
+				layer.shader = _fogless(layer.shader)
+			if layer != null:
+				layer.render_priority = SKY_FIRST if shader.begins_with("scene_skybox_opaque") else SKY_FIRST + 1
+				var pass_of: Material = layer
+				while pass_of.next_pass != null:  # (its further passes just after it)
+					pass_of.next_pass = pass_of.next_pass.duplicate()
+					pass_of.next_pass.render_priority = pass_of.render_priority + 1
+					pass_of = pass_of.next_pass
+				mi.set_surface_override_material(i, layer)
+
+
+## The sky's own materials have no fog (the clean-room _opis_actor_programs A039, A055): drawn over the height fog
+## (priority -100), before every other see-through thing.
+const SKY_SHADER := preload("res://viewer/sky.gdshader")
+const SKY_FIRST := -99
+var fogless := {}  # a shader -> the same without fog
+func _fogless(shader: Shader) -> Shader:
+	if not fogless.has(shader):
+		var copy := shader
+		if shader.code.contains("render_mode ") and not shader.code.contains("fog_disabled"):
+			copy = Shader.new()
+			copy.code = shader.code.replace("render_mode ", "render_mode fog_disabled, ")
+		fogless[shader] = copy
+	return fogless[shader]
+
+
+## The wind of now: along the weather's path of nodes (each a least and a most) over its duration, swelling and
+## falling between the two (how often, and GUST for a path without a spread: ours); none in a weather without a path.
+const GUST := 0.6
+const GUST_RATE := 0.23
+func _blow(delta: float) -> void:
+	var path: Array = info.get("wind", []) if not world.is_empty() else []
+	var to := Vector3.ZERO
+	if not path.is_empty():
+		var span := maxf(float(info.get("wind_duration", 0.0)), 0.001)
+		var t := fmod(clock, span) / span
+		var from: Array = path[0]
+		var next: Array = path[0]
+		for n: Array in path:
+			next = n
+			if float(n[2]) > t:
+				break
+			from = n
+		var k := clampf((t - float(from[2])) / maxf(float(next[2]) - float(from[2]), 0.0001), 0.0, 1.0)
+		var least := (from[0] as Vector3).lerp(next[0], k)
+		var most := (from[1] as Vector3).lerp(next[1], k)
+		var swell := sin(TAU * GUST_RATE * clock) * sin(TAU * GUST_RATE * 0.37 * clock)
+		to = least.lerp(most, 0.5 + 0.5 * swell) if not least.is_equal_approx(most) else most * (1.0 + GUST * swell)
+	wind = wind.lerp(Vector3(to.x, to.z, -to.y), 1.0 - exp(-2.0 * delta))
+	RenderingServer.global_shader_parameter_set(&"wind", wind)
+
+
+## The breath of the hero, the follower and the people near, while the weather is one of the cold ones (flag bit 0)
+## and they are out of doors with it: g_actor_frostBreath at their mouth. The files say no more; who, and how often,
+## is ours.
+const BREATH := "Particle\\g_actor_frostBreath.prt"
+const COLD := 1
+const BREATH_REACH := 45.0
+const BREATH_EVERY := Vector2(3.0, 4.5)
+const BREATHING_MOST := 10
+func _breathe() -> void:
+	if clock < breath_at:
+		return
+	breath_at = clock + 0.4
+	if not int(info.get("flags", 0)) & COLD:
+		return
+	var g: Object = main.call("_native_game")
+	if g == null or not bool(g.call("has", BREATH)):
+		return
+	var hero: Node3D = main.walker
+	var who: Array = [hero, main.get("follower_piece")]
+	for piece: Variant in main.get("folk"):
+		if is_instance_valid(piece) and (piece as Node3D).position.distance_to(hero.position) < BREATH_REACH \
+				and not bool(main.call("_target_foe", piece)):
+			who.append(piece)
+			if who.size() >= BREATHING_MOST:
+				break
+	for piece: Variant in who:
+		if not is_instance_valid(piece) or not (piece as Node3D).is_visible_in_tree() or bool(piece.get_meta("dead", false)) \
+				or clock < float(piece.get_meta("breath_at", 0.0)):
+			continue
+		var first: bool = not piece.has_meta("breath_at")
+		piece.set_meta("breath_at", clock + randf_range(BREATH_EVERY.x, BREATH_EVERY.y) * (randf() if first else 1.0))
+		if first:
+			continue
+		var known: bool = (main.get("trail_points") as Dictionary).has(String(main.call("worn_app", piece)))
+		var mouth := _mouth(g, piece)
+		if mouth != 0:
+			main.call("_spray", g, piece, [0.0, BREATH, mouth, 1])
+		if not known:
+			break  # (its model's record was read just now: the others at the next look)
+
+
+## The hardpoint an actor breathes from: its mouth, else its head; 0 none.
+func _mouth(g: Object, piece: Node3D) -> int:
+	var app := String(main.call("worn_app", piece))
+	if app.is_empty():
+		return 0
+	var has: Array = (main.call("hardpoints_of", g, app) as Array).map(func(h: Dictionary) -> int: return int(h.get("hash", 0)))
+	for name in ["hp_mouth", "hp_head"]:
+		var hash := int(ClassDB.class_call_static("D3Game", "hash33", name))
+		if hash in has:
+			return hash
+	return 0
+
+
+## The weather's own sound, looped (once it is read, when it is met in play).
+func _put_sound() -> void:
+	var sound := String(info.get("sound", ""))
+	if not sound.ends_with(".snd") or main.get("audio") == null:
+		return
+	var at := shown
+	if not starting and bool(main.live_reader.call("postpone", "sound", sound, func() -> void:
+			if shown == at and player == null:
+				_put_sound())):
+		return
+	var pick: Dictionary = main.audio.call("background_pick", sound, starting)
+	if pick.is_empty():
+		return
+	player = AudioStreamPlayer.new()
+	player.volume_db = float(pick["volume_db"])
+	player.pitch_scale = float(pick["pitch"])
+	player.bus = main.audio.call("dsp_bus", pick["info"], "Effects", player) if AudioServer.get_bus_index("Effects") != -1 \
+			else "Master"
+	player.stream = pick["stream"]
+	add_child(player)
+	player.play()
 
 
 ## A weather's particle (eType 9, its curves a card system's):
@@ -231,6 +417,9 @@ func _weather_particle(g: Object, part: String) -> Node3D:
 func _stop() -> void:
 	if particle != null and is_instance_valid(particle):
 		particle.queue_free()
+	if sky != null and is_instance_valid(sky):
+		sky.queue_free()
+	sky = null
 	particle = null  # one never put in a world is freed above too
 	if player != null:
 		player.queue_free()
@@ -544,8 +733,14 @@ func _process(delta: float) -> void:
 		_look_round()
 		if _due() != file:
 			_show(main.call("_native_game"), _due())
+	_blow(delta)
 	if info.is_empty() or main == null or main.get("walker") == null or not is_instance_valid(main.walker):
 		return
+	_breathe()
+	if sky != null and is_instance_valid(sky):
+		if sky.get_parent() == null and main.walker.get_parent() != null:
+			main.walker.get_parent().add_child(sky)
+		sky.position = main.walker.position
 	if blend < 1.0:
 		var speed := float(info.get("blend_speed", 0.0))
 		blend = minf(blend + speed * BLEND_FRAMES * delta, 1.0) if speed > 0.0 else 1.0

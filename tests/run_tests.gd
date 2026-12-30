@@ -271,6 +271,9 @@ func _world_sound_checks() -> void:
 	check(A.loops({"flags": 1}) and not A.loops({"flags": 4}) and A.loops({}), "music flag 0: it loops")
 	check(is_equal_approx(A.duck_toward(0.0, -10.0, 0.5), -6.0) and is_equal_approx(A.duck_toward(-9.0, -10.0, 0.5), -10.0), "ducking goes down 12 dB a second, no further than the deepest")
 	check(is_equal_approx(A.duck_toward(-10.0, 0.0, 1.0), -1.0) and A.duck_toward(-1.0, 0.0, 1.0) == 0.0, "and back at 9")
+	var high: AudioEffect = A.dsp_effect(5, PackedFloat32Array([90.0, 1.0, 0, 0, 0, 0, 0, 0]), PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0]))
+	check(high is AudioEffectHighPassFilter and is_equal_approx((high as AudioEffectFilter).cutoff_hz, 90.0)
+			and A.dsp_effect(9, PackedFloat32Array(), PackedFloat32Array()) == null, "a sound's effect by its record's type")
 	check(A.bus_for({"type": 0, "flags": 0}) == "EffectsDucked" and A.bus_for({"type": 0, "duck": -6.0}) == "Effects"
 			and A.bus_for({"type": 3}) == "Ambience" and A.bus_for({"type": 2, "flags": 1 << 11}) == "Voice", "a sound's bus by its type and ducking")
 	var cave := A.reverb_values({"room": 0.0, "reverb": -12.0, "decay_time": 5.29, "decay_hf_ratio": 0.7})

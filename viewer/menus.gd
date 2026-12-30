@@ -43,6 +43,10 @@ const GAME_MENU_SKIP := ["button_achievements", "CreditsButton", "AnniversaryInf
 ## Sound page: the game's names for its volumes, and the audio bus each one sets.
 const VOLUMES := [["Master Volume", "Master"], ["Effects Volume", "Effects"], ["Voice Volume", "Voice"],
 		["Ambient Volume", "Ambience"], ["Music Volume", "Music"]]
+## Each volume's switch, a box at its row's end: its setting and what it says (the last three are ours).
+const SOUND_SWITCHES := {"Master": ["sound_on", "Enables or disables all sound."],
+		"Music": ["music_on", "Enables or disables all music."], "Effects": ["effects_on", "Effects Volume"],
+		"Voice": ["voice_on", "Voice Volume"], "Ambience": ["ambience_on", "Ambient Volume"]}
 const FPS_LIMITS := [0, 30, 60, 120, 144]
 const RESOLUTIONS := [[1.0, "100%"], [0.75, "75% (FSR)"], [0.5, "50% (FSR)"]]
 ## Key Bindings page: the game's command names and our keys: [command, key 1, key 2, action]. Those
@@ -950,12 +954,17 @@ func _sound_tab(box: VBoxContainer) -> void:
 		sliders[bus] = s
 		_register("volume_" + bus.to_lower(), s, 100)
 		s.custom_minimum_size.y = 30
-		box.add_child(_row(pair[0], s))
-	box.add_child(_heading("Sound"))
-	box.add_child(_check("Enable Sound", "sound_on", true, "Enables or disables all sound (M).",
-			func(_on: bool) -> void: apply_sound()))
-	box.add_child(_check("Enable Music", "music_on", true, "Enables or disables all music.",
-			func(_on: bool) -> void: apply_sound()))
+		var row := _row(pair[0], s)
+		var share := Label.new()  # what the slider stands at
+		share.custom_minimum_size.x = 56
+		share.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		share.set_meta("no_tr", true)
+		share.text = "%d%%" % int(s.value)
+		s.value_changed.connect(func(v: float) -> void: share.text = "%d%%" % int(v))
+		row.add_child(share)
+		var on := _check("", SOUND_SWITCHES[bus][0], true, SOUND_SWITCHES[bus][1], func(_on: bool) -> void: apply_sound())
+		row.add_child(on)
+		box.add_child(row)
 
 
 ## The saved volumes, sound and music switches on the audio buses (a bus not made yet is skipped).
@@ -968,8 +977,8 @@ func apply_sound() -> void:
 		var v := float(_load_setting("volume_" + bus.to_lower(), 100)) / 100.0
 		if bus == "Master":
 			AudioServer.set_bus_mute(at, not bool(_load_setting("sound_on", true)))
-		if bus == "Music":
-			AudioServer.set_bus_mute(at, not bool(_load_setting("music_on", true)))
+		else:
+			AudioServer.set_bus_mute(at, not bool(_load_setting(bus.to_lower() + "_on", true)))
 		# the bus's own level (audio.gd BUS_VOLUME) stays; the slider scales it
 		AudioServer.set_bus_volume_db(at, linear_to_db(maxf(v, 0.0001)) + float(get_meta("base_" + bus, 0.0)))
 
@@ -1616,6 +1625,10 @@ static func make_theme(g: Object) -> Theme:
 	for kind: String in ["CheckBox", "CheckButton"]:  # no frame: the box and the words, as the game's
 		for state: String in ["normal", "hover", "pressed", "disabled", "hover_pressed", "focus"]:
 			t.set_stylebox(state, kind, StyleBoxEmpty.new())
+	var box := Image.create(16, 16, false, Image.FORMAT_RGBA8)  # an empty box one sees on the dark ground (Godot's is black)
+	box.fill_rect(Rect2i(1, 1, 14, 14), GOLD.darkened(0.25))
+	box.fill_rect(Rect2i(2, 2, 12, 12), Color(0.08, 0.06, 0.05))
+	t.set_icon("unchecked", "CheckBox", ImageTexture.create_from_image(box))
 	for kind: String in ["OptionButton", "LineEdit"]:
 		t.set_stylebox("normal", kind, field)
 		t.set_stylebox("focus", kind, StyleBoxEmpty.new())

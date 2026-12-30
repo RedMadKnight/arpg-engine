@@ -1388,7 +1388,7 @@ offered):
 - **Options** has its pages as a column of buttons, in the game's order. **Video**: Window Mode,
   Resolution (the 3D scene's, with FSR), Vertical Sync, Max Foreground FPS, Calibrate Gamma, Shadow
   Quality, Anti-Aliasing, SSAO, Reflections, Low FX (hides particles). **Sound**: Master, Effects,
-  Voice, Ambient and Music Volume, Enable Sound, Enable Music. **Gameplay**: Text Language (the
+  Voice, Ambient and Music Volume, each with its share and a switch (Enable Sound, Enable Music; the other three switches are ours). **Gameplay**: Text Language (the
   names' language), Item Labels, Quest Dialog Subtitles, Show Clock. **Key Bindings**: a table of
   Command, Key 1 and Key 2 (fixed for now). A change shows at once; **Cancel** (or Esc) puts back
   what the window changed, **Apply** keeps it, **Accept** keeps it and closes, **Defaults** sets
@@ -2144,7 +2144,7 @@ stored history ends on the next frame's history; the description leaves the coef
 frame per channel. FSB5 mode 15 (voices) holds Vorbis packets without their setup header, named by
 its CRC-32; the 44,100 Hz mono and stereo ones are libvorbis's at quality 7 (BSD; the headers, from encoding a test
 tone, are in `vorbis_headers.h`), and such a sample is rebuilt as an Ogg Vorbis file. The 22,050 Hz
-voices (908 of the 29,107 English lines) stay silent: their header is not one of libvorbis's own. M mutes and unmutes.
+voices' header (908 of the 29,107 English lines) is from the table of python-fsb5 (MIT; `vorbis_headers_22k.h`). M mutes and unmutes.
 
 **Looping sounds** of effects (`viewer/emitters.gd`) are heard on their actor until the effect ends, one of a
 sound on each actor, with the sound's own fades; a moving one's pitch shifts (flDopplerFactor, with a unit taken

@@ -52,7 +52,17 @@ struct SoundPermutation {
 // 0x40, impulse min 0x44 and delta 0x48, impulse attenuation dB at min 0x4C and at max 0x50, sound type
 // 0x68 (0 effect, 1 music, 2 narration, 3 ambient, 4 UI effect), instance limit 0x6C, limit rule 0x70
 // (0 refuse, 1 stop oldest, 2 newest, 3 quietest, 4 farthest), cooldown ticks 0x9C. Not read on ps3.
+// The effects it is played through: the pair at 0x80, 264 bytes each: the type (0 chorus, 1 compressor,
+// 2 distortion, 3 echo, 4 flange, 5 high pass, 6 low pass, 7 simple low pass, 8 parametric EQ, 9 reverb,
+// -1 none), flags, then 16 parameters {min, delta, flags, scaler}. Cross fade ticks 0x98.
+struct SoundDsp {
+	int32_t type = -1;
+	float min[8] = {}, delta[8] = {};  // (no type has more than eight)
+};
+
 struct SoundRecord {
+	std::vector<SoundDsp> dsp;
+	int32_t cross_fade = 0;
 	uint32_t flags = 0;
 	int32_t priority = 0, falloff_type = 1, type = 0, limit = 0, limit_rule = 0, cooldown = 0;
 	float falloff_min = 10, falloff_delta = 150, rolloff = 1, doppler = 0, duck = 0, volume = 0, pitch = 0;

@@ -276,7 +276,7 @@ func _look(hero: Vector3) -> void:
 			p.set_meta("doppler", float((pick["info"] as Dictionary).get("doppler", 0.0)))
 			p.set_meta("pitch", float(pick["pitch"]))
 			s.was = Vector3.INF
-			p.set_meta("open_bus", audio.call("bus_for", pick["info"], true))
+			p.set_meta("open_bus", audio.call("dsp_bus", pick["info"], audio.call("bus_for", pick["info"], true), p))
 			p.set_meta("duck", float((pick["info"] as Dictionary).get("duck", 0.0)))
 			p.set_meta("volume", float(pick["volume_db"]))
 			var anywhere: bool = not s.event or int((pick["info"] as Dictionary).get("flags", 0)) & AudioLib.SND_RANDOM_START

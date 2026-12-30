@@ -1,7 +1,7 @@
 ## Cloth: the parts of models that carry a cloth record (capes, robes' skirts, banners, chains of cloth on a cart)
 ## moved by it (native D3Cloth) while they are near the hero; farther ones follow their bones as before. A part's
-## look names its settings (.clt). Ours: which run (the nearest MOST within REACH), and the wind, since the
-## weather's own is not read: a slow breeze along WIND with gusts.
+## look names its settings (.clt). The weather's wind (weather.gd) pushes it. Ours: which run (the
+## nearest MOST within REACH) and how strongly the wind pushes (PUSH).
 extends Node
 
 const GROUP := &"cloth"
@@ -10,10 +10,8 @@ const KEEP := 10.0       # an active one is let go this much farther
 const MOST := 24
 const START_MOST := 2    # begun a frame
 const LOOK_EVERY := 0.3  # seconds between looks for the near ones
-const WIND := Vector3(0.8, 0.0, 0.6)
-const BREEZE := 40.0     # units a second squared at a wind factor of 1
-const GUST := 0.6        # how far it swells and falls, and how often
-const GUST_RATE := 0.23
+const PUSH := 4.0        # units a second squared at a wind factor of 1, for each unit a second of wind
+const PUSH_MOST := 120.0
 
 var main: Node = null
 var running := {}        # mesh instance -> {"sim", "skeleton", "skin", "rid", and what it was before}
@@ -43,7 +41,8 @@ func _process(delta: float) -> void:
 		_choose()
 	if running.is_empty():
 		return
-	var wind := WIND * BREEZE * (1.0 + GUST * sin(TAU * GUST_RATE * clock) * sin(TAU * GUST_RATE * 0.37 * clock))
+	var weather: Node = main.get("weather") if main != null else null
+	var wind := ((weather.get("wind") as Vector3) * PUSH).limit_length(PUSH_MOST) if weather != null else Vector3.ZERO
 	for mi: Variant in running.keys():
 		if not is_instance_valid(mi) or not (mi as Node).is_inside_tree():
 			_stop(mi)

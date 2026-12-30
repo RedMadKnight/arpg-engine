@@ -1498,6 +1498,17 @@ Dictionary D3Game::sound_info(const String &name) {
 		out["limit"] = r.limit;
 		out["limit_rule"] = r.limit_rule;
 		out["cooldown"] = r.cooldown / 60.0;
+		out["cross_fade"] = r.cross_fade / 60.0;
+		Array effects;  // [type, its parameters' mins, their deltas] (d3/sound.h SoundDsp)
+		for (const d3::SoundDsp &e : r.dsp) {
+			PackedFloat32Array least, more;
+			for (int k = 0; k < 8; k++) {
+				least.push_back(e.min[k]);
+				more.push_back(e.delta[k]);
+			}
+			effects.push_back(Array::make(e.type, least, more));
+		}
+		out["dsp"] = effects;
 	}
 	return out;
 }
@@ -4576,6 +4587,16 @@ Dictionary D3Game::weather_info(const String &name) {
 		nodes.push_back(Vector3(n.min, n.max, n.time));
 	}
 	out["intensity"] = nodes;
+	out["wind_duration"] = w.wind_duration;
+	auto winds = [](const std::vector<std::array<float, 7>> &path) {  // [min, max (units a second, z up), time]
+		Array list;
+		for (const std::array<float, 7> &n : path) {
+			list.push_back(Array::make(Vector3(n[0], n[1], n[2]) * 60.0, Vector3(n[3], n[4], n[5]) * 60.0, n[6]));
+		}
+		return list;
+	};
+	out["wind"] = winds(w.wind);
+	out["wind_local"] = winds(w.wind_local);
 	auto particle = [&](int32_t h) { return from_latin1(path_of(d3::PARTICLE_GROUP, "Particle", "prt", h)); };
 	out["particle"] = particle(w.particle);
 	out["fog_particle"] = particle(w.fog_particle);

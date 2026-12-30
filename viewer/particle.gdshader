@@ -68,8 +68,10 @@ varying float far_fade;
 // eType 7 and 8 fade with distance from the camera: full up to 80 units, 0 at 85 (d3sno 70_particles.md PA10.9)
 uniform bool fade_with_distance = false;
 // eType 6 and 8 foliage sways (d3sno 70_particles.md PA10.6: the flFoliage fields; the game's sway formula
-// is not known, so ours): the card's top moves along the system's x by size x sway_amount x a sine of
+// is not known, so ours): the card's top moves along the weather's wind by size x sway_amount x a sine of
 // sway_freq a second, leant by sway_lean, and is pushed away from push_from (the hero) within push_radius
+global uniform vec3 wind;          // units a second (weather.gd)
+const float WIND_USUAL = 8.0;      // the wind those sizes are for
 uniform float sway_freq = 0.0;
 uniform float sway_amount = 0.0;
 uniform float sway_lean = 0.0;
@@ -129,10 +131,10 @@ void vertex() {
 	if (sway_amount > 0.0 || sway_lean != 0.0 || push_strength > 0.0) {
 		float h = clamp(VERTEX.y + 0.5, 0.0, 1.0);  // the card's bottom stays, its top moves most
 		vec3 up = normalize(MODEL_MATRIX[2].xyz);
-		vec3 wind = MODEL_MATRIX[0].xyz - up * dot(MODEL_MATRIX[0].xyz, up);
-		wind = dot(wind, wind) > 1e-8 ? normalize(wind) : vec3(1.0, 0.0, 0.0);
+		vec3 blown = (wind - up * dot(wind, up)) / WIND_USUAL;
+		blown *= min(1.0, 2.5 / max(length(blown), 0.001));
 		float phase = dot(centre, vec3(0.37, 0.53, 0.71));
-		vec3 move = wind * (sway_lean + sway_amount * sin(TAU * sway_freq * TIME + phase));
+		vec3 move = blown * (sway_lean + sway_amount * sin(TAU * sway_freq * TIME + phase));
 		vec3 away = centre - push_from;
 		away -= up * dot(away, up);
 		float d = length(away);

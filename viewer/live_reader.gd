@@ -76,7 +76,7 @@ func ready(kind: String, name: String, deep := 0) -> bool:
 			var there := keys.filter(func(k: String) -> bool: return main.audio.streams.has(k))
 			if keys.is_empty() or there.size() == keys.size():
 				return true
-			if there.is_empty() or int(info.get("flags", 0)) & AudioLib.SND_IN_ORDER:
+			if there.is_empty() or int(info.get("flags", 0)) & (AudioLib.SND_IN_ORDER | AudioLib.SND_NEW_EACH_LOOP):
 				return false
 			for k: String in keys:  # the rest for the next times
 				if not main.audio.streams.has(k):
@@ -198,7 +198,7 @@ static func _read(h: Object, kind: String, name: String) -> Dictionary:
 			var keys := _samples_of(info)
 			var streams := {}
 			if not keys.is_empty():
-				if not int(info.get("flags", 0)) & AudioLib.SND_IN_ORDER:
+				if not int(info.get("flags", 0)) & (AudioLib.SND_IN_ORDER | AudioLib.SND_NEW_EACH_LOOP):
 					keys = [keys.pick_random()]  # (one at first: each takes up to 40 ms; ready asks for the rest)
 				for k: String in keys:
 					streams[k] = _sample(h, k)

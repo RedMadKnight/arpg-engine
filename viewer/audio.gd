@@ -113,6 +113,125 @@ func muffled(bus: String) -> String:
 	return name
 
 
+## A bus with a sound's own effects (its record's: filters, distortion, echo..) that plays into `bus`; `bus` itself
+## when it has none, or when all DSP_MOST of them are being heard. `player` is the one that will play there. Copies
+## of a sound share theirs, so their parameters' random spread is drawn once a bus (ours).
+const DSP_MOST := 16
+var dsp_slots: Array = []  # {"bus", "sound" (its info), "into", "players": instance ids}
+func dsp_bus(info: Dictionary, bus: String, player: Node) -> String:
+	var wanted: Array = info.get("dsp", [])
+	if wanted.is_empty() or AudioServer.get_bus_index(bus) == -1:
+		return bus
+	var slot := {}
+	for s: Dictionary in dsp_slots:
+		if s["into"] == bus and is_same(s["sound"], info):
+			slot = s
+			break
+	if slot.is_empty():
+		var made: Array[AudioEffect] = []
+		for e: Array in wanted:
+			var effect := dsp_effect(int(e[0]), e[1], e[2])
+			if effect != null:
+				made.append(effect)
+		if made.is_empty():
+			return bus
+		if dsp_slots.size() < DSP_MOST:
+			world_bus()  # (a bus plays only into one made before it)
+			slot = {"bus": "Dsp%02d" % dsp_slots.size()}
+			_branch(slot["bus"], bus)
+			dsp_slots.append(slot)
+		else:
+			for s: Dictionary in dsp_slots:
+				if not _dsp_heard(s):
+					slot = s
+					break
+			if slot.is_empty():
+				return bus
+		var at := AudioServer.get_bus_index(slot["bus"])
+		while AudioServer.get_bus_effect_count(at) > 0:
+			AudioServer.remove_bus_effect(at, 0)
+		for effect in made:
+			AudioServer.add_bus_effect(at, effect)
+		AudioServer.set_bus_send(at, bus)
+		slot["sound"] = info
+		slot["into"] = bus
+		slot["players"] = {}
+	slot["players"][player.get_instance_id()] = true
+	return slot["bus"]
+
+
+func _dsp_heard(slot: Dictionary) -> bool:
+	for id: int in (slot["players"] as Dictionary).keys():
+		var p: Object = instance_from_id(id) if is_instance_id_valid(id) else null
+		if p != null and String(p.get("bus")).begins_with(slot["bus"]) \
+				and (bool(p.get("playing")) or Time.get_ticks_msec() < int(p.get_meta("busy", 0))):
+			return true
+		(slot["players"] as Dictionary).erase(id)
+	return false
+
+
+## An effect of a sound's record, by its type (native/src/d3/sound.h SoundDsp) and parameters (each `least` and up
+## to `more` added); null for the two no record has (flange, reverb) and an unknown one. Ours: how Godot's stand for them
+## (its filters' resonance, an equaliser's ten bands for the one of any frequency).
+static func dsp_effect(type: int, least: PackedFloat32Array, more: PackedFloat32Array) -> AudioEffect:
+	var v: Array[float] = []
+	for k in least.size():
+		v.append(least[k] + randf() * more[k])
+	match type:
+		0:  # dry, three wet mixes, delay (ms), rate (Hz), depth, feedback
+			var c := AudioEffectChorus.new()
+			c.voice_count = 3
+			c.dry = clampf(v[0], 0.0, 1.0)
+			c.wet = 1.0
+			for k in 3:
+				c.set_voice_level_db(k, linear_to_db(clampf(v[1 + k], 0.0001, 1.0)))
+				c.set_voice_delay_ms(k, clampf(v[4], 0.0, 50.0))
+				c.set_voice_rate_hz(k, clampf(v[5], 0.1, 20.0))
+				c.set_voice_depth_ms(k, clampf(v[6], 0.0, 1.0) * CHORUS_DEPTH)
+				c.set_voice_cutoff_hz(k, 20500.0)
+			return c
+		1:  # threshold (dB), attack (ms), release (ms), make-up gain (dB)
+			var c := AudioEffectCompressor.new()
+			c.threshold = clampf(v[0], -60.0, 0.0)
+			c.attack_us = clampf(v[1] * 1000.0, 20.0, 2000.0)
+			c.release_ms = clampf(v[2], 20.0, 2000.0)
+			c.gain = clampf(v[3], -20.0, 20.0)
+			return c
+		2:  # how much
+			var d := AudioEffectDistortion.new()
+			d.mode = AudioEffectDistortion.MODE_OVERDRIVE
+			d.drive = clampf(v[0], 0.0, 1.0)
+			return d
+		3:  # delay (ms), what is left each time round, channels, dry, wet
+			var d := AudioEffectDelay.new()
+			d.dry = clampf(v[3], 0.0, 1.0)
+			d.tap1_active = true
+			d.tap1_delay_ms = clampf(v[0], 0.0, 1500.0)
+			d.tap1_level_db = linear_to_db(clampf(v[4], 0.0001, 1.0))
+			d.tap1_pan = 0.0
+			d.tap2_active = false
+			d.feedback_active = v[1] > 0.0
+			d.feedback_delay_ms = d.tap1_delay_ms
+			d.feedback_level_db = linear_to_db(clampf(v[1], 0.0001, 0.95))
+			d.feedback_lowpass = 16000.0
+			return d
+		5, 6, 7:  # cutoff (Hz), resonance (1: none)
+			var f: AudioEffectFilter = AudioEffectHighPassFilter.new() if type == 5 else AudioEffectLowPassFilter.new()
+			f.cutoff_hz = clampf(v[0], 10.0, 20500.0)
+			f.resonance = clampf(0.5 * v[1], 0.5, 1.0) if type != 7 else 0.5
+			f.db = AudioEffectFilter.FILTER_12DB
+			return f
+		8:  # centre (Hz), width (octaves), gain (1: unchanged)
+			var q := AudioEffectEQ10.new()
+			var gain := linear_to_db(clampf(v[2], 0.05, 6.0))
+			for band in q.get_band_count():
+				var off := absf(log(31.25 * pow(2.0, band) / maxf(v[0], 20.0)) / log(2.0))
+				q.set_band_gain_db(band, gain * exp(-pow(off / maxf(v[1] * 0.5, 0.5), 2.0)))
+			return q
+	return null
+const CHORUS_DEPTH := 20.0  # ms at a depth of 1
+
+
 ## The pitch a sound's Doppler factor gives, its source coming nearer at `speed` units a second.
 const SOUND_SPEED := 1125.0  # units a second: a unit taken for a foot (ours)
 static func doppler_pitch(factor: float, speed: float) -> float:
@@ -201,7 +320,7 @@ func prepare_world(game: Object, world: Dictionary) -> void:
 	var background := String(info.get("background", ""))
 	prepared = {}
 	if not background.is_empty():
-		prepared[background] = background_pick(background)
+		prepared[background] = background_pick(background, true)
 
 
 var prepared: Dictionary = {}  # ambience sound -> its background_pick, decoded by prepare_world
@@ -247,6 +366,7 @@ func start_world(game: Object, world: Dictionary) -> void:
 		prepared = {}
 		if not pick.is_empty():
 			ambient_player.stream = pick["stream"]
+			ambient_player.bus = dsp_bus(pick["info"], "Ambience", ambient_player)
 			ambient_player.volume_db = float(pick["volume_db"])
 			ambient_player.pitch_scale = float(pick["pitch"])
 			ambient_player.play()
@@ -359,6 +479,7 @@ func scene_sound(mus: String, ams: String, rev := "") -> void:
 			ambient_player.stop()
 			ambient_player.stream = s
 			if s != null:
+				ambient_player.bus = dsp_bus(pick["info"], "Ambience", ambient_player)
 				ambient_player.volume_db = SILENT_DB
 				ambient_player.pitch_scale = float(pick["pitch"])
 				ambient_player.play())
@@ -601,7 +722,7 @@ func _start(p: Node, pick: Dictionary, gain_db := 0.0, offset := 0.0) -> void:
 	p.set_meta("volume", volume)
 	var info: Dictionary = pick.get("info", {})
 	p.set_meta("duck", float(info.get("duck", 0.0)))
-	p.set("bus", bus_for(info, p is AudioStreamPlayer3D))
+	p.set("bus", dsp_bus(info, bus_for(info, p is AudioStreamPlayer3D), p))
 	p.set_meta("busy", Time.get_ticks_msec() + int(1000.0 * float(pick["delay"])))
 	if offset <= 0.0 and int(info.get("flags", 0)) & SND_RANDOM_START and pick["stream"] != null:
 		offset = randf() * (pick["stream"] as AudioStream).get_length()
@@ -674,6 +795,7 @@ const SND_EACH_ONCE := 1 << 1
 const SND_LOOPS := 1 << 2
 const SND_LIMIT := 1 << 3
 const SND_NOT_NEAR := 1 << 5
+const SND_NEW_EACH_LOOP := 1 << 4
 const SND_IN_ORDER := 1 << 6
 const SND_NOT_MUFFLED := 1 << 8
 const SND_NO_REPEAT := 1 << 9
@@ -794,8 +916,11 @@ static func falloff_gain(info: Dictionary, d: float) -> float:
 			return db_to_linear(-50.0 * share)
 
 
-## A sound to loop as a background: its sound_pick with the stream looped ({} when none).
-func background_pick(sound: String) -> Dictionary:
+## A sound to loop as a background: its sound_pick with the stream looped ({} when none). One that takes a new
+## permutation at each loop goes from one to the next, faded across as its record says, through those read already
+## (`whole`: all, up to LOOP_MOST; their own volume and pitch spread left out: ours).
+const LOOP_MOST := 8
+func background_pick(sound: String, whole := false) -> Dictionary:
 	if sound.is_empty():
 		return {}
 	var pick := sound_pick(sound)
@@ -804,7 +929,37 @@ func background_pick(sound: String) -> Dictionary:
 		if any == null:
 			return {}
 		pick = {"stream": any, "volume_db": float(sound_rules(sound).get("volume", 0.0)), "pitch": 1.0, "info": sound_rules(sound)}
-	pick["stream"] = looped(pick["stream"])
+	var info: Dictionary = pick["info"]
+	var turns: Array[AudioStream] = [pick["stream"]]
+	if int(info.get("flags", 0)) & SND_NEW_EACH_LOOP:
+		var perms: Array = (info["permutations"] as Array).duplicate()
+		perms.shuffle()
+		for p: Dictionary in perms:
+			var key := "%s|%d" % [String(p.get("bank", "")), int(p.get("sample_hash", 0))]
+			var s: AudioStream = sample_stream(String(p.get("bank", "")), int(p.get("sample_hash", 0))) \
+					if whole or not fetch.is_valid() else streams.get(key)
+			if s != null and s not in turns and int(p.get("weight", 0)) > 0:
+				turns.append(s)
+			if turns.size() >= LOOP_MOST:
+				break
+	if turns.size() == 1:
+		pick["stream"] = looped(pick["stream"])
+		return pick
+	var list := AudioStreamPlaylist.new()
+	list.shuffle = true
+	list.loop = true
+	var shortest: float = turns.map(func(s: AudioStream) -> float: return s.get_length()).min()
+	list.fade_time = clampf(float(info.get("cross_fade", 0.0)), 0.0, shortest * 0.4)
+	list.stream_count = turns.size()
+	for i in turns.size():
+		var turn := turns[i]
+		if turn is AudioStreamOggVorbis and list.fade_time > 0.0:
+			# a playlist starts the next at a stream's last beat and fades what comes after it: one beat, that much short
+			turn = turn.duplicate()
+			(turn as AudioStreamOggVorbis).beat_count = 1
+			(turn as AudioStreamOggVorbis).bpm = 60.0 / (turns[i].get_length() - list.fade_time)
+		list.set_list_stream(i, turn)
+	pick["stream"] = list
 	return pick
 
 

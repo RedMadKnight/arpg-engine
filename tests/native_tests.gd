@@ -759,6 +759,9 @@ func _check_sound(game: RefCounted) -> void:
 			and is_equal_approx(perms[0].get("delay", 0.0), 0.1) and bell.get("flags") == 0x200
 			and bell.get("falloff_max") == 110.0 and bell.get("falloff_type") == 3 and bell.get("volume") == -5.0
 			and is_equal_approx(bell.get("cooldown", 0.0), 0.2), "a sound's play rules: " + str(bell))
+	var dsp: Array = bell.get("dsp", [])
+	check(is_equal_approx(bell.get("cross_fade", 0.0), 2.0) and dsp.size() == 1 and dsp[0][0] == 5 and dsp[0][1][0] == 90.0
+			and dsp[0][2][0] == 30.0 and dsp[0][1][1] == 1.0, "a sound's effects: " + str(dsp))
 	var s: Dictionary = game.sound_sample("SoundBank\\TA_Bank.sbk", 0xBE11)
 	var pcm: PackedByteArray = s.get("data", PackedByteArray())
 	check(s.get("format") == "pcm" and s.get("rate") == 44100 and s.get("channels") == 1 and pcm.size() == 512,

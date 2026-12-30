@@ -12648,6 +12648,11 @@ func _animation_event(piece: Node3D, e: Dictionary) -> void:
 		get_tree().create_timer(ANIM_SPRAY_LASTS).timeout.connect(func() -> void: effect_groups.call("remove", handle))
 
 
+## An actor's appearance ("" unknown): the hero's body has none noted on it.
+func worn_app(piece: Node3D) -> String:
+	return String(hero_info.get("appearance", "")) if piece == walker else String(piece.get_meta("app", ""))
+
+
 ## One particle of an animation (`s`: sfx.gd look_events' [time, file, hardpoint hash, attach type..]) put out on
 ## `piece`, once its file is read (live_reader.gd).
 func _spray(g: Object, piece: Node3D, s: Array) -> void:
@@ -12658,7 +12663,7 @@ func _spray(g: Object, piece: Node3D, s: Array) -> void:
 	var node := _particle_node(g, String(s[1]), 1.0)
 	if node == null:
 		return
-	var app := String(piece.get_meta("app", ""))
+	var app := worn_app(piece)
 	var at := _hardpoint_now(g, piece, app, int(s[2]))
 	piece.get_parent().add_child(node)
 	node.global_transform = at
@@ -14514,6 +14519,8 @@ func _play_hero(hero: Dictionary) -> void:
 		streaks.reset()
 		if talk != null:
 			talk.call("new_game")
+		if weather != null:
+			weather.call("new_game")
 		if scripting != null:
 			scripting.call("forget_scenes")
 		if quests != null:

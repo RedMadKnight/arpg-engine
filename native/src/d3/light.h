@@ -97,6 +97,8 @@ struct Weather {
 	int32_t grading[3] = { -1, -1, -1 };    // tColorCorrection: snoTexSaturationVignette, snoTexCorrectionA, B
 	std::vector<int32_t> random;            // arRandomWeatherSNOs
 	int32_t weather_group = 0;
+	float wind_duration = 0;                // dwWindDuration, seconds
+	std::vector<std::array<float, 7>> wind, wind_local;  // pathWind, pathWindLocal: min x y z, max x y z (units a tick), time
 };
 
 bool parse_weather(const uint8_t *data, size_t size, const std::string &build, Weather &out, std::string *error);

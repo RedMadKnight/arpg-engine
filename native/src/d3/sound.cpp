@@ -273,12 +273,15 @@ void ogg_page(std::vector<uint8_t> &out, const std::vector<std::vector<uint8_t>>
 // headers. Granule positions follow the Vorbis rule: each audio packet after the first adds a quarter
 // of the previous block size plus a quarter of its own (the first bit is 0, the next bit the mode:
 // libvorbis writes mode 0 short and mode 1 long blocks); the last page ends at the sample count.
-void vorbis_to_ogg(const uint8_t *p, uint64_t n, uint32_t sample_count, std::vector<uint8_t> &out) {
+void vorbis_to_ogg(const uint8_t *p, uint64_t n, uint32_t sample_count, bool stereo, std::vector<uint8_t> &out) {
 	out.clear();
-	const int short_block = 1 << (vorbis_q7::IDENT[28] & 15), long_block = 1 << (vorbis_q7::IDENT[28] >> 4);
-	ogg_page(out, { std::vector<uint8_t>(vorbis_q7::IDENT, vorbis_q7::IDENT + sizeof(vorbis_q7::IDENT)) }, 2, 0, 0);
+	const uint8_t *ident = stereo ? vorbis_q7::STEREO_IDENT : vorbis_q7::IDENT;
+	const uint8_t *setup = stereo ? vorbis_q7::STEREO_SETUP : vorbis_q7::SETUP;
+	const size_t setup_size = stereo ? sizeof(vorbis_q7::STEREO_SETUP) : sizeof(vorbis_q7::SETUP);
+	const int short_block = 1 << (ident[28] & 15), long_block = 1 << (ident[28] >> 4);
+	ogg_page(out, { std::vector<uint8_t>(ident, ident + sizeof(vorbis_q7::IDENT)) }, 2, 0, 0);
 	std::vector<uint8_t> comment = { 3, 'v', 'o', 'r', 'b', 'i', 's', 0, 0, 0, 0, 0, 0, 0, 0, 1 };
-	ogg_page(out, { comment, std::vector<uint8_t>(vorbis_q7::SETUP, vorbis_q7::SETUP + sizeof(vorbis_q7::SETUP)) },
+	ogg_page(out, { comment, std::vector<uint8_t>(setup, setup + setup_size) },
 			0, 0, 1);
 	std::vector<std::vector<uint8_t>> page;
 	size_t page_bytes = 0;
@@ -356,11 +359,13 @@ bool decode_fsb5(const uint8_t *data, size_t size, DecodedSample &out, std::stri
 		uint64_t start = uint64_t(FSB5_HEADER) + headers + names;
 		v.need(start, data_size, "FSB5 data");
 		if (out.mode == MODE_VORBIS) {
-			if (out.setup_crc != vorbis_q7::SETUP_CRC || out.channels != 1 || out.rate != 44100) {
+			const bool stereo = out.channels == 2;
+			if (out.setup_crc != (stereo ? vorbis_q7::STEREO_SETUP_CRC : vorbis_q7::SETUP_CRC) || out.channels > 2 ||
+					out.rate != 44100) {
 				bin::raise("no Vorbis setup header for CRC " + std::to_string(out.setup_crc));
 			}
 			vorbis_to_ogg(data + start + data_offset, data_size - std::min<uint64_t>(data_offset, data_size),
-					out.sample_count, out.ogg);
+					out.sample_count, stereo, out.ogg);
 			return true;
 		}
 		if (out.mode != MODE_FRAMES) {

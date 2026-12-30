@@ -85,6 +85,8 @@ func open() -> bool:
 	var f := _feats()
 	if f == null or not f.is_read or not _built():
 		return false
+	if main.get("banner_window") != null:
+		main.banner_window.call("close")
 	at = -1
 	visible = true
 	refresh()

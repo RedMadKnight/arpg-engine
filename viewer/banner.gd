@@ -35,9 +35,16 @@ var by_texture := {}     # texture (small letters) -> [kind, which]
 var gives := {}          # texture (small letters) -> the achievements that give it
 var material: ShaderMaterial = null
 var tried := false
+var read_from: Object = null
 
 
 func read(g: Object) -> bool:
+	if not is_same(g, read_from):  # another game folder's
+		read_from = g
+		tried = false
+		for d: Dictionary in [parts, open_from, epics, by_texture, gives]:
+			d.clear()
+		stands.clear()
 	if tried or g == null or not bool(g.call("has", FILE)):
 		return not parts.is_empty()
 	tried = true
@@ -66,7 +73,9 @@ func read(g: Object) -> bool:
 	for at: int in _rows(b, EPICS[0], EPICS[1]):
 		var shape := String(g.call("sno_name", G_TEXTURE, b.decode_s32(at))).get_file().get_basename()
 		epics[shape.to_lower()] = [_actor(g, b.decode_s32(at + 4)), _actor(g, b.decode_s32(at + 8))]
-	return true
+	if parts.values().any(func(list: Array) -> bool: return list.is_empty()):  # not the layout known
+		parts.clear()
+	return not parts.is_empty()
 
 
 static func _rows(b: PackedByteArray, held: int, size: int) -> Array:

@@ -153,6 +153,7 @@ func _take(out: Array) -> void:
 	by_event = out[3]
 	is_read = true
 	reading = false
+	new_game()  # (the game going on began before this was read)
 	var told := waiting
 	waiting = []
 	quiet = true
@@ -290,6 +291,7 @@ static func parse(bytes: PackedByteArray) -> Array:
 	for id: int in shares:  # one that counts what another does
 		if all.has(shares[id]):
 			all[id]["parts"] = (all[shares[id]]["parts"] as Array).duplicate()
+			all[id]["lost"] = int(all[shares[id]].get("lost", 0))
 			for c: int in all[id]["parts"]:
 				(crits[c]["feats"] as Array).append(id)
 	for id: int in all:
@@ -405,8 +407,9 @@ func bounty() -> void:
 func new_game() -> void:
 	running.clear()
 	streaks.clear()
-	for c: int in criteria:  # and the parts already met of what one failure undoes
-		if int(criteria[c]["flags"]) & CRIT_FAILS_ALL and not earned(criteria[c]["feat"]):
+	for l: Array in (by_event.get(LEFT_GAME, {}) as Dictionary).get(ANY, []):  # and the parts met of what leaving undoes
+		var c: int = l[0]
+		if l[1] == FAIL and int(criteria[c]["flags"]) & CRIT_FAILS_ALL and not earned(criteria[c]["feat"]):
 			for other: int in feats[criteria[c]["feat"]]["parts"]:
 				if (_account()["counts"] as Dictionary).erase(str(other)):
 					unsaved = true
@@ -791,6 +794,10 @@ func listed(id: int) -> bool:
 	var f: Dictionary = feats[id]
 	if (f["parts"] as Array).is_empty() or String(f["title"]).is_empty():
 		return false
+	var most := (f["parts"] as Array).size()
+	var asked := int(f["least"]) if int(f["least"]) > 0 else most + int(f.get("lost", 0))
+	if asked > most and not int(f["flags"]) & FEAT_CUMULATIVE and not earned(id):
+		return false  # it asks for more than can be met here
 	return earned(id) or not int(f["flags"]) & (FEAT_HIDDEN | FEAT_HIDDEN_TILL)
 
 

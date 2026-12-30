@@ -46,6 +46,8 @@ struct AniPermutation {
 	// moments (+0xE0, four keyframes, negative: none) and the earliest interrupt (+0x120, negative:
 	// none), d3sno's Permutation
 	float speed_min = 1, speed_delta = 0;
+	// ticks (60 a second) of cross-fade into it (+0x5C), and from another permutation of its file (+0x60)
+	int32_t blend_time = 0, from_blend_time = 0;
 	// how often it is picked among the file's permutations (dwWeight, +0x64; all 0: permutation 0)
 	int32_t weight = 0;
 	float contact_keyframes[4] = { -1, -1, -1, -1 };
@@ -106,6 +108,7 @@ struct ActorEvent {
 	uint32_t hardpoint = 0;   // the first hardpoint_hash
 	uint32_t hardpoint2 = 0;  // the second (TriggerEvent +0x50): a trail's other end
 	uint32_t look = 0;        // tLookLink.dwLookHash: the look a change-look event (trigger 13) puts on
+	int32_t anim_tag = -1;    // dwAnimTag: the animation a play-animation event (trigger 9) plays
 	float scale = 1;          // scale
 	uint8_t chance_byte = 255;  // +8 from the message key: 0 never, else a random 0..254 <= it (the description's 9.9)
 	// a hit flash (trigger 32): the event's last four words (+0xB0): an additive colour (RGBA8) and its
@@ -118,6 +121,7 @@ struct ActorEvent {
 	bool ignore_owner_scale = false, ignore_owner_alpha = false;
 	float fade_time = 0;               // flFadeTime
 	int32_t actor_life = 0;            // dwSpawnedActorLife, ticks
+	float delay = 0, delay_delta = 0;  // an actor's own event: seconds from its message (an effect group's item has its own)
 };
 
 struct ActorLinks {

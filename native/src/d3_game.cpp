@@ -2960,6 +2960,14 @@ Dictionary D3Game::read_actor_info(const String &name) {
 		d["hardpoint"] = int64_t(e.hardpoint);
 		d["hardpoint2"] = int64_t(e.hardpoint2);
 		d["look"] = int64_t(e.look);
+		d["anim"] = e.anim_tag;
+		d["delay"] = e.delay;
+		d["delay_delta"] = e.delay_delta;
+		d["trigger_flags"] = int64_t(e.trigger_flags);
+		d["ignore_owner_scale"] = e.ignore_owner_scale;
+		d["ignore_owner_alpha"] = e.ignore_owner_alpha;
+		d["fade_time"] = e.fade_time;
+		d["actor_life"] = e.actor_life / 60.0;
 		d["scale"] = e.scale;
 		d["particle_scalar"] = e.use_particle_scalar ? e.particle_scalar : 1.0f;
 		if (e.trigger == 32) {
@@ -3135,6 +3143,9 @@ Array D3Game::animation_info(const String &ani_name) {
 		d["ragdoll_velocity"] = p.ragdoll_velocity;  // a ragdoll's start: bone speed and momentum factors
 		d["ragdoll_momentum"] = p.ragdoll_momentum;
 		d["weight"] = int64_t(p.weight);  // its share of the file's plays (dwWeight; all 0: the first)
+		d["playback"] = int64_t(ani.playback_mode);  // ePlaybackMode: 0 once, 2 loop
+		d["blend_time"] = p.blend_time / 60.0;  // seconds of cross-fade into it, and from its file's others
+		d["from_blend_time"] = p.from_blend_time / 60.0;
 		d["speed_min"] = p.speed_min;
 		d["speed_delta"] = p.speed_delta;
 		// per tick (60 a second): the root motion an in-place animation stands for (d3sno export W19-5)

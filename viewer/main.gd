@@ -2303,6 +2303,10 @@ func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0, quiet := fal
 ## more than that) and the trails it leaves (trigger 4, a thrown dagger's), on `root`. An actor whose group shows
 ## an actor that plays a group in turn stops at the depth EFFECT_DEEP.
 const TRIGGER_EFFECT_GROUP := 16
+const TRIGGER_ADD_ATTACHMENT := 0     # what is put on the actor by a message: an actor, particles, a light, an
+const TRIGGER_SPAWN_ATTACHMENT := 25  # explosion, a shake (its sounds: sfx.gd), or left where it stands
+const EVENT_ATTACHMENTS := [0, 1, 2, 6, 11]
+const ACTOR_SNO := 1
 const TRIGGER_ADD_ROPE := 11  # a rope between two of the actor's own hardpoints (ropes.gd play_on)
 const ROPE_SNO := 32
 const TRIGGER_ADD_TRAIL := 4
@@ -2421,7 +2425,30 @@ var start_look := 0.0
 
 static func _starts_effects(info: Dictionary) -> bool:
 	return (info.get("events", []) as Array).any(func(e: Dictionary) -> bool:
-		return int(e["message"]) in [MESSAGE_FROM_START, MESSAGE_USABLE] and int(e["trigger"]) in [TRIGGER_EFFECT_GROUP, TRIGGER_ADD_ROPE])
+		return int(e["message"]) in [MESSAGE_FROM_START, MESSAGE_USABLE] and int(e["trigger"]) in [TRIGGER_EFFECT_GROUP, TRIGGER_ADD_ROPE] \
+				or int(e["message"]) == MESSAGE_USABLE and _puts_on(e))
+
+
+## An event that puts something on its actor itself (from the start it is there as the actor is made).
+static func _puts_on(e: Dictionary) -> bool:
+	return int(e["trigger"]) in [TRIGGER_ADD_ATTACHMENT, TRIGGER_SPAWN_ATTACHMENT] and int(e["attach"]) in EVENT_ATTACHMENTS
+
+
+## Whether it stays till it is taken away: what a thing shown as it was left has, not its burst.
+func _event_lasts(g: Object, e: Dictionary) -> bool:
+	if int(e["trigger"]) != TRIGGER_ADD_ATTACHMENT:
+		return false
+	match int(e["attach"]):
+		0:
+			return true
+		1:
+			var file := String(e["file"])
+			if not particle_infos.has(file):
+				particle_infos[file] = g.call("particle_info", file)
+			return bool((particle_infos[file] as Dictionary).get("infinite", false))
+		2:
+			return int((g.call("light_info", String(e["file"])) as Dictionary).get("flags", 0)) & 1 != 0
+	return false
 
 
 func _step_start_effects(delta: float) -> void:
@@ -2439,6 +2466,10 @@ func _step_start_effects(delta: float) -> void:
 
 
 func _start_effects(piece: Variant) -> void:
+	if is_instance_valid(piece) and (piece as Node3D).is_inside_tree() and piece.has_meta("effects_after"):
+		var after: Array = piece.get_meta("effects_after")
+		piece.remove_meta("effects_after")
+		_actor_effects(piece, after[0], after[1])
 	if not is_instance_valid(piece) or not (piece as Node3D).is_inside_tree() or piece.get_meta("dead", false) \
 			or piece.get_meta("opened", false) or piece.get_meta("looted", false) or piece.get_meta("unlit", false):
 		return
@@ -2446,7 +2477,8 @@ func _start_effects(piece: Variant) -> void:
 	_actor_effects(piece, MESSAGE_USABLE)
 
 
-func _actor_effects(piece: Node3D, message: int) -> void:
+## `again`: shown as it was left, so only what lasts.
+func _actor_effects(piece: Node3D, message: int, again := false) -> void:
 	var g := _native_game()
 	if g == null or effect_groups == null or not is_instance_valid(piece) or not piece.has_meta("actor"):
 		return
@@ -2454,12 +2486,23 @@ func _actor_effects(piece: Node3D, message: int) -> void:
 	var events: Array = (info.get("events", []) as Array).filter(func(e: Dictionary) -> bool: return int(e["message"]) == message)
 	if events.any(func(e: Dictionary) -> bool: return int(e["trigger"]) in TRIGGERS_END_EFFECTS):
 		_end_actor_effects(piece)
+	_end_message_effects(piece, message)  # told again: not a second time over the first
 	for e: Dictionary in events:
-		if not int(e["trigger"]) in [TRIGGER_EFFECT_GROUP, TRIGGER_ADD_ROPE] \
+		if again and int(e["trigger"]) == TRIGGER_EFFECT_GROUP:
+			continue  # (mostly bursts)
+		var put := message != MESSAGE_FROM_START and _puts_on(e)
+		if put and again and not _event_lasts(g, e):
+			continue
+		if not put and not int(e["trigger"]) in [TRIGGER_EFFECT_GROUP, TRIGGER_ADD_ROPE] \
 				or not EffectGroupsLib.chance_passes(int(e.get("chance_byte", 255))):
 			continue
 		var handle := 0
-		if int(e["trigger"]) == TRIGGER_EFFECT_GROUP and String(e["file"]).ends_with(".efg"):
+		if put:
+			var item := e.duplicate()
+			if int(e["attach"]) == 0 and int(e["group"]) == ACTOR_SNO:
+				item["file"] = "Actor\\" + String(g.call("sno_name", ACTOR_SNO, int(e["handle"]))) + ".acr"
+			handle = int(effect_groups.call("play_event", item, piece))
+		elif int(e["trigger"]) == TRIGGER_EFFECT_GROUP and String(e["file"]).ends_with(".efg"):
 			handle = int(effect_groups.call("play", String(e["file"]), piece, piece.position))
 		elif int(e["trigger"]) == TRIGGER_ADD_ROPE and int(e["group"]) == ROPE_SNO and ropes != null:
 			var rope := "Rope\\" + String(g.call("sno_name", ROPE_SNO, int(e["handle"]))) + ".rop"
@@ -2467,10 +2510,24 @@ func _actor_effects(piece: Node3D, message: int) -> void:
 					int(e.get("hardpoint", 0)), int(e.get("hardpoint2", 0)))
 			if worn != null:
 				handle = int(effect_groups.call("hold", worn))
-		if handle != 0:
-			var worn_now: Array = piece.get_meta("actor_effects", [])
+		if handle != 0 and message == MESSAGE_HIT:  # a blow's: nothing takes it away
+			get_tree().create_timer(ANIM_SPRAY_LASTS).timeout.connect(func() -> void: effect_groups.call("remove", handle))
+		elif handle != 0:
+			var worn_now: Array = (piece.get_meta("actor_effects", []) as Array).filter(
+					func(h: int) -> bool: return effect_groups.playing.has(h))
 			worn_now.append(handle)
 			piece.set_meta("actor_effects", worn_now)
+			var by_message: Dictionary = piece.get_meta("message_effects", {})
+			by_message[message] = by_message.get(message, []) + [handle]
+			piece.set_meta("message_effects", by_message)
+
+
+## What one message put on it taken away.
+func _end_message_effects(piece: Node3D, message: int) -> void:
+	var by_message: Dictionary = piece.get_meta("message_effects", {})
+	for handle: int in by_message.get(message, []):
+		effect_groups.call("remove", handle)
+	by_message.erase(message)
 
 
 func _ends_effects(piece: Node3D, message: int) -> bool:
@@ -2485,6 +2542,8 @@ func _end_actor_effects(piece: Node3D) -> void:
 		effect_groups.call("remove", handle)
 	if piece.has_meta("actor_effects"):
 		piece.remove_meta("actor_effects")
+	if piece.has_meta("message_effects"):
+		piece.remove_meta("message_effects")
 
 
 var particle_infos := {}  # particle file -> D3Game.particle_info
@@ -5602,7 +5661,7 @@ func _walk_anim_ends(run: Dictionary) -> void:
 		return
 	var g := _native_game()
 	var dazed := _hero_tagged(g, [TAG_STUNNED]) if _hero_stunned() and g != null else &""
-	walker_player.play(_hero_variant(dazed) if dazed != &"" else &"idle", BLEND_TIME)
+	_play_blended(walker_player, _hero_variant(dazed) if dazed != &"" else &"idle", BLEND_TIME, false)
 	hero_dazed = walker_player.current_animation if dazed != &"" else &""
 	hero_walking = false
 
@@ -6585,7 +6644,7 @@ func _hero_interrupted() -> void:
 	use_target = null
 	walk_path = PackedVector3Array()
 	if walker_player != null and walker_player.current_animation == &"walk":
-		walker_player.play(&"idle", BLEND_TIME)
+		_play_blended(walker_player, &"idle", BLEND_TIME, false)
 
 
 ## A knockback of `magnitude` on a foe, away from the hero (braki2 105): none when its monster file
@@ -7477,7 +7536,7 @@ func _step_channel(delta: float) -> void:
 	use_target = null
 	attack_target = null
 	if walker_player.current_animation != StringName(channel["anim"]):
-		walker_player.play(StringName(channel["anim"]), ACT_BLEND)
+		_play_blended(walker_player, StringName(channel["anim"]), ACT_BLEND, false)
 	var p := _ground_under(get_viewport().get_mouse_position()) if not channel_hold else Vector3(NAN, 0, 0)
 	if pad_used and not channel_hold:  # with the pad: along the left stick, else ahead
 		var pd := _pad_direction()
@@ -7554,7 +7613,7 @@ func _end_channel() -> void:
 			and walker_player.current_animation != &"idle":
 		var anim := walker_player.get_animation(walker_player.current_animation)
 		if String(walker_player.current_animation).begins_with("hero/loop_") or (anim != null and anim.loop_mode != Animation.LOOP_NONE):
-			walker_player.play(&"idle", ACT_BLEND)
+			_play_blended(walker_player, &"idle", ACT_BLEND, false)
 
 
 ## A skill's own missile: its Projectile Actor tag (0x40100, any of its maps), else the actor named
@@ -9414,7 +9473,7 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 		walker_player.add_animation_library(&"hero", hero_lib)
 		walker_player.animation_finished.connect(func(n: StringName) -> void:
 			if String(n).begins_with("hero/") and walk_path.is_empty() and not hero_dead:
-				walker_player.play(&"idle", BLEND_TIME))
+				_play_blended(walker_player, &"idle", BLEND_TIME, false))
 	_move_body(walker)
 	skin_overlays.watch(walker)  # (a new body: the frost or poison on it again)
 	return true
@@ -10195,7 +10254,7 @@ func _hero_recoil(lost: float, by: Variant = null) -> void:
 	_play_blended(walker_player, anim, ACT_BLEND)
 	get_tree().create_timer(maxf(walker_player.current_animation_length, 0.05)).timeout.connect(func() -> void:
 		if walker_player != null and walker_player.current_animation == anim and not hero_dead:
-			walker_player.play(&"idle", BLEND_TIME))
+			_play_blended(walker_player, &"idle", BLEND_TIME, false))
 
 
 ## Gethit_Immune as the game sets it at a monster's set-up: every spawn rarity other than normal (and
@@ -11918,7 +11977,7 @@ func _posture_idle(piece: Node3D) -> void:
 	var anim := _bound_animation(g, piece, piece.get_meta("app"), ani) if not ani.is_empty() else null
 	if anim == null or anim.length <= 0.0:
 		if player.has_animation(&"idle"):
-			player.play(&"idle", BLEND_TIME)
+			_play_blended(player, &"idle", BLEND_TIME, false)
 		return
 	if not player.has_animation_library(&"act"):
 		player.add_animation_library(&"act", AnimationLibrary.new())
@@ -11930,7 +11989,7 @@ func _posture_idle(piece: Node3D) -> void:
 		loop.loop_mode = Animation.LOOP_LINEAR
 		lib.add_animation(key, loop)
 	player.active = true
-	player.play(StringName("act/" + key), BLEND_TIME)
+	_play_blended(player, StringName("act/" + key), BLEND_TIME, false)
 
 
 ## A script's ActorSetWeaponClass: the actor stands, goes and acts by that weapon type's animation set, in
@@ -12176,6 +12235,7 @@ func _hit_shown(g: Object, piece: Node3D, kind: String, crit: bool, by_hero: boo
 			if int(e["message"]) == MESSAGE_HIT and int(e["attach"]) == 3 and String(e["file"]).ends_with(".snd"):
 				heard = true
 		_actor_sounds(piece, MESSAGE_HIT)
+		_actor_effects(piece, MESSAGE_HIT)
 		for f: Array in _flash_events(g, actor, info.get("events", [])):
 			_hit_flash(piece, f)
 	var sound_kind := 0
@@ -12383,6 +12443,7 @@ func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, tu
 			lib.add_animation(key, anim.get_meta(kept))
 	piece.set_meta("acting", true)
 	piece.set_meta("holds", hold)
+	piece.set_meta("state_anim", false)
 	player.active = true
 	if piece.get_meta("posed", false) and String(key).begins_with("pose_"):
 		player.stop()  # a pose animation starts from the pose shown now by itself
@@ -12650,12 +12711,27 @@ func _step_turns(delta: float) -> void:
 
 ## Plays an animation with a cross-fade from the one shown (the same one again starts over).
 const ACT_BLEND := 0.15
-static func _play_blended(player: AnimationPlayer, key: StringName, blend: float) -> void:
+## Faded over the time its permutation gives (blend_time; from another of its own file's: from_blend_time), `blend`
+## for one whose file is not known. One playing already begins anew, or (not `again`) goes on.
+static func _play_blended(player: AnimationPlayer, key: StringName, blend: float, again := true) -> void:
 	if player.current_animation == String(key):
-		player.stop()
+		if again:
+			player.stop()
 		player.play(key)
 	else:
-		player.play(key, blend)
+		player.play(key, _fade_into(player, key, blend))
+
+
+static func _fade_into(player: AnimationPlayer, key: StringName, blend: float) -> float:
+	var anim := player.get_animation(key) if player.has_animation(key) else null
+	if anim == null or not anim.has_meta("blend_time"):
+		return blend
+	var was := player.current_animation
+	if not was.is_empty() and player.has_animation(was) \
+			and String(player.get_animation(was).get_meta("file", "")) == String(anim.get_meta("file", "-")) \
+			and float(anim.get_meta("from_blend_time", 0.0)) > 0.0:  # (0, as most give: the ordinary time, ours)
+		return float(anim.get_meta("from_blend_time"))
+	return float(anim.get_meta("blend_time"))
 
 
 ## A standing hero turns, smoothly, toward the ground under the mouse pointer while the left or right
@@ -12707,7 +12783,7 @@ func _hero_stops_walking() -> void:
 		return  # an action plays: its own end brings the idle
 	var g := _native_game()
 	var dazed := _hero_tagged(g, [TAG_STUNNED]) if stunned and g != null else &""
-	walker_player.play(_hero_variant(dazed) if dazed != &"" else &"idle", BLEND_TIME)
+	_play_blended(walker_player, _hero_variant(dazed) if dazed != &"" else &"idle", BLEND_TIME, false)
 	hero_dazed = walker_player.current_animation if dazed != &"" else &""
 
 
@@ -12718,11 +12794,11 @@ func _step_walker(delta: float) -> void:
 	if _hero_stunned():  # stunned, frozen, blinded (control_hero): it does nothing
 		_hero_stops_walking()  # its walk ends: the idle (the Stunned one when it has it, braki2 321)
 		if hero_dazed != &"" and walker_player != null and walker_player.current_animation == &"idle":
-			walker_player.play(hero_dazed, BLEND_TIME)  # its Stunned idle again while the stun lasts
+			_play_blended(walker_player, hero_dazed, BLEND_TIME, false)  # its Stunned idle again while the stun lasts
 		return
 	if hero_dazed != &"":  # the stun ended: its dazed idle gives way to the idle (braki2 321.4)
 		if walker_player != null and walker_player.current_animation == hero_dazed:
-			walker_player.play(&"idle", BLEND_TIME)
+			_play_blended(walker_player, &"idle", BLEND_TIME, false)
 		hero_dazed = &""
 	_face_pointer(delta)
 	if attack_target != null:
@@ -12739,7 +12815,7 @@ func _step_walker(delta: float) -> void:
 		_hero_stops_walking()
 		return
 	if walker_player != null and walker_player.current_animation != &"walk":
-		walker_player.play(&"walk", BLEND_TIME)
+		_play_blended(walker_player, &"walk", BLEND_TIME, false)
 	hero_walking = true
 	var left := _move_speed(walker_player, WALK_SPEED) * delta * movement_scalar()
 	if pad_steering and pad_used:
@@ -12773,7 +12849,7 @@ func _step_walker(delta: float) -> void:
 		_move_body(walker)
 		_squish_under_hero()
 	if walk_path.is_empty() and walker_player != null:
-		walker_player.play(&"idle", BLEND_TIME)
+		_play_blended(walker_player, &"idle", BLEND_TIME, false)
 		hero_walking = false
 	if walk_path.is_empty() and use_target != null:
 		_arrive_to_use()
@@ -19036,7 +19112,7 @@ func _step_hero_pets(delta: float) -> void:
 			continue
 		if not w.is_empty() and not (w["path"] as PackedVector3Array).is_empty():
 			w["path"] = PackedVector3Array()
-			(w["player"] as AnimationPlayer).play(&"idle", BLEND_TIME)
+			_play_blended((w["player"] as AnimationPlayer), &"idle", BLEND_TIME, false)
 		_turn_to(piece, atan2(foe.position.y - piece.position.y, foe.position.x - piece.position.x))
 		if now < float(piece.get_meta("next_swing", 0.0)):
 			continue
@@ -21338,7 +21414,7 @@ func pose_gate(piece: Node3D, at: float) -> void:
 		piece.remove_meta("gate_shown")
 		return
 	var g := _native_game()
-	if g == null or not piece.get_meta("holds", false) and _act_once(g, piece, TAG_OPENING, true, 0.0, false) < 0.0:
+	if g == null or (not piece.get_meta("holds", false) or piece.get_meta("state_anim", false)) and _act_once(g, piece, TAG_OPENING, true, 0.0, false) < 0.0:
 		return  # no such animation (a wall of sand)
 	var player := _actor_player(piece)
 	if player == null or not String(player.assigned_animation).begins_with("act/"):
@@ -21370,12 +21446,15 @@ func press_plate(piece: Node3D, down: bool) -> void:
 	var g := _native_game()
 	if g == null:
 		return
+	piece.set_meta("state_anim", false)
+	gizmo_state(piece, 1 if down else 0)
+	if piece.get_meta("state_anim", false):
+		return  # its state has an animation of its own
 	if down:
 		if _act_once(g, piece, TAG_OPENING, true, 0.0, false) < 0.0:
 			_act_once(g, piece, TAG_OPENED, true, 0.0, false)
 	elif _act_once(g, piece, TAG_CLOSING, false, 0.0, false) < 0.0:
 		_rest(piece)
-	gizmo_state(piece, 1 if down else 0)
 
 
 ## A gizmo's state was set: its events of that state (0 to 4: its glows). Nothing else changes by it.
@@ -21463,6 +21542,8 @@ func _shut_door(piece: Node3D) -> void:
 		one.set_meta("opened", false)
 		one.remove_meta("opened_before")
 		used_things.erase(_thing_key(one))
+		_end_message_effects(one, MESSAGE_USED)
+		_end_message_effects(one, MESSAGE_USED_NOW)
 		_set_passage(one, false)
 		var length := _act_once(g, one, TAG_CLOSING, false, BLEND_TIME, false) if g != null else -1.0
 		if length < 0.0:
@@ -22392,6 +22473,32 @@ var look_events := {}  # actor path -> {message: look hash}
 var app_parts := {}    # appearance path -> [looks (hashes), parts]
 
 
+## What an actor's events play on a message (trigger 9: a drum's or a gate's look after each blow, an obelisk's
+## states), held at its end, or going on where the file loops it. A damage state shown again: its end.
+const TRIGGER_PLAY_ANIMATION := 9
+func _event_animation(g: Object, piece: Node3D, message: int) -> void:
+	var shown_again := message >= MESSAGE_RECREATE_DAMAGE_STATE and message < MESSAGE_RECREATE_DAMAGE_STATE + 10
+	if shown_again:
+		message += MESSAGE_DAMAGE_STATE - MESSAGE_RECREATE_DAMAGE_STATE
+	if String(piece.get_meta("app", "")).is_empty() or piece.get_meta("broken", false) or piece.get_meta("dead", false) \
+			or message < MESSAGE_DAMAGE_STATE and piece.get_meta("opened", false):
+		return
+	for e: Dictionary in (g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("events", []):
+		if int(e["trigger"]) != TRIGGER_PLAY_ANIMATION or int(e["message"]) != message:
+			continue
+		var ani := _act_animation(g, piece, int(e.get("anim", -1)))
+		var anim := _bound_animation(g, piece, piece.get_meta("app"), ani) if not ani.is_empty() else null
+		if anim == null:
+			continue
+		var loops: bool = anim.get_meta("file_loops", false)
+		if _act_once(g, piece, int(e["anim"]), true, BLEND_TIME, false, false, loops) < 0.0:
+			continue
+		piece.set_meta("state_anim", true)  # (it acts and holds, yet it is neither opened nor opening)
+		if shown_again and not loops:
+			_settle_pose.call_deferred(piece)
+		return
+
+
 ## `again`: shown as it was left (a world built anew), nothing happens to it now.
 func _change_look(piece: Node3D, message: int, again := false) -> void:
 	var g := _native_game()
@@ -22401,7 +22508,13 @@ func _change_look(piece: Node3D, message: int, again := false) -> void:
 		_actor_effects(piece, MESSAGE_USED_NOW)
 	if message == MESSAGE_DEAD and _ends_effects(piece, MESSAGE_USED):
 		_end_actor_effects(piece)  # a body wears what one shown dead again would (ours); its death's own come after
-	_actor_effects(piece, message)
+	if piece.is_inside_tree():
+		_actor_effects(piece, message, again)
+	else:  # the world is being made: once it is there, with the start effects
+		piece.set_meta("effects_after", [message, again])
+		start_waiting.append(piece)
+	if message >= MESSAGE_USABLE:  # (used, opened and dead: played by what does it)
+		_event_animation(g, piece, message)
 	var actor := String(piece.get_meta("actor", ""))
 	if not look_events.has(actor):
 		var by_message := {}
@@ -22679,6 +22792,7 @@ static func _chosen_animation(animations: Dictionary, ani: String, perms: Array)
 		var name := String(perm["name"])
 		if animations.has(name):
 			_permutation_metas(animations[name] as Animation, perm)
+			(animations[name] as Animation).set_meta("file", ani)
 			variants.append([animations[name], int(perm.get("weight", 0))])
 	if variants.size() > 1:
 		anim.set_meta("variants", variants)
@@ -22697,6 +22811,10 @@ static func _permutation_metas(anim: Animation, perm: Dictionary) -> void:
 	anim.set_meta("contact_slots", perm.get("contact_slots", PackedFloat32Array()))  # by index (braki2 202)
 	# a play's speed roll (speed_min +0x68, speed_delta +0x6C) and its earliest interrupt (+0x120,
 	# seconds at its own speed; -1: none) (braki2 108)
+	anim.set_meta("file_loops", int(perm.get("playback", 0)) == 2)
+	if perm.has("blend_time"):
+		anim.set_meta("blend_time", clampf(float(perm["blend_time"]), 0.0, 2.0))
+		anim.set_meta("from_blend_time", clampf(float(perm.get("from_blend_time", 0.0)), 0.0, 2.0))
 	anim.set_meta("speed_min", float(perm.get("speed_min", 1.0)))
 	anim.set_meta("speed_delta", float(perm.get("speed_delta", 0.0)))
 	anim.set_meta("interrupt", float(perm.get("interrupt", -1.0)))
@@ -22814,7 +22932,7 @@ func _play_move(w: Dictionary, piece: Node3D, player: AnimationPlayer, move: Str
 	elif move == &"walk" and _town_now() and not _foe(piece) and _has_move(piece, player, &"town_walk"):
 		shown = &"town_walk"  # (braki2 325)
 	if player.current_animation != shown:
-		player.play(shown, BLEND_TIME)
+		_play_blended(player, shown, BLEND_TIME, false)
 	return shown
 
 
@@ -22838,7 +22956,7 @@ func _play_first(piece: Node3D, player: AnimationPlayer, moves: Array) -> String
 			shown = move
 			break
 	if player.current_animation != shown:
-		player.play(shown, BLEND_TIME)
+		_play_blended(player, shown, BLEND_TIME, false)
 	return shown
 
 
@@ -23241,7 +23359,7 @@ func _step_wanderers(delta: float) -> void:
 			# the hero is near: stop, stand and turn to face it (slowly, as a head would follow)
 			if not path.is_empty():
 				w["path"] = PackedVector3Array()
-				player.play(&"idle", BLEND_TIME)
+				_play_blended(player, &"idle", BLEND_TIME, false)
 			var to_hero := walker.position - piece.position
 			var s: float = w["scale"]
 			var yaw := atan2(piece.basis.x.y, piece.basis.x.x)
@@ -23330,7 +23448,7 @@ func _sleep_or_wake(w: Dictionary, piece: Node3D, player: AnimationPlayer, hero_
 		w["path"] = PackedVector3Array()
 		w["wander_at"] = piece.position
 		if not piece.get_meta("acting", false) and player.has_animation(&"idle"):
-			player.play(&"idle", BLEND_TIME)
+			_play_blended(player, &"idle", BLEND_TIME, false)
 	var sleep: bool = far and not (piece.get_meta("follow", false) or piece.has_meta("go_to") or piece.has_meta("hero_pet") \
 			or piece.get_meta("fights", false) or bool(w.get("hunting", false)) or w.has("warn_due") \
 			or piece.get_meta("acting", false))
@@ -23613,7 +23731,7 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 		return true
 	if not (w["path"] as PackedVector3Array).is_empty():
 		w["path"] = PackedVector3Array()
-		player.play(&"idle", BLEND_TIME)
+		_play_blended(player, &"idle", BLEND_TIME, false)
 	_face(w, piece, best.position - piece.position)
 	var now := _now()
 	if now < float(piece.get_meta("next_swing", 0.0)):
@@ -23705,7 +23823,7 @@ func _step_follower(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta
 	if d <= (2.0 if going else FOLLOW_GAP):
 		if not path.is_empty():
 			w["path"] = PackedVector3Array()
-			player.play(&"idle", BLEND_TIME)
+			_play_blended(player, &"idle", BLEND_TIME, false)
 		if going:
 			_arrived(w, piece)
 		return
@@ -24235,7 +24353,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 				var gait := _style_move(w, piece, style, move)  # a run as its movement style has it
 				if gait == &"stop":
 					if player.current_animation != &"idle":
-						player.play(&"idle", BLEND_TIME)
+						_play_blended(player, &"idle", BLEND_TIME, false)
 				else:
 					_play_move(w, piece, player, gait)
 					_advance(w, piece, player, _foe_speed(w, piece, player, gait) * _style_speed(style) * delta)
@@ -24255,7 +24373,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 					path.remove_at(0)
 					w["path"] = path
 					_wake_stand(_native_game(), w["piece"])  # a sleeper that walks is up for good
-					player.play(&"walk", BLEND_TIME)
+					_play_blended(player, &"walk", BLEND_TIME, false)
 			if not (w["path"] as PackedVector3Array).is_empty():
 				_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
 		_:
@@ -24291,7 +24409,7 @@ func _stand(w: Dictionary, piece: Node3D, player: AnimationPlayer, to: Vector3) 
 		if int(piece.get_meta("posture", 0)) > 0:
 			_posture_idle(piece)
 		else:
-			player.play(&"idle", BLEND_TIME)
+			_play_blended(player, &"idle", BLEND_TIME, false)
 	if not to.is_zero_approx():
 		_face(w, piece, to)
 
@@ -24333,7 +24451,7 @@ func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float,
 		return
 	if gait == &"stop":
 		if player.current_animation != &"idle":
-			player.play(&"idle", BLEND_TIME)
+			_play_blended(player, &"idle", BLEND_TIME, false)
 		_face(w, piece, _enemy(piece).position - piece.position)
 		return
 	_play_move(w, piece, player, gait)
@@ -25264,7 +25382,7 @@ func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float
 		w["rest"] = 0.5 + randf()
 	w["path"] = path
 	if path.is_empty():
-		player.play(&"idle", BLEND_TIME)
+		_play_blended(player, &"idle", BLEND_TIME, false)
 
 
 ## Whether the hero is on a foe's target list (its .mon awareness block, d3sno monster +0x24..+0x37):
@@ -26029,7 +26147,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 	if in_place or Vector2(to_hero.x, to_hero.y).length() <= reach and (not is_inf(reach) or foe != walker or _in_sight(piece)):
 		if not (w["path"] as PackedVector3Array).is_empty():
 			w["path"] = PackedVector3Array()
-			player.play(&"idle", BLEND_TIME)
+			_play_blended(player, &"idle", BLEND_TIME, false)
 		if may_turn:
 			_turn_to(piece, atan2(to_hero.y, to_hero.x))
 		var spec := _power_spec(power)
@@ -26104,7 +26222,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 	if now < float(w.get("closing_until", -INF)):
 		if not (w["path"] as PackedVector3Array).is_empty():
 			w["path"] = PackedVector3Array()
-			player.play(&"idle", BLEND_TIME)
+			_play_blended(player, &"idle", BLEND_TIME, false)
 		if may_turn:
 			_turn_to(piece, atan2(to_hero.y, to_hero.x))
 		return
@@ -26112,7 +26230,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 	if own_tag(piece, TAG_NEVER_CLOSE) > 0.0:  # it waits where it stands for one to come in reach
 		if not (w["path"] as PackedVector3Array).is_empty():
 			w["path"] = PackedVector3Array()
-			player.play(&"idle", BLEND_TIME)
+			_play_blended(player, &"idle", BLEND_TIME, false)
 		if may_turn:
 			_turn_to(piece, atan2(to_hero.y, to_hero.x))
 		return
@@ -27463,7 +27581,7 @@ func _step_critter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 		w["wander_left"] = float(w.get("wander_left", 0.0)) - delta
 		if float(w["wander_left"]) <= 0.0:  # walked too long: it stops and waits again
 			w["path"] = PackedVector3Array()
-			player.play(&"idle", BLEND_TIME)
+			_play_blended(player, &"idle", BLEND_TIME, false)
 			w["rest"] = wait
 			return
 		var speed := float(kind[5]) if float(kind[5]) > 0.0 else _move_speed(player, WANDER_SPEED) * float(w["scale"])
@@ -27502,7 +27620,7 @@ func _critter_wander(w: Dictionary, piece: Node3D, player: AnimationPlayer, kind
 			w["path"] = path
 			w["wander_left"] = float(kind[8])
 			_wake_stand(_native_game(), piece)  # a sleeper that walks is up for good
-			player.play(&"walk", BLEND_TIME)
+			_play_blended(player, &"walk", BLEND_TIME, false)
 			return
 
 
@@ -27556,7 +27674,7 @@ func _scare(g: Object, piece: Node3D, w: Dictionary) -> void:
 	w["scared"] = randf_range(calm_min, maxf(calm_min, float(tags.get(TAG_SCARED_TIME[1], SCARED_TIME[1])))) / 60.0
 	w["run_speed"] = float(tags.get(TAG_RUN_SPEED, 0.0)) * 60.0 if tags.has(TAG_RUN_SPEED) \
 			else _move_speed(player, WANDER_SPEED) * 2.0
-	player.play(run, BLEND_TIME)
+	_play_blended(player, run, BLEND_TIME, false)
 
 
 ## An explosion's blast (Physics.blasted, each tick it pushes) kills the critters it reaches hard
@@ -28020,7 +28138,7 @@ func _pad_object(pieces: Array, aim: Vector2, reach: float, height: float, angle
 	var found: Node3D = null
 	for kind: Callable in [_talker, func(p: Node3D) -> bool: return p.has_meta("hero_portal"),
 			func(p: Node3D) -> bool: return _is_waypoint(p),
-			func(p: Node3D) -> bool: return _is_door(p) and not p.get_meta("acting", false)]:  # (one that stands open is left)
+			func(p: Node3D) -> bool: return _is_door(p) and (not p.get_meta("acting", false) or p.get_meta("state_anim", false))]:  # (one that stands open is left)
 		found = nearest.call(kind)
 		if found != null:
 			return found
@@ -29917,7 +30035,7 @@ func _select_actor(piece: Node3D) -> void:
 	for w: Dictionary in wanderers:
 		if w["piece"] == piece and not (w["path"] as PackedVector3Array).is_empty():
 			w["path"] = PackedVector3Array()
-			(w["player"] as AnimationPlayer).play(&"idle", BLEND_TIME)
+			_play_blended((w["player"] as AnimationPlayer), &"idle", BLEND_TIME, false)
 	_viewer_status("%s: %d animations; pick one under Animations to play it here" % [actor.get_file().get_basename(),
 			items.size()])
 
@@ -29961,8 +30079,9 @@ func _play_on_picked(item: Dictionary) -> void:
 		lib.add_animation(key, a)
 	picked.set_meta("acting", true)
 	picked.set_meta("holds", holds)
+	picked.set_meta("state_anim", false)
 	player.active = true
-	player.play(StringName("act/" + key), BLEND_TIME)
+	_play_blended(player, StringName("act/" + key), BLEND_TIME, false)
 	_viewer_status("%s: %s (%s, %.1f s)" % [picked.name, tag, "looped" if loops else ("held" if holds else "once"),
 			anim.length])
 	_watch_looks(picked, String(item["path"]))
@@ -30653,12 +30772,13 @@ func _on_act_finished(anim_name: StringName, piece: Node3D) -> void:
 func _rest(piece: Node3D) -> void:
 	piece.set_meta("acting", false)
 	piece.set_meta("holds", false)
+	piece.set_meta("state_anim", false)
 	if int(piece.get_meta("posture", 0)) > 0:  # back to its posture's idle (spell_effects.gd)
 		_posture_idle(piece)
 		return
 	var player := _actor_player(piece)
 	if player.has_animation(&"idle"):
-		player.play(&"idle", BLEND_TIME)
+		_play_blended(player, &"idle", BLEND_TIME, false)
 	else:
 		player.stop()
 		var skel := ModelLoader.find_all(piece, "Skeleton3D")

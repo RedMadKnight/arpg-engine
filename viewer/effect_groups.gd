@@ -451,6 +451,42 @@ func play_item(item: Dictionary, piece: Node3D, at: Vector3) -> int:
 	return handle
 
 
+## What a message puts on an actor (its triggered events), at its own hardpoint; the handle to take it away by.
+func play_event(item: Dictionary, piece: Node3D) -> int:
+	var g: Object = main.call("_native_game")
+	if g == null or main.walker == null or not is_instance_valid(main.walker) or not piece.is_inside_tree():
+		return 0
+	var handle := _next
+	_next += 1
+	playing[handle] = []
+	born[handle] = Time.get_ticks_msec()
+	var wait := float(item.get("delay", 0.0)) + randf() * float(item.get("delay_delta", 0.0))
+	if wait <= 0.0:
+		_event_now(g, handle, item, piece)
+	else:
+		var on := piece.get_instance_id()
+		var then := era
+		get_tree().create_timer(wait).timeout.connect(func() -> void:
+			if then == era and playing.has(handle) and is_instance_id_valid(on) and (instance_from_id(on) as Node3D).is_inside_tree():
+				_event_now(g, handle, item, instance_from_id(on) as Node3D))
+	return handle
+
+
+func _event_now(g: Object, handle: int, item: Dictionary, piece: Node3D) -> void:
+	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
+	var app := String(info.get("appearance", ""))
+	if int(item.get("trigger", 0)) != TRIGGER_SPAWN or not int(item.get("attach", -1)) in [ATTACH_PARTICLE, ATTACH_LIGHT]:
+		_item(g, handle, item, piece, app, piece.position)
+		return
+	# spawned: left in the world where its hardpoint is now
+	var hash := int(item.get("hardpoint", 0))
+	if main.call("_hardpoint_local", g, app, hash) == null:
+		return
+	var free := item.duplicate()
+	free["spot"] = (main.walker.get_parent() as Node3D).global_transform.affine_inverse() * (main.call("_hardpoint_now", g, piece, app, hash) as Transform3D)
+	_item(g, handle, free, null, "", (free["spot"] as Transform3D).origin)
+
+
 ## An event of a particle file (particle_events.gd) of `system`: `at` where it comes (global), `along` gives that
 ## each frame for one that is added, `speed`: the message scalar of a system it makes that says none of its own.
 ## (An actor and the changes of an owner's look are left out: three files in all.)
@@ -862,6 +898,8 @@ func _make(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 					node.queue_free()  # the world is being changed: nowhere to put it
 					return
 				node.position = at
+				if item.has("spot"):
+					node.transform = item["spot"]
 				main.walker.get_parent().add_child(node)
 			ParticleSystemLib.strength(node, float(item.get("particle_scalar", 1.0)))
 			if node.has_method("start"):
@@ -870,6 +908,8 @@ func _make(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 			var p: Dictionary = (main.get("particle_infos") as Dictionary).get(file, {})
 			if not bool(p.get("infinite", false)):
 				_stop_later(node, float(p.get("duration", 0.0)), float(p.get("outro", 0.0)))
+			elif item.has("spot"):
+				_stop_later(node, ACTOR_LINGER, float(p.get("outro", 0.0)))  # nothing takes it away: not for ever (ours)
 		ATTACH_LIGHT:
 			if not file.ends_with(".lit"):
 				return
@@ -890,6 +930,8 @@ func _make(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 			var l: Dictionary = (main.get("light_infos") as Dictionary).get(file, {})
 			if not (int(l.get("flags", 0)) & 1):  # bit 0: it lasts until removed
 				_free_later(light, float(l.get("duration", 0)) / 60.0 + 0.1)
+			elif item.has("spot"):
+				_free_later(light, ACTOR_LINGER)
 		ATTACH_SOUND:
 			if file.ends_with(".snd") and main.get("sfx") != null:
 				if main.get("emitters") != null and bool(main.sfx.call("loops", file)):  # on until it is taken away

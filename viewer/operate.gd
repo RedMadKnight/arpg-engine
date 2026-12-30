@@ -64,7 +64,7 @@ func stop() -> void:
 	var key: StringName = at_work["key"]
 	var player: AnimationPlayer = main.get("walker_player")
 	if bool(at_work["looped"]) and key != &"" and player != null and is_instance_valid(player) and player.current_animation == key:
-		player.play(&"idle", main.BLEND_TIME)
+		main._play_blended(player, &"idle", main.BLEND_TIME, false)
 	at_work = {}
 
 

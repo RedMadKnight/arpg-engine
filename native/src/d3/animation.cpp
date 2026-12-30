@@ -51,6 +51,8 @@ AniPermutation read_permutation(const View &r) {
 		p.average_velocity[i] = r.f32(0x148 + 4 * i);
 	}
 	p.weight = r.i32(0x64);
+	p.blend_time = r.i32(0x5C);
+	p.from_blend_time = r.i32(0x60);
 	p.speed_min = r.f32(0x68);
 	p.speed_delta = r.f32(0x6C);
 	p.ragdoll_velocity = r.f32(0x70);
@@ -503,6 +505,7 @@ void read_msg_event(const View &view, uint64_t at, EffectItem &it) {
 	e.hardpoint = view.u32(at + 72, "hardpoint hash");
 	e.hardpoint2 = view.u32(at + 84, "second hardpoint hash");
 	e.look = view.u32(at + 96, "look hash");
+	e.anim_tag = int32_t(view.u32(at + 112, "dwAnimTag"));
 	e.trigger_flags = view.u32(at + 128, "dwTriggerFlags");
 	e.ignore_owner_scale = view.i32(at + 132, "fIgnoreOwnerScale") != 0;
 	e.ignore_owner_alpha = view.i32(at + 136, "fIgnoreOwnerAlpha") != 0;
@@ -581,27 +584,11 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 				raise("actor events are not whole 192-byte records");
 			}
 			for (uint64_t at = events.file_offset(); at < events.file_offset() + events.size; at += 192) {
-				ActorEvent e;
-				e.message = view.i32(at, "message_key");
-				view.need(at + 8, 1, "chance");
-				e.chance_byte = view.data[at + 8];
-				e.trigger = view.i32(at + 0x4, "trigger_kind");
-				e.attach = view.i32(at + 0x2C, "attach_kind");
-				e.group = view.i32(at + 0x30, "target group");
-				e.handle = view.i32(at + 0x34, "target handle");
-				e.hardpoint = view.u32(at + 0x48, "hardpoint_hash");
-				e.hardpoint2 = view.u32(at + 0x54, "second hardpoint_hash");
-				e.look = view.u32(at + 0x60, "look_hash");  // TriggerEvent +0x5c (d3sno cov_layouts)
-				e.scale = view.f32(at + 0x8C, "scale");
-				e.use_particle_scalar = view.i32(at + 0x94, "fUseParticleScalar") != 0;
-				e.particle_scalar = view.f32(at + 0x98, "flParticleScalar");
-				if (e.trigger == 32) {  // hit flash
-					e.flash_add = view.u32(at + 0xB0, "flash add colour");
-					e.flash_add_ticks = view.i32(at + 0xB4, "flash add ticks");
-					e.flash_mul = view.u32(at + 0xB8, "flash multiply colour");
-					e.flash_mul_ticks = view.i32(at + 0xBC, "flash multiply ticks");
-				}
-				links.events.push_back(e);
+				EffectItem it;  // the same record as an effect group's
+				read_msg_event(view, at, it);
+				it.event.delay = it.delay_min;
+				it.event.delay_delta = it.delay_delta;
+				links.events.push_back(it.event);
 			}
 		}
 		for (const AnimTag &t : read_tag_map(view, 0x10 + 0x58, "actor")) {

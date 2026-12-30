@@ -25,7 +25,7 @@ const MAX_SLOTS := TABS * TAB_CELLS
 const START_SLOTS := 20
 const SLOTS_STEP := 20
 const OLD_SLOTS := 3 * TAB_CELLS  # an earlier stash file's open cells (3 tabs, all open)
-## The gold a purchase costs by the cells owned (ours: the globals' stash prices are not read): under
+## The gold a purchase costs by the cells owned (the globals' nStashSlotsCost and nStashTabCost, these without): under
 ## 60 the stash slots cost, then a tab cost for each 40 cells (60-99, 100-139, ... 220 and more).
 const SLOTS_COST := 10000
 const TAB_COSTS := [50000, 100000, 200000, 300000, 400000]
@@ -185,8 +185,8 @@ func refresh() -> void:
 				t.texture = UiDialogLib.frame(TAB_FRAMES % [mini(i + 1, 3), "Selected" if i == tab else "Unselected"])
 	var next := next_slots()
 	buy_button.visible = next > slots()
-	buy_button.text = "+%d  (%d %s)" % [next - slots(), purchase_cost(slots()), _word("Gold")]
-	buy_button.disabled = int(main.get("gold")) < purchase_cost(slots())
+	buy_button.text = "+%d  (%d %s)" % [next - slots(), _cost(), _word("Gold")]
+	buy_button.disabled = int(main.get("gold")) < _cost()
 	for c in tabs_row.get_children():
 		c.queue_free()
 	for i in (0 if game else tabs_open()):
@@ -287,15 +287,20 @@ func next_slots() -> int:
 
 
 ## The gold the next purchase costs with `owned` cells: under 60 SLOTS_COST, then TAB_COSTS by 40.
-static func purchase_cost(owned: int) -> int:
+static func purchase_cost(owned: int, globals := {}) -> int:
 	if owned < 60:
-		return SLOTS_COST
-	return int(TAB_COSTS[clampi((owned - 60) / 40, 0, TAB_COSTS.size() - 1)])
+		return int(globals.get("stash_slots_cost", SLOTS_COST))
+	var i := clampi((owned - 60) / 40, 0, TAB_COSTS.size() - 1)
+	return int(globals.get("stash_tab_cost_%d" % i, TAB_COSTS[i]))
+
+
+func _cost() -> int:
+	return purchase_cost(slots(), main.call("game_globals"))
 
 
 ## Buys cells with gold (taken first; nothing when the hero cannot pay).
 func buy_slots() -> bool:
-	var cost := purchase_cost(slots())
+	var cost := _cost()
 	if slots() >= MAX_SLOTS or int(main.get("gold")) < cost:
 		note.text = _word("Not enough gold.")
 		main.call("warn", main.get("WARN_GOLD"))

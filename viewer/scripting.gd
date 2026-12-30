@@ -3901,6 +3901,10 @@ func _spawn_ready() -> void:
 				a["pack"] = {}
 		a["batch"] = int(a["batch"]) - 1
 		var monster := _spawner_creature(a, tags)
+		if monster.is_empty():  # its encounter's conditions do not hold now: looked at again
+			a["batch"] = int(a["batch"]) + 1
+			a["spawn_at"] = Time.get_ticks_msec() + 1000
+			continue
 		if not g.call("has", monster):
 			spawned_count[id] = most
 			_note("%s: no %s to put out" % [a["name"], monster.get_file()])
@@ -4117,7 +4121,8 @@ func _may_put_out(a: Dictionary, actor: String) -> bool:
 
 ## What a spawner puts out: its marker's Spawn Actor SNO, Spawn Monster SNO (that record's actor) or Spawn
 ## Encounter (one of its actors, by their weights), else the same tags of the spawner actor itself (the
-## grave robbers of the Scoundrel's farm are an encounter), else the actor its name tells of (ours).
+## grave robbers of the Scoundrel's farm are an encounter), else the actor its name tells of (ours). "" while
+## no condition of its encounter's holds.
 func _spawner_creature(a: Dictionary, tags: Dictionary) -> String:
 	var own: Dictionary = (g.call("actor_info", "Actor\\" + String(a["name"]) + ".acr") as Dictionary).get("sno_tags", {})
 	for from: Array in [[tags, TAG_SPAWN_ACTOR, TAG_SPAWN_MONSTER, TAG_SPAWN_ENCOUNTER],
@@ -4139,6 +4144,9 @@ func _spawner_creature(a: Dictionary, tags: Dictionary) -> String:
 				roll -= int(o[1])
 				if roll < 0:
 					return String(o[0])
+			if (main.call("_encounter_options", g, int(t[from[3]]), true) as Array).any(func(o: Array) -> bool:
+					return not String(o[0]).is_empty() and int(o[1]) > 0):
+				return ""
 	return "Actor\\" + String(a["name"]).trim_prefix("Spawner_").replace("_Immediate", "") + ".acr"
 
 

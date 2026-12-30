@@ -168,6 +168,7 @@ struct WorldFile {
 	std::vector<Generator> generators;
 	std::vector<std::vector<SceneEntry>> scene_lists;
 	std::vector<uint32_t> marker_sets;
+	uint32_t sky_colour = 0;  // tEnvironment.rgbaSkyColor (+0x60): what is behind the scenes
 	int32_t skybox_word = -1, music = -1, ambient = -1, reverb = -1, weather = -1;
 	// its Environment's snoIntroMusic (+0x2C) and flIntroMusicCooldownSecsMin/Max (+0x30, +0x34)
 	int32_t intro_music = -1;

@@ -796,6 +796,7 @@ func _show_mesh(handle: int) -> void:
 
 
 func _clear_model() -> void:
+	gold_from = Vector3.INF
 	if scripting != null:
 		if bool(scripting.get("companions_known")):
 			scripting.call("remember_people")
@@ -1423,6 +1424,8 @@ func _show_native_world(name: String) -> void:
 		scene_env.background_color = Color.BLACK if not current_hero.is_empty() else Color(0.16, 0.17, 0.19)
 	var t0 := Time.get_ticks_msec()
 	var w: Dictionary = _world_layout(g, name)
+	if scene_env != null and not current_hero.is_empty():  # the few worlds with a colour behind their scenes
+		scene_env.background_color = w.get("sky_colour", Color.BLACK)
 	if w.is_empty():
 		_status("%s: %s" % [name, g.call("get_error")])
 		return
@@ -2708,17 +2711,18 @@ func _stream_particles() -> void:
 
 
 ## An encounter (.enc, SNO group 15): after a 16-byte header, a (offset, size) pair at 0x28 (from
-## byte 16) of 16-byte options: the actor's SNO (-1: nothing), its weight, two values not read (our
-## reading of the data). Cached by handle: [[actor path or "", weight]].
+## byte 16) of 16-byte options: the actor's SNO (-1: nothing), its weight, its team, its condition (group 51;
+## an option whose condition does not hold is not rolled). Cached by handle: [[actor path or "", weight, team, condition]].
 const MARKER_ENCOUNTER := 10
 const QUEST_GROUP := 31
 const MARKER_QUEST := 29      # names the quest (an event) that belongs to the place it stands in
 var encounter_options := {}
 
 
-func _encounter_options(g: Object, handle: int) -> Array:
+func _encounter_options(g: Object, handle: int, whatever := false) -> Array:  # (`whatever`: the conditions aside)
 	if encounter_options.has(handle):
-		return encounter_options[handle]
+		return encounter_options[handle] if whatever else \
+				(encounter_options[handle] as Array).filter(func(o: Array) -> bool: return _spawn_condition_met(g, int(o[3])))
 	var out: Array = []
 	var name := String(g.call("sno_name", 15, handle))
 	var path := "Encounter\\" + name + ".enc"
@@ -2728,14 +2732,15 @@ func _encounter_options(g: Object, handle: int) -> Array:
 			var at := 16 + b.decode_s32(0x28)
 			var size := b.decode_s32(0x2c)
 			for k in range(0, size, 16):
-				if at + k + 8 > b.size():
+				if at + k + 16 > b.size():
 					break
 				var sno := b.decode_s32(at + k)
 				var weight := maxi(b.decode_s32(at + k + 4), 0)
 				var actor := String(g.call("sno_name", 1, sno)) if sno >= 0 else ""
-				out.append(["Actor\\" + actor + ".acr" if not actor.is_empty() else "", weight])
+				out.append(["Actor\\" + actor + ".acr" if not actor.is_empty() else "", weight, b.decode_s32(at + k + 8),
+						b.decode_s32(at + k + 12)])
 	encounter_options[handle] = out
-	return out
+	return _encounter_options(g, handle, whatever)
 
 
 ## The world's adventure markers (type 14: an adventure named straight, not chosen at a gizmo location: the
@@ -2785,10 +2790,12 @@ func _resolve_encounters(g: Object, world: String, marks: Array) -> Array:
 		rng.seed = base ^ int(m.get("hash", 0)) * 2654435761
 		var roll := rng.randi_range(0, total - 1)
 		var actor := ""
+		var side := 0
 		for o: Array in options:
 			roll -= int(o[1])
 			if roll < 0:
 				actor = String(o[0])
+				side = int(o[2])
 				break
 		if actor.is_empty() or not g.call("has", actor):
 			continue  # this time, nothing
@@ -2796,6 +2803,9 @@ func _resolve_encounters(g: Object, world: String, marks: Array) -> Array:
 		a["actor"] = actor
 		a["type"] = 0
 		a["encounter"] = int(m.get("handle", -1))
+		if side > 0 and int((m.get("tags", {}) as Dictionary).get(TAG_MARKER_TEAM, 0)) <= 0:  # the option's team
+			a["tags"] = (m.get("tags", {}) as Dictionary).duplicate()
+			a["tags"][TAG_MARKER_TEAM] = side
 		out.append(a)
 		rolled += 1
 	return out
@@ -3777,6 +3787,7 @@ func _rift_level(g: Object, table: Dictionary, rng: RandomNumberGenerator) -> vo
 	rift["level"] = int(rift.get("level", 0)) + 1
 	rift["population"] = String(pop.get("name", ""))
 	rift["density"] = float(table.get("density", 1.0))
+	rift["gizmo_density"] = float(table.get("gizmo_density", 1.0))
 	_rift_status()
 	_take_way({"worlds": [world], "entrance": -1, "position": Vector3.ZERO, "rift": true})
 
@@ -3983,7 +3994,10 @@ func _rift_guardian(near: Vector3) -> void:
 	var g := _native_game()
 	if g == null or walker == null or not String(rift.get("guardian", "")).is_empty():
 		return
-	var options := _encounter_options(g, int((rift.get("table", {}) as Dictionary).get("boss_encounter", -1)))
+	var bosses := int((rift.get("table", {}) as Dictionary).get("boss_encounter", -1))
+	var options := _encounter_options(g, bosses)
+	if options.is_empty():  # a rift is never left without its guardian
+		options = _encounter_options(g, bosses, true)
 	var total := 0
 	for o: Array in options:
 		total += maxi(int(o[1]), 0)
@@ -12833,7 +12847,7 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 			_item_name({"name": "Gold1"}), 0.97)  # (the items' names, 50 ms)
 	_loading_tick(0.98)
 	if scripting.get("g") != g:
-		quests.call("setup", g)
+		_setup_quests(g)
 		scripting.call("setup", self, g, quests)
 		quests.connect("step_completed", _quest_reward)
 		quests.connect("step_entered", _quest_step_entered)
@@ -12867,6 +12881,12 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 # --- loot, experience and levels (loot.gd) --------------------------------------------------------
 
 ## The game's loot tables, read once per game folder.
+## The quests of the game's files, once: with the first hero, before the world is built.
+func _setup_quests(g: Object) -> void:
+	if g != null and (quests.get("g") != g or (quests.get("story") as Array).is_empty()):
+		quests.call("setup", g)
+
+
 func _read_loot(g: Object) -> void:
 	if loot == null or loot.get("g") != g:
 		loot = LootLib.new(g)
@@ -13589,13 +13609,22 @@ func _fly_drop(piece: Node3D, from: Vector3) -> void:
 
 ## Auto pickup: what is walked over is taken (_auto_pick) within the globals' base gold pickup radius
 ## (GOLD_REACH when not read) plus the gear's Gold_PickUp_Radius. A pickup that fails (a full bag, a
-## currency at its limit) says so once, until the hero has gone out of reach of it. Ours: no pickup
-## along a dash's path, no pets taking gold, no glyph ignoring the bonus radius.
+## currency at its limit) says so once, until the hero has gone out of reach of it; what a dash
+## passes between two looks counts. Ours: no pets taking gold, no glyph ignoring the bonus radius.
 var pickup_bonus := 0.0  # the gear's Gold_PickUp_Radius (_hero_progress)
 
 
+var gold_from := Vector3.INF
+const GOLD_JUMP := 25.0  # further in one frame: moved there (a portal, a teleport), not by the way
+
+
 func _take_gold_near() -> void:
-	if walker == null or hero_dead or drops.is_empty():
+	if walker == null:
+		return
+	# the way since the last look: a dash goes past things between two frames
+	var from := gold_from if gold_from.distance_to(walker.position) < GOLD_JUMP else walker.position
+	gold_from = walker.position
+	if hero_dead or drops.is_empty():
 		return
 	var reach := global_value("base_gold_pickup_radius", GOLD_REACH) + pickup_bonus
 	for piece: Node3D in drops.duplicate():
@@ -13604,7 +13633,7 @@ func _take_gold_near() -> void:
 		var d: Dictionary = piece.get_meta("loot")
 		if not (_auto_pick(d) or (d.has("power_globe") and not hero_is_ghost())):
 			continue
-		if _flat_distance(piece.position, walker.position) < reach:
+		if _flat_distance(piece.position, Geometry3D.get_closest_point_to_segment(piece.position, from, walker.position)) < reach:
 			_take(piece, true)
 		elif piece.has_meta("pick_failed"):
 			piece.remove_meta("pick_failed")
@@ -14210,6 +14239,7 @@ func _play_hero(hero: Dictionary) -> void:
 	adventure_mode = hero.has("campaign")
 	if quests != null:
 		quests.set("open_world", adventure_mode)
+		_setup_quests(_native_game())
 		if not adventure_mode:
 			quests.call("use_story_sides")
 	_mode_places(_native_game())
@@ -14243,8 +14273,6 @@ func _play_hero(hero: Dictionary) -> void:
 		label_games = {}  # and every world's labelled marker sets drawn anew
 		death_portals = {}
 		if adventure_mode and quests != null and _native_game() != null:
-			if quests.get("g") == null:  # (its setup comes with the first world)
-				quests.set("g", _native_game())
 			for q: String in (quests.get("state") as Dictionary).keys():  # the last game's bounties are no more
 				if int((quests.call("info", q) as Dictionary).get("type", -1)) in BOUNTY_TYPES:
 					(quests.get("state") as Dictionary).erase(q)
@@ -14308,6 +14336,14 @@ func _play_hero(hero: Dictionary) -> void:
 		shrines.call("new_game" if afresh else "new_world")  # fresh in a new game, else as their times say
 	if begin_at >= 0:
 		arrival_entrance = begin_at
+	if quests != null and g0 != null:  # the conditions of what the world holds are of this hero's quests (told to no
+		# one yet: restored for good once the world stands)
+		quests.set_block_signals(true)
+		if bool(hero.get("started", false)) and not (hero.get("quests", []) as Array).is_empty():
+			quests.call("restore", hero["quests"], hero.get("flags", []), new_game)
+		else:
+			quests.call("begin")
+		quests.set_block_signals(false)
 	_show_native_world(world)
 	if begin_at >= 0:
 		arrival_entrance = -1
@@ -16141,6 +16177,9 @@ func _bar_text(list: String, label: String) -> String:
 	return String((bar_lists[list] as Dictionary).get(ElitesLib._hash(label), ""))
 
 
+var bar_flavours := {}  # actor -> its MonsterFlavors line
+
+
 func _bar_line(piece: Node3D, rank: String) -> String:
 	var parts: Array = []
 	if rank.is_empty():
@@ -16154,7 +16193,15 @@ func _bar_line(piece: Node3D, rank: String) -> String:
 			var word := _bar_text("MonsterTypes", MONSTER_TYPE_NAMES[t])
 			if not word.is_empty():
 				parts.append(word)
-	elif rank not in [ElitesLib.UNIQUE, ElitesLib.BOSS]:
+	elif rank in [ElitesLib.UNIQUE, ElitesLib.BOSS]:  # its line of flavour, by its monster file's name
+		var actor := String(piece.get_meta("actor", ""))
+		if not bar_flavours.has(actor):
+			var g := _native_game()
+			var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", "")) if g != null and bool(g.call("has", actor)) else ""
+			bar_flavours[actor] = _bar_text("MonsterFlavors", mon.get_file().get_basename()).strip_edges() if not mon.is_empty() else ""
+		if not String(bar_flavours[actor]).is_empty():
+			parts.append(bar_flavours[actor])
+	else:
 		var keys: Array = piece.get_meta("affix_keys", [])
 		var texts: Array = piece.get_meta("affixes", [])
 		for i in texts.size():
@@ -16984,6 +17031,8 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 	var goals: Array = (label_games.get(world, {}) as Dictionary).get("goals", []).duplicate()
 	var leads := func(group: int, handle: int) -> Array:
 		return _adventure_leads(g, handle) if group == LevelAreas.GROUP_ADVENTURE else _encounter_leads(g, handle)
+	# a rift level's share of things (flGizmoDensityMultiplier)
+	var thicker := float(rift.get("gizmo_density", 1.0)) if world == String(rift.get("world", "")) and float(rift.get("gizmo_density", 1.0)) > 0.0 else 1.0
 	var keys: Array = by_place.keys()
 	keys.sort()
 	for key: String in keys:
@@ -17004,6 +17053,8 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 				if not quests.state.has(qpath):
 					continue
 			var n := rng.randi_range(maxi(int(e["min"]), 0), maxi(int(e["max"]), int(e["min"])))
+			if thicker != 1.0:
+				n = floori(n * thicker + rng.randf())
 			var picked := {}
 			var first := LevelAreas.to_goals(rng, e["choices"], goals, leads)
 			n = maxi(n, first.size())
@@ -17018,6 +17069,8 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 					continue
 				picked[c] = int(picked.get(c, 0)) + 1
 				var a: Dictionary = (out[i] as Dictionary).duplicate()
+				if bool(c.get("any_facing", false)):  # bForceRandomFacing
+					a["rotation"] = Quaternion(Vector3(0, 0, 1), rng.randf() * TAU)
 				var group := int(c["group"])
 				if group == LevelAreas.GROUP_ACTOR:
 					var name := String(g.call("sno_name", group, int(c["handle"])))
@@ -17103,6 +17156,8 @@ func _adventure_markers(g: Object, handle: int, at: Dictionary, rng: RandomNumbe
 	var turn := LevelAreas.adventure_turn(rng, adv)
 	var origin: Vector3 = at.get("position", Vector3.ZERO)
 	var base: Quaternion = at.get("rotation", Quaternion.IDENTITY)
+	if float(adv.get("no_spawn_radius", 0.0)) > 0.0:  # its own
+		spawn_circles.append(Vector3(origin.x, origin.y, float(adv["no_spawn_radius"])))
 	for c: Vector3 in adventure_cache[handle][2]:  # its set's no-spawn circles, placed as its markers
 		var mid: Vector3 = LevelAreas.adventure_place({"position": Vector3(c.x, c.y, 0.0)}, origin, base, turn)["position"]
 		spawn_circles.append(Vector3(mid.x, mid.y, c.z))
@@ -17911,6 +17966,29 @@ func paragon_class() -> int:
 ## The top hero level: the game's 70 (loot.gd TOP_LEVEL), or one past a shorter experience table.
 func top_level() -> int:
 	return mini((loot.get("experience") as Array).size() + 1, LootLib.TOP_LEVEL) if loot != null else LootLib.TOP_LEVEL
+
+
+## A tip for the loading screen: one of the game's lists (X1_ConsoleLoadscreenTips_Always, with _LowLevel's below
+## the top level and _HighLevel's at it), its colour and icon marks left out (ours: drawn in one colour).
+var loading_tips := {}  # list|locale -> its lines
+func _loading_tip(level := -1) -> String:  # (`level`: of the hero about to be played)
+	var g := native
+	if g == null:
+		return ""
+	var all: Array = []
+	for part: String in ["Always", "HighLevel" if (level if level > 0 else hero_level) >= top_level() else "LowLevel"]:
+		var list := "StringList" + char(92) + "X1_ConsoleLoadscreenTips_%s.stl|%s" % [part, name_locale]
+		if not loading_tips.has(list):
+			loading_tips[list] = ((g.call("string_list", list) as Dictionary).values() if bool(g.call("has", list)) else []).filter(
+					func(t: String) -> bool: return not t.to_lower().replace("({icon:", "").contains("{icon:"))  # (one that names a button by its picture)
+		all.append_array(loading_tips[list])
+	return plain_text(String(all.pick_random())) if not all.is_empty() else ""
+
+
+## A game text without its {...} marks.
+static func plain_text(text: String) -> String:
+	var marks := RegEx.create_from_string("(?i)\\s?\\(\\{icon:[^}]*\\}\\)|\\{[^}]*\\}")
+	return marks.sub(text, "", true).strip_edges()
 
 
 func paragon_changed() -> void:
@@ -29473,6 +29551,8 @@ func _set_name_locale(code: String) -> void:
 	name_lists.clear()  # read again in the new language
 	item_names = {}
 	item_flavours = {}
+	bar_flavours = {}
+	bar_lists.clear()
 	type_names = {}
 	names_from_affixes = null
 	skill_texts = {}
@@ -32081,6 +32161,7 @@ func _build_ui() -> void:
 	menu_layer.layer = 3
 	add_child(menu_layer)
 	menus = MenusLib.new()
+	menus.set("tip_of", _loading_tip)
 	menus.set("difficulty_names", DIFFICULTY_NAMES)  # for Select Hero's summary, before the levels are read
 	menus.main = self
 	menus.dev_tools_requested.connect(_toggle_dev_tools)

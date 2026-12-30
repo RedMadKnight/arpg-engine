@@ -1643,6 +1643,8 @@ func _level_area_checks() -> void:
 	check(DC.matches("Skeleton_A", "skel") and DC.matches("Skeleton_A", "*_a") and not DC.matches("Zombie", "skel")
 			and DC.complete("spa") == "spawn " and DC.complete("s") == "s" and DC.complete("q") == "quest " and DC.complete("quest x") == "quest x",
 			"dev console: names by part or wildcard; a command's name completed when only one begins so")
+	check(load("res://viewer/main.gd").plain_text("A set ({icon:Marker_Set}) is {c_green}green{/c}.") == "A set is green.",
+			"a tip's marks left out")
 	var STASH := load("res://viewer/stash.gd")
 	check(STASH.slots_after(20) == 40 and STASH.slots_after(300) == 320 and STASH.slots_after(320) == 350
 			and STASH.purchase_cost(20) == STASH.SLOTS_COST and STASH.purchase_cost(60) == STASH.TAB_COSTS[0]

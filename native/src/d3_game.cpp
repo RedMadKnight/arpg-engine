@@ -3773,6 +3773,8 @@ Dictionary D3Game::world_info(const String &name, const Array &placed, const Dic
 	out["music"] = from_latin1(path_of(d3::MUSIC_GROUP, "Music", "mus", world.music));
 	out["ambient"] = from_latin1(path_of(d3::AMBIENT_GROUP, "AmbientSound", "ams", world.ambient));
 	out["reverb"] = from_latin1(path_of(d3::REVERB_GROUP, "Reverb", "rev", world.reverb));
+	out["sky_colour"] = Color((world.sky_colour & 0xFF) / 255.0f, ((world.sky_colour >> 8) & 0xFF) / 255.0f,
+			((world.sky_colour >> 16) & 0xFF) / 255.0f);
 	out["intro_music"] = from_latin1(path_of(d3::MUSIC_GROUP, "Music", "mus", world.intro_music));
 	out["intro_cooldown"] = Vector2(world.intro_cooldown[0], world.intro_cooldown[1]);  // seconds
 	out["weather"] = from_latin1(path_of(d3::WEATHER_GROUP, "Weather", "wth", world.weather));

@@ -1351,6 +1351,12 @@ func _build_loading() -> void:
 	loading_screen.add_child(word)
 	var glow := CanvasItemMaterial.new()  # the diamonds' light, added over the art
 	glow.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	loading_tip = _caption("", 17, TEXT)
+	loading_tip.name = "Tip"
+	loading_tip.set_meta("no_tr", true)
+	loading_tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	loading_tip.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	loading_screen.add_child(loading_tip)
 	for i in LOADING_DIAMONDS:
 		var d := ColorRect.new()
 		d.name = "Diamond%d" % i
@@ -1380,6 +1386,7 @@ func _place_loading() -> void:
 	_put(loading_screen.get_node("Left"), Vector2(x0 - side_w, 0), Vector2(side_w, h), k)
 	_put(loading_screen.get_node("Right"), Vector2(x0 + w, 0), Vector2(side_w, h), k)
 	_put(loading_place, Vector2(x0, h * 0.785), Vector2(w, h * 0.04), k)
+	_put(loading_tip, Vector2(x0 + w * 0.2, h * 0.852), Vector2(w * 0.6, h * 0.065), k)
 	_put(loading_screen.get_node("Word"), Vector2(x0, h * 0.95), Vector2(w, h * 0.03), k)
 	var side := h * DIAMOND_SIZE
 	for i in LOADING_DIAMONDS:  # centred on the art's five diamonds (our measure of the art)
@@ -1446,8 +1453,13 @@ const ACT_NUMERALS := ["I", "II", "III", "IV", "V"]
 var skin_game: Object = null  # the game the screens were skinned from (skin)
 
 
-func show_loading(place := "", act := 0) -> void:
+var loading_tip: Label
+var tip_of := Callable()  # a tip for the loading screen (main.gd _loading_tip)
+
+
+func show_loading(place := "", act := 0, level := -1) -> void:
 	dress_now()
+	loading_tip.text = String(tip_of.call(level)) if tip_of.is_valid() else ""
 	loading_done = 0.0
 	act = clampi(act, 0, ACT_NUMERALS.size() - 1)
 	loading_place.text = place if not place.is_empty() else tr_word("Act " + ACT_NUMERALS[act])
@@ -2011,7 +2023,7 @@ func play_chosen() -> void:
 	next_difficulty = {}
 	if game_mode == "adventure":
 		chosen_hero["mode"] = "adventure"
-	show_loading("", int(chosen_hero.get("act", 0)))  # drawn before the world is built
+	show_loading("", int(chosen_hero.get("act", 0)), int(chosen_hero.get("level", 1)))  # drawn before the world is built
 	await get_tree().process_frame
 	await get_tree().process_frame
 	hero_chosen.emit(chosen_hero)

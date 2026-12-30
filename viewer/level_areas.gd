@@ -116,7 +116,7 @@ func _parse(bytes: PackedByteArray) -> Dictionary:
 		for e: int in _list(sv + 8 + 16 * k + 8, ENTRY_SIZE):
 			var choices: Array = []
 			for c: int in _list(e + 0x20, CHOICE_SIZE):
-				choices.append({"group": _i(c), "handle": _i(c + 4), "weight": _f(c + 0x0C),
+				choices.append({"group": _i(c), "handle": _i(c + 4), "any_facing": _i(c + 8) != 0, "weight": _f(c + 0x0C),
 						"max_picks": _i(c + 0x10)})
 			entries.append({"min": _i(e), "max": _i(e + 4), "flags": _i(e + 0x0C), "quest": _i(e + 8), "no_spawn": _f(e + 0x10),
 					"condition": _i(e + 0x14), "choices": choices})

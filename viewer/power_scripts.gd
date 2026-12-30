@@ -864,6 +864,10 @@ func _apply_buff(inst: Dictionary, n: int, holder: float) -> bool:
 				looks[key] = [h, on]
 	_buff_effects(rec, t)
 	var onto := _piece(holder)
+	if onto != null and onto != main.walker:
+		for at: Array in rec["attrs"]:
+			if int(at[0]) == ATTR_DROPS_NO_LOOT and float(at[2]) != 0.0:
+				onto.set_meta("drops_no_loot", true)  # (for good: ours)
 	if onto != null and onto != main.walker:  # its AI states merged while it is on (owned by the buff)
 		for state: String in t.get("ai", []):
 			main.call("merge_ai_state", onto, state, 0.0, float(inst["owner"]), key)
@@ -1401,12 +1405,13 @@ func world_changed() -> void:
 ## powers that run here.
 ## A follower's passive skill begun on it (its script's OnStart, its buffs without end); {} when it runs none.
 ## passive_end takes it off again, with every buff it gave (the hero's too).
-func passive_by(power: String, owner: Node3D) -> Dictionary:
+func passive_by(power: String, owner: Node3D, side := true) -> Dictionary:  # (`side`: the hero's)
 	if owner == null or not is_instance_valid(owner) or not runs(power):
 		return {}
 	var inst := _instance(power, _id(owner), _id(owner), owner.position)
 	inst["passive"] = true
-	inst["side"] = true
+	if side:
+		inst["side"] = true
 	_begin(inst)
 	return inst
 
@@ -1575,37 +1580,51 @@ func _area(ids: Array) -> float:
 	return float((current["areas"] as Array).size())
 
 
+## An area as a place: asked again later (a fire trench's, a totem's, each quarter of a second), it holds who is in it then.
+func _area_of(inside: Callable, about: Vector3, reach := INF) -> float:
+	var n := _area(_gather(current, inside, about, reach))
+	if n > 0.0:
+		if not current.has("places"):
+			current["places"] = {}
+		current["places"][int(n) - 1] = [inside, about, reach, Engine.get_process_frames()]
+	return n
+
+
 func _area_ids(x: Variant) -> Array:
 	if current.is_empty():
 		return []
 	var list: Array = current["areas"]
 	var i := int(_num([x], 0, 0.0)) - 1
+	var place: Array = (current.get("places", {}) as Dictionary).get(i, [])
+	if not place.is_empty() and int(place[3]) != Engine.get_process_frames():
+		place[3] = Engine.get_process_frames()
+		list[i] = _gather(current, place[0], place[1], place[2])
 	return (list[i] as Array).filter(func(id: float) -> bool: return _alive(id)) if i >= 0 and i < list.size() else []
 
 
 func _round_area(at: Vector3, radius: float) -> float:
 	if is_nan(at.x):
 		return _area([])
-	return _area(_gather(current, func(p: Node3D, size: float) -> bool: return _flat(p.position, at) <= radius + size,
-			at, radius))
+	return _area_of(func(p: Node3D, size: float) -> bool: return _flat(p.position, at) <= radius + size,
+			at, radius)
 
 
 func _pie_area(at: Vector3, facing: float, radius: float, degrees: float) -> float:
 	var half := (degrees if degrees > 0.0 else 60.0) / 2.0
 	var axis := Vector2(cos(facing), sin(facing))
-	return _area(_gather(current, func(p: Node3D, size: float) -> bool:
+	return _area_of(func(p: Node3D, size: float) -> bool:
 		var d := Vector2(p.position.x - at.x, p.position.y - at.y)
-		return d.length() <= radius + size and (d.length() < size or absf(rad_to_deg(axis.angle_to(d))) <= half), at, radius))
+		return d.length() <= radius + size and (d.length() < size or absf(rad_to_deg(axis.angle_to(d))) <= half), at, radius)
 
 
 func _capsule_area(a: Vector3, b: Vector3, radius: float) -> float:
 	var from := Vector2(a.x, a.y)
 	var seg := Vector2(b.x, b.y) - from
-	return _area(_gather(current, func(p: Node3D, size: float) -> bool:
+	return _area_of(func(p: Node3D, size: float) -> bool:
 		var d := Vector2(p.position.x, p.position.y) - from
 		var along := clampf(d.dot(seg.normalized()) if seg.length() > 0.001 else 0.0, 0.0, seg.length())
 		return d.distance_to(seg.normalized() * along if seg.length() > 0.001 else Vector2.ZERO) <= radius + size,
-			a, seg.length() + radius))
+			a, seg.length() + radius)
 
 
 ## The user's melee rule: every foe (and thing) within HIT_REACH times its scale and HIT_ARC degrees of
@@ -1615,12 +1634,12 @@ func _melee_area() -> float:
 	var facing := _facing(current.get("owner", HERO))
 	var reach := MELEE_REACH
 	var arc := MELEE_ARC
-	return _area(_gather(current, func(p: Node3D, _size: float) -> bool:
+	return _area_of(func(p: Node3D, _size: float) -> bool:
 		var d := p.position - at
 		var far := Vector2(d.x, d.y).length()
 		if far > float(main.call("_blow_reach", p, reach)):
 			return false
-		return far <= 2.0 or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) <= arc, at, reach))
+		return far <= 2.0 or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) <= arc, at, reach)
 
 
 func _payload(x: Variant) -> Dictionary:
@@ -3653,13 +3672,20 @@ func _cooling(owner: float, power: String) -> bool:
 	return _piece(owner) == main.walker and float((main.skill_ready as Dictionary).get(power, 0.0)) > _now()
 
 
+## Whether a power has a Death Portal Actor.
+func opens(power: String) -> bool:
+	if not opens_portal.has(power):
+		opens_portal[power] = SkillsLib.sno_tag(_g(), power, 0xB0000) > 0
+	return opens_portal[power]
+
+
 ## A power started by a script for `owner` (PowerStartPower): its script run at once (no animation, no
 ## cost: ours, as the game's free cast); false when it does not run here.
 func _start_power(owner: float, target: Node3D, point: Vector3, power: String, marker := NO_ACTOR) -> bool:
 	var who := _piece(owner)
 	if power.is_empty() or who == null:
 		return false
-	if who != main.walker and SkillsLib.sno_tag(_g(), power, 0xB0000) > 0:  # it opens a portal where it is cast
+	if who != main.walker and opens(power):  # it opens a portal where it is cast
 		main.call("_death_portal_opens", _g(), power, who)
 		return true
 	if not runs(power):  # one without a script: a foe's does what the game's built-in effects do
@@ -3687,6 +3713,8 @@ func _start_power(owner: float, target: Node3D, point: Vector3, power: String, m
 
 const ATTR_DROPS_NO_LOOT := 476
 const START_CONTACT := 0.3
+var heal_telling := false
+var opens_portal := {}  # power -> whether it has a Death Portal Actor
 const START_END := 0.6
 
 
@@ -4130,9 +4158,11 @@ func _hydra_actors() -> void:
 		var who := _piece(_arg(a, 0))
 		if _num(a, 0, NO_ACTOR) == HERO:
 			main.call("heal_hero", _num(a, 1))
-			if float(current.get("owner", NO_ACTOR)) == HERO and not bool(current.get("item", false)):
+			if not heal_telling and float(current.get("owner", NO_ACTOR)) == HERO and not bool(current.get("item", false)):
+				heal_telling = true  # (a listener that heals tells no one: no end to it else)
 				for r: Dictionary in _listening(HERO, "OnHealFromSkillEffect"):  # (healed, by whom, how much, the power)
 					_buff_event(r, "OnHealFromSkillEffect", [HERO, HERO, _num(a, 1), float(current.get("handle", -1))])
+				heal_telling = false
 		elif who != null and not who.get_meta("dead", false):  # a monster (an affix power's: Vampiric)
 			var top := float(main.call("_life_top", who))
 			who.set_meta("life", minf(top, float(who.get_meta("life", top)) + maxf(_num(a, 1), 0.0)))
@@ -4438,10 +4468,10 @@ func _hydra_areas() -> void:
 		var dir := Vector2(cos(float(c["facing"])), sin(float(c["facing"])))
 		var length := _num(a, 1)
 		var width := _num(a, 2, length)
-		return [_area(_gather(current, func(p: Node3D, size: float) -> bool:
+		return [_area_of(func(p: Node3D, size: float) -> bool:
 			var d := Vector2(p.position.x - at.x, p.position.y - at.y)
 			var along := d.dot(dir)
-			return along >= -size and along <= length + size and absf(d.cross(dir)) <= width / 2.0 + size, at, length + width))])
+			return along >= -size and along <= length + size and absf(d.cross(dir)) <= width / 2.0 + size, at, length + width)])
 	_h("PowerCreateTargetAreaCapsuleAroundActorAndCursor", func(a: Array) -> Array:  # (actor, cursor, radius[, height])
 		var c := _cursor(_arg(a, 1))
 		if not _valid(_arg(a, 0)) or c.is_empty():
@@ -4615,9 +4645,6 @@ func _hydra_buffs() -> void:
 					had[2] = value
 					return []
 		(t["attrs"] as Array).append([int(_num(a, 1)), param, value])
-		var whose := _piece(current.get("owner", NO_ACTOR))
-		if int(_num(a, 1)) == ATTR_DROPS_NO_LOOT and value != 0.0 and whose != null and whose != main.walker:
-			whose.set_meta("drops_no_loot", true)  # (a foe's own, for good: ours)
 		return [])
 	# the controls go through main.gd control_foe (the Elite Modifiers rows, immunities, resistance)
 	for cc: Array in [["PowerBuffAddStun", "stun"], ["PowerBuffAddFreeze", "freeze"], ["PowerBuffAddFear", "fear"],

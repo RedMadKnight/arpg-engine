@@ -180,7 +180,8 @@ func _set_quests_wait(in_world: String) -> void:
 ## A quest back at its beginning, waiting (the scripts' Quest Reset).
 func reset_quest(quest: String) -> void:
 	for q: String in state.keys():
-		if q.to_lower() == quest.to_lower():
+		# (ours: a set dungeon's only; the open world's scripts name the rifts' quests, which the engine runs itself)
+		if q.to_lower() == quest.to_lower() and int(info(q).get("type", -1)) in SET_TYPES:
 			state.erase(q)
 			resume.erase(q)
 			side_world.erase(q)

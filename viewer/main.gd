@@ -12316,6 +12316,7 @@ const TAG_PORTAL_FOES_POWER := 0xB0070
 const TAG_PORTAL_HERO_POWER := 0xB0071
 var world_rules := {}    # world -> {"foes": power, "hero": power, "from": [world, place]} of the portals opened
 var rules_on := {}       # this world's, once begun
+var rules_hero := {}     # its hero power's instance
 var rules_tier := 0      # the greater rift level its foes were scaled to (ActorScaleHPAndDamageToTieredRiftLevel)
 var rules_clock := 0.0
 var rules_began := 0      # ms
@@ -12353,6 +12354,10 @@ func _death_portal(g: Object, power: String) -> Dictionary:
 
 
 func _death_portal_opens(g: Object, power: String, piece: Node3D) -> void:
+	death_portal_at(g, power, piece.position, piece.rotation.z)
+
+
+func death_portal_at(g: Object, power: String, at: Vector3, facing: float) -> void:
 	var m := _death_portal(g, power)
 	if m.is_empty():
 		return
@@ -12366,13 +12371,13 @@ func _death_portal_opens(g: Object, power: String, piece: Node3D) -> void:
 	for r: Array in death_portals.get(world, []):
 		if r[0] == m["actor"] and r[3] != visit:
 			return
-	var spot := walk_map.nearest_walkable(piece.position, 8, int(walk_map.component.get(walk_map.nearest_walkable(walker.position), -1)))
+	var spot := walk_map.nearest_walkable(at, 8, int(walk_map.component.get(walk_map.nearest_walkable(walker.position), -1)))
 	if not walk_map.is_open(spot):  # none on the hero's ground
-		spot = walk_map.nearest_walkable(piece.position)
+		spot = walk_map.nearest_walkable(at)
 	m["position"] = walk_map.centre_of(spot)
 	var kept := death_portals  # this game's
 	var layout: Variant = label_games.get(world)  # and this layout's
-	var rec := [m["actor"], piece.rotation.z, m, visit]
+	var rec := [m["actor"], facing, m, visit]
 	get_tree().create_timer(maxf(SkillsLib.value_or(g, power, TAG_DEATH_PORTAL_DELAY, 0.0), 0.01)).timeout.connect(func() -> void:
 		if not is_same(kept, death_portals) or not is_same(layout, label_games.get(world)):
 			return
@@ -12394,18 +12399,40 @@ func _begin_rules() -> void:
 		if w == here:
 			if (scripting.get("conductors") as Dictionary).has(stem):
 				scripting.get("conductors")[stem]["home"] = here  # (begun at the portal, but this world's)
+				_scene_not_away(stem)
 			continue
-		(scripting.get("conductors") as Dictionary).erase(stem)
-		(scripting.get("conductors_done") as Dictionary).erase(stem)
-		(scripting.get("timed") as Dictionary).erase(stem + "_TimedEvent")
+		if not (world_rules[w] as Dictionary).has("from"):
+			continue  # (its portal stands, not taken yet)
+		(world_rules[w] as Dictionary).erase("from")
+		destroy_portal_world(w)  # as its scene's end does: the totem opens another
+		scripting.call("drop_conductor", stem)
+		_scene_not_away(stem)
+		if String((current_hero.get("town_portal", {}) as Dictionary).get("world", "")) == w:
+			current_hero.erase("town_portal")  # (no way back into a try that is over: ours)
 		for f: String in (quests.get("flags") as Dictionary).keys():
 			if f.begins_with("Sets_" + stem.get_slice("SetDung_", 1) + "_") or f.begins_with("Sets_Generic_") and rules_on.is_empty():
 				quests.get("flags").erase(f)
 	rules_tier = 0
 	rules_began = Time.get_ticks_msec()
-	if not rules_on.is_empty() and power_scripts != null:
+	_rules_for_hero()
+
+
+func _scene_not_away(stem: String) -> void:
+	if current_hero.get("scenes_away") is Array:
+		current_hero["scenes_away"] = (current_hero["scenes_away"] as Array).filter(func(s: Variant) -> bool:
+				return not (s is Dictionary and String(s.get("name", "")) == stem))
+
+
+## The World Player Power put on the hero, the last one taken off (also at a revive: its buffs ended with the life).
+func _rules_for_hero() -> void:
+	if power_scripts == null:
+		return
+	if not rules_hero.is_empty():
+		power_scripts.call("passive_end", rules_hero)
+		rules_hero = {}
+	if not rules_on.is_empty():
 		_load_rift_tiers(_native_game())
-		power_scripts.call("passive_by", String(rules_on["hero"]), walker)
+		rules_hero = power_scripts.call("passive_by", String(rules_on["hero"]), walker)
 
 
 func _rules_for_foes(delta: float) -> void:
@@ -12421,7 +12448,7 @@ func _rules_for_foes(delta: float) -> void:
 		if is_instance_valid(p) and not p.has_meta("ruled") and _foe(p) and not p.get_meta("dead", false):
 			p.set_meta("ruled", true)
 			begun += 1
-			power_scripts.call("passive_by", String(rules_on["foes"]), p)
+			power_scripts.call("passive_by", String(rules_on["foes"]), p, false)
 
 
 ## A foe's life and blows as in a greater rift of `level`.
@@ -12441,13 +12468,17 @@ func destroy_portal_world(world: String) -> void:
 		death_portals[w] = (death_portals[w] as Array).filter(func(r: Array) -> bool:
 				return String((r[2] as Dictionary)["dest_world"]).nocasecmp_to(world) != 0)
 	ways = ways.filter(func(w: Dictionary) -> bool: return not (w["worlds"] as Array).has(world))
+	var out := func() -> void:
+		(current_hero.get("explored", {}) as Dictionary).erase(world)
 	for key: String in ["dungeons", "explored"]:
 		(current_hero.get(key, {}) as Dictionary).erase(world)
 	label_games.erase(world)
 	(scripting.get("conductors_done") as Dictionary).erase(world.get_file().get_basename())
 	var from: Array = (world_rules.get(world, {}) as Dictionary).get("from", [])
 	if String(current_hero.get("world", "")) == world and from.size() == 2:
-		_travel_world(String(from[0]), func(on: bool) -> void: arrival_spot = from[1] if on else null)
+		_travel_world(String(from[0]), func(on: bool) -> void:
+			arrival_spot = from[1] if on else null
+			out.call())  # (its map was written back as he left)
 
 
 ## A message the scripts give by its key ("List:Label"), in the hero's language with its values in it; none for a key
@@ -15659,6 +15690,13 @@ func _play_hero(hero: Dictionary) -> void:
 		hero.erase("boss_won")
 		hero.erase("resume_at")
 		hero.erase("act")
+	if new_game or game_chosen:  # left within a set dungeon: that try is over (ours: the town, its scene to be run again)
+		if String(hero.get("world", "")).to_lower().contains(SET_DUNGEON_WORD):
+			hero["world"] = ADVENTURE_HUB if hero.has("campaign") else String(hero.get("came_from", ADVENTURE_HUB))
+			hero.erase("town_portal")
+		for k: String in ["scenes_done", "scenes_away"]:
+			if hero.get(k) is Array:
+				hero[k] = (hero[k] as Array).filter(func(s: Variant) -> bool: return not str(s).to_lower().contains(SET_DUNGEON_WORD))
 	adventure_mode = hero.has("campaign")
 	if quests != null:
 		quests.set("open_world", adventure_mode)
@@ -15706,6 +15744,7 @@ func _play_hero(hero: Dictionary) -> void:
 		current_hero["dungeons"] = {}
 		label_games = {}  # and every world's labelled marker sets drawn anew
 		death_portals = {}
+		world_rules = {}
 		if adventure_mode and quests != null and _native_game() != null:
 			for q: String in (quests.get("state") as Dictionary).keys():  # the last game's bounties are no more
 				if int((quests.call("info", q) as Dictionary).get("type", -1)) in BOUNTY_TYPES:
@@ -19188,7 +19227,7 @@ func _take_way(way: Dictionary) -> void:
 		_boss_begin(encounter)
 	if world_rules.has(world):
 		world_rules[world]["from"] = [String(current_hero.get("world", "")), walker.position]
-	for p: Node in walker.get_parent().get_children():  # its portal's own script hears it used
+	for p: Node in walker.get_parent().get_children() if world_rules.has(world) else []:  # its portal's own script hears it used
 		if p.has_meta("script_id") and String(p.get_meta("actor", "")) == String(way.get("actor", "-")) \
 				and (p as Node3D).position.distance_to(way["position"]) < 3.0 and not String(scripting.call("_own_script", String(way["actor"]))).is_empty():
 			scripting.call("operated", p)
@@ -29511,6 +29550,7 @@ func _hero_respawns(how := "checkpoint") -> void:
 	hero_dead = false
 	cosmetic_on = null  # (the worn effects end with a life: put on again)
 	_follower_learns()  # (its passives' buffs on the hero ended too)
+	_rules_for_hero()
 	_apply_passives(true)  # at the revive the passives start again (their buffs ended at the death)
 	var g := _native_game()
 	var rise := _hero_tagged(g, [TAG_RESURRECTION]) if g != null else &""

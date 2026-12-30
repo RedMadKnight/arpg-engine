@@ -630,6 +630,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		var ps: Node = main.get("power_scripts")
 		var file := name if name.ends_with(".pow") else "Power\\" + name + ".pow"
 		if c != null and c != main.get("walker") and not bool(c.get_meta("creature", false)) and ps != null and bool(ps.call("runs", file)):
+			effects.call("cast_look", file, c)
 			ps.call("_start_power", ps.call("_id", c), c, to, file)  # a thing's power with a script (a set dungeon's totem)
 			return
 		if c != null and c == main.get("walker") and ps != null and bool(ps.call("runs", file)) and not bool(ps.call("is_walk", file)):

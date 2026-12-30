@@ -309,7 +309,9 @@ static func _power(s: Object, main: Node, put: Callable) -> void:
 		return [])
 	var start := func(who: Variant, target: Variant, power: String) -> void:
 		var t: Node3D = s.call("_piece", target)
-		if bool(s.call("runs", power)):
+		if not power.is_empty() and s.call("_piece", who) != main.get("walker") and bool(s.call("opens", power)):
+			main.call("death_portal_at", main.call("_native_game"), power, s.call("_pos", who), s.call("_facing", who))  # (also one at a mere point)
+		elif bool(s.call("runs", power)):
 			s.call("_start_power", float(who) if who is float else s.NO_ACTOR, t if target != who else null,
 					s.call("_pos", target), power)
 		elif not power.is_empty() and s.call("_piece", who) != null:

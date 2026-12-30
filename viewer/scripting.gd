@@ -1728,6 +1728,23 @@ func _stop_conductor(name: String) -> void:
 		_note("conductor %s: stopped" % name)
 
 
+## A conductor and all it left (its waiting sequences, its clock, that it was run) gone, as if never begun.
+func drop_conductor(name: String) -> void:
+	if conductors.has(name):
+		var c: Dictionary = conductors[name]
+		c["again"] = true  # (not its end: nothing to note)
+		_stop_conductor(name)
+		conductors.erase(name)
+	for t: Dictionary in threads:
+		var th: Lua.LuaThread = t["thread"]
+		if th.has_meta("of") and String(th.get_meta("of")[0]) == name:
+			t["cut"] = true
+	threads = threads.filter(func(t: Dictionary) -> bool: return not t.has("cut"))
+	conductors_done.erase(name)
+	left_in.erase(name)
+	timed.erase(name + "_TimedEvent")
+
+
 ## A conductor's sequence waiting for the hero to enter a trigger named in its message (event 41,
 ## the name as a string-hash filter): the marker of that name, by its hash, and its reach. With an
 ## actor filter (4) it waits for that kind of actor instead (Cain reaching CainTrigger after his jump,

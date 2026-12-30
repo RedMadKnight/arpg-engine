@@ -143,6 +143,8 @@ func _parse(bytes: PackedByteArray) -> Dictionary:
 					"condition": _i(gp + 0x30), "items": items})
 		out["populations"].append({"name": name, "weight": _i(p + 0x40), "picks": picks, "most": most,
 				"farming_density": _f(p + 0x44), "farming_units": _f(p + 0x48),  # flFarmingDensityMult, flFarmingUnitMult
+				"weathers": _list(p + 0x88, 4).map(func(w: int) -> int: return _i(w)),  # arDungeonFinderWeatherSNOs
+				"boss": _i(p + 0x90),  # snoDungeonFinderOverrideBossEncounter: this rift's guardians instead
 				"groups": groups})
 	return out
 

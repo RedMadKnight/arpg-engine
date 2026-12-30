@@ -7,6 +7,10 @@
 ## The scripts' Weather calls (hydra_more.gd): WeatherOverride (world, weather) puts another weather
 ## on a world, ClearWeatherOverride takes it off, WeatherIntensityOverride (world, intensity,
 ## seconds) holds the intensity, WeatherTriggerLightning strikes once.
+## A place's own weather: the weather volume (marker type 5) the hero stands in, the smallest of those that hold
+## him, before a script's; the generated part's he is in (dungeon.gd own_of) before the world's. A generated world with a
+## list of weathers (WorldServerData arWeatherSNOs: the rifts' levels) has one of them, the same while it stands;
+## a rift population's own list goes before it (main.gd world_weather_of).
 ## A weather's particle is of eType 9, a physics particle (d3sno 70_particles.md PA10.6); drawn as cards, without
 ## the physics body (ours).
 ## Its lights (braki2 319, _lights): the sun turned by the set's altitude (0..75 degrees) and azimuth,
@@ -48,24 +52,61 @@ var player: AudioStreamPlayer = null
 var next_strike := INF
 var strike_now := false
 var shown_at := -INF            # when the weather shown was put on
+var base := ""                  # the world's or a script's, shown where no place has its own
+var zones: Array = []           # the world's weather volumes: main.gd _weather_zone
+var place := ""                 # the weather of the place the hero is in ("" none)
+var place_volume := false       # it is a volume's (else a part's)
+var place_wait := 0.0
 var pending := ""               # a script's weather waiting for MIN_HOLD to pass
 var has_pending := false
+var scripted := false           # the base shown is a script's
 var blend := 1.0                # how far the weather shown has come from the one before it
 var left := {}                  # what that one showed as it went: {fogged, colour, span, band, alt, az, shadow}
 var seen := {}                  # the same of now
 const BLEND_FRAMES := 60.0      # flBlendApproachSpeed is a share of the way a frame (ours: of 60 a second)
 
 
-func start(g: Object, w: Dictionary, world_name: String) -> void:
+func start(g: Object, w: Dictionary, world_name: String, its: String) -> void:
 	world = world_name.get_file().get_basename()
-	world_weather = String(w.get("weather", ""))
+	world_weather = its
 	var cam: Node = main.get("camera")
 	if cam != null:
 		cam.set("far_cap", maxf(float(w.get("far_plane_cap", 0.0)), 0.0))
 	held = -1.0
 	starting = true  # (a world just built: its look at once)
-	_show(g, String(overrides.get(world.to_lower(), world_weather)))
+	base = String(overrides.get(world.to_lower(), world_weather))
+	scripted = overrides.has(world.to_lower())
+	has_pending = false
+	place = ""
+	place_wait = 0.0
+	_look_round()
+	_show(g, _due())
 	starting = false
+
+
+## The weather due where the hero is: a volume's, a script's, a part's, the world's.
+func _due() -> String:
+	if place.is_empty() or not place_volume and scripted:
+		return base
+	return place
+
+
+func _look_round() -> void:
+	var walker: Variant = main.get("walker")
+	if not is_instance_valid(walker):
+		return
+	var at: Vector3 = (walker as Node3D).position
+	var least := INF
+	place = ""
+	place_volume = false
+	for z: Dictionary in zones:
+		if float(z["size"]) < least and main._in_sound_zone(z, at) \
+				and (String(z["range"]).is_empty() or bool(main.call("_range_holds", z["range"]))):
+			least = z["size"]
+			place = z["weather"]
+			place_volume = true
+	if place.is_empty():
+		place = String(main.call("part_weather", at))
 
 
 ## A script's WeatherOverride: `weather` (a name, or a .wth file) on the world `name`.
@@ -87,14 +128,26 @@ func clear_override(name: String) -> void:
 
 ## A script's change to `path`: at once once the weather shown has stayed MIN_HOLD, else when it has.
 func _want(path: String) -> void:
-	if path == file:
+	if path == base:
+		scripted = overrides.has(world.to_lower())
 		has_pending = false  # back to the weather shown: nothing changes
+		if _due() != file:
+			_show(main.call("_native_game"), _due())
 		return
 	if clock - shown_at >= MIN_HOLD:
-		_show(main.call("_native_game"), path)
+		_set_base(path)
 	else:
 		pending = path
 		has_pending = true
+
+
+func _set_base(path: String) -> void:
+	base = path
+	scripted = overrides.has(world.to_lower())
+	shown_at = clock
+	has_pending = false
+	if _due() != file:
+		_show(main.call("_native_game"), _due())
 
 
 ## A script's WeatherIntensityOverride on the world `name`, for `seconds`.
@@ -129,8 +182,8 @@ func intensity() -> float:
 func _show(g: Object, path: String) -> void:
 	_stop()
 	file = path
-	shown_at = clock
-	has_pending = false
+	if starting:
+		shown_at = clock
 	left = {} if starting else seen.duplicate()
 	blend = 1.0 if left.is_empty() else 0.0
 	info = g.call("weather_info", path) if g != null and not path.is_empty() and bool(g.call("has", path)) else {}
@@ -484,7 +537,13 @@ func _no_lights() -> void:
 func _process(delta: float) -> void:
 	clock += delta
 	if has_pending and clock - shown_at >= MIN_HOLD:
-		_show(main.call("_native_game"), pending)
+		_set_base(pending)
+	place_wait -= delta
+	if place_wait <= 0.0 and not world.is_empty():
+		place_wait = 0.25
+		_look_round()
+		if _due() != file:
+			_show(main.call("_native_game"), _due())
 	if info.is_empty() or main == null or main.get("walker") == null or not is_instance_valid(main.walker):
 		return
 	if blend < 1.0:

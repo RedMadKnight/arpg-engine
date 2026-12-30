@@ -26,6 +26,13 @@ void read_nodes(const bin::View &file, uint64_t pair_at, std::vector<Conversatio
 		n.speaker = file.i32(at + 0xC);
 		n.listener = file.i32(at + 0x10);
 		n.anim_tag = file.i32(at + 0x14);
+		n.time_adjust = file.i32(at + 0x18);
+		n.check_var = file.i32(at + 0x38);
+		n.check_op = file.i32(at + 0x3C);
+		n.check_value = file.i32(at + 0x40);
+		n.set_var = file.i32(at + 0x44);
+		n.set_op = file.i32(at + 0x48);
+		n.set_value = file.i32(at + 0x4C);
 		n.gender = file.i32(at + 0x20);
 		n.player_class = file.i32(at + 0x24);
 		bin::Pair times = file.pair(at + 0x30, "display times");

@@ -329,6 +329,12 @@ void read_server(const View &view, const Pair &pair, const std::string &build, W
 		world.label_rules.clear();
 		world.warnings.push_back(std::string("label rules not read: ") + e.what());
 	}
+	if (build != "ps3") {
+		View w = view.pair_data(r.pair(0x88), "weathers");
+		for (uint64_t at = 0; at + 4 <= w.size; at += 4) {
+			world.weathers.push_back(w.i32(at));
+		}
+	}
 	r.i32(0x38);
 	int32_t cluster_count = r.i32(0x40);
 	View clusters = view.pair_data(r.pair(0x50), "clusters");

@@ -175,6 +175,7 @@ struct WorldFile {
 	float intro_cooldown[2] = { 0, 0 };
 	float far_plane_cap = 0;  // its Environment's flFarPlaneCap (Environment +0x4C; braki2 326)
 	int32_t script = -1, seed = 0;
+	std::vector<int32_t> weathers;  // ptServerData.arWeatherSNOs (+0x88): a generated world has one of them
 	std::vector<std::string> warnings;
 	std::vector<SceneEntry> scene_entries() const;
 };

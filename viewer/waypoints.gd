@@ -102,8 +102,18 @@ func area_name(area: String) -> String:
 		stem = main.call("area_shown_as", stem)
 	if area_names.is_empty() and main != null and main.call("_native_game") != null:
 		_read_words(main.call("_native_game"), String(main.get("name_locale")))
+	var in_rift := String(main.call("rift_place", area_names)) if main != null and main.has_method("rift_place") \
+			and area == main.get("hero_area") else ""
+	if not in_rift.is_empty():
+		return in_rift
 	var key: int = ClassDB.class_call_static("D3Game", "hash33", stem)
-	return String(area_names.get(key, stem))
+	return String(area_names.get(key, ""))  # (a place without a name has none: never its file's)
+
+
+## A place's name in the list, "Waypoint" for one without.
+func _place_word(area: String) -> String:
+	var its := area_name(area)
+	return its if not its.is_empty() else String(main.call("_word", "Waypoint"))
 
 
 func _read_words(g: Object, wanted: String) -> void:
@@ -286,7 +296,7 @@ func open(g: Object, wanted_locale: String, reached: Array, all: bool, here: Str
 			list.add_child(head)
 		var b := Button.new()
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.text = "   " + area_name(p["area"])
+		b.text = "   " + _place_word(p["area"])
 		if p["area"] == here:
 			b.text += "  ◆"
 			b.disabled = true
@@ -327,7 +337,7 @@ func _open_dialog(reached: Array, all: bool, here: String) -> void:
 		var known := reached.has(p["area"])
 		if int(p["act"]) != act_shown or (not known and not all):
 			continue
-		var entry := _entry(area_name(p["area"]), p["area"] == here, known, bounty_of(p))
+		var entry := _entry(_place_word(p["area"]), p["area"] == here, known, bounty_of(p))
 		var b: TextureButton = entry.get_meta("button")
 		b.disabled = p["area"] == here
 		var place: Dictionary = p

@@ -50,7 +50,10 @@ const LABEL_PIXEL := 0.02
 ## beside the new one, here the new one takes its place); the global kinds (1, 6, 7, 12, 13) never end
 ## by distance; a script's lines (`scripted_line`, a hero in a scripted sequence) are always in range;
 ## conditional branches take their true side (the conversations' own ConvConditional functions are
-## not run); no cancel for combat (bit 15), no operate speaker on begin (bit 11), no callout cooldowns.
+## not run); a node that checks a conversation variable (`vars`: kept while the game runs, ours) is left out
+## when it does not hold, looked at as the conversation begins, and a line said sets its own; a line said to
+## another NPC turns the speaker to it, one to the hero after that back to the hero (`turn_of`), and as the
+## conversation ends each stands as it stood (ours); no cancel for combat (bit 15), no operate speaker on begin (bit 11), no callout cooldowns.
 const TYPE_PRIORITY := [0, 0, 1, 1, 2, 2, 3, 3, 4, 5, 5, 5, 6, 6]
 const BESIDE_ANYTHING := [7, 12, 13]
 const INTERRUPTS_EQUAL := [1]
@@ -67,6 +70,11 @@ var scripted_line := false  # a script's conversation (a scene's line): plays ou
 var current_kind := -1      # the running conversation's kind
 var current_priority := 0   # its number priority
 var was_heard: Callable     # main.gd: whether the hero has heard a conversation (quests.heard)
+
+var vars := {}              # a conversation variable's gbid -> its value (0 unset)
+var turn_of: Callable       # main.gd: turns an actor to a place or a yaw; gives the yaw it had (or was turning to), null when it may not turn now
+var turned := {}            # the actors turned to one another in this conversation -> the yaw they had
+var turning_back := {}      # those still to turn back (busy when it ended) -> that yaw
 
 signal boss_due(encounter: String)  # a conversation with a boss encounter ended: the fight begins
 
@@ -251,6 +259,7 @@ func stop() -> void:
 	queue.clear()
 	line_left = -1.0
 	voice_due = 0
+	_turn_back()
 	if bubble != null and is_instance_valid(bubble):
 		bubble.queue_free()
 	bubble = null
@@ -529,14 +538,20 @@ func _begin(conversation: String, info: Dictionary) -> void:
 			continue
 		if seconds <= 0.0:
 			seconds = voice.get_length() if voice != null else 1.5 + 0.06 * text.length()
-		queue.append({"text": text, "seconds": seconds, "voice": voice,
-				"speaker": _speaker(int(line["speaker"]), npcs), "anim": int(line.get("anim", -1))})
+		var late := int(line.get("time_adjust", 0)) / 60.0  # nDisplayTimeAdjustment: the next line sooner or later
+		var to := int(line.get("listener", -1))
+		queue.append({"text": text, "seconds": maxf(seconds + late, 0.1), "voice": voice, "cuts_in": late < 0.0,
+				"speaker": _speaker(int(line["speaker"]), npcs), "anim": int(line.get("anim", -1)),
+				"to": _speaker(to, npcs) if to >= 0 and to != int(line["speaker"]) else null, "to_npc": to > 0,
+				"set": line.get("set", [])})
 	_next_line()
 
 
 func _process(delta: float) -> void:
 	if voice_due > 0 and Time.get_ticks_msec() > voice_due:
 		_voices_read(plays)
+	if not turning_back.is_empty():
+		_step_back()
 	if line_left < 0.0:
 		return
 	if hero != null and is_instance_valid(hero) and listener != null and is_instance_valid(listener) \
@@ -558,6 +573,7 @@ func _next_line() -> void:
 		line_left = -1.0
 		boxed = false
 		_clear_stand_ins()
+		_turn_back()
 		if box_holder != null:
 			box_holder.visible = false
 		_played()
@@ -568,7 +584,17 @@ func _next_line() -> void:
 	var speaker: Node3D = said_by if is_instance_valid(said_by) else null
 	line_left = float(line["seconds"])
 	if audio != null:
-		audio.call("play_voice", line["voice"])
+		audio.call("play_voice", line["voice"], cuts_in)
+	cuts_in = line.get("cuts_in", false)
+	_set_var(line.get("set", []))
+	var to: Variant = line.get("to")
+	if speaker != null and speaker != hero and is_instance_valid(to) and to != speaker and turn_of.is_valid() \
+			and not speaker.has_meta("stand_in") and not (to as Node3D).has_meta("stand_in") \
+			and (line.get("to_npc", false) or turned.has(speaker)):
+		var was: Variant = turn_of.call(speaker, (to as Node3D).position)
+		if was != null and not turned.has(speaker):
+			turned[speaker] = turning_back.get(speaker, was)
+			turning_back.erase(speaker)
 	if int(line.get("anim", -1)) > 0 and speaker != null and gesture_of.is_valid() and not speaker.has_meta("stand_in"):
 		gesture_of.call(speaker, int(line["anim"]))
 	if boxed and not String(line["text"]).is_empty() and _show_box(speaker, String(line["text"])):
@@ -594,6 +620,53 @@ func _next_line() -> void:
 	bubble.render_priority = 10
 	add_child(bubble)
 	bubble.global_position = _head(speaker) + Vector3(0, 0.6, 0)
+
+
+var cuts_in := false  # the line said is due to end before its voice does
+
+
+func _turn_back() -> void:
+	turning_back.merge(turned, true)
+	turned.clear()
+	_step_back()
+
+
+func _step_back() -> void:
+	for who: Variant in turning_back.keys():
+		if not is_instance_valid(who) or not turn_of.is_valid() or (who as Node3D).has_meta("go_to") \
+				or (who as Node3D).get_meta("fights", false) or turn_of.call(who, turning_back[who]) != null:
+			turning_back.erase(who)  # (turned, or it has gone its own way)
+
+
+## An actor that is to face the hero now: not turned back.
+func let_go(who: Node3D) -> void:
+	turned.erase(who)
+	turning_back.erase(who)
+
+
+## Another game: the variables as they were at first (kept while one is played, ours).
+func new_game() -> void:
+	vars.clear()
+	line_counts.clear()
+	turning_back.clear()
+
+
+## [variable, op (0 incremented by, 1 decremented by, 2 set to), value]
+func _set_var(rule: Array) -> void:
+	if rule.size() < 3 or int(rule[0]) in [0, -1]:
+		return
+	var was := int(vars.get(int(rule[0]), 0))
+	line_counts.clear()  # (what a conversation has to say may hang on it)
+	vars[int(rule[0])] = [was + int(rule[2]), was - int(rule[2]), int(rule[2])][clampi(int(rule[1]), 0, 2)]
+
+
+## [variable, op, value]: whether it holds; a check of no variable does.
+func _var_holds(rule: Array) -> bool:
+	if rule.size() < 3 or int(rule[0]) in [0, -1]:
+		return true
+	var its := int(vars.get(int(rule[0]), 0))
+	var n := int(rule[2])
+	return [its == n, its < n, its > n, its <= n, its >= n, its != n][clampi(int(rule[1]), 0, 5)]
 
 
 ## A line of a conversation chosen in the talk menu in the game's conversation box: the speaker's
@@ -768,6 +841,9 @@ func _head(piece: Node3D) -> Vector3:
 func _lines(nodes: Array, npcs: Variant = null) -> Array:
 	var out := []
 	for n: Dictionary in nodes:
+		var holds := _var_holds(n.get("check", []))
+		if not holds and not int(n.get("kind", 0)) in NODE_CONDITIONAL:
+			continue
 		match int(n.get("kind", 0)):
 			NODE_LINE_GROUP:
 				var line := _variant(n)
@@ -775,16 +851,18 @@ func _lines(nodes: Array, npcs: Variant = null) -> Array:
 					out.append(line)
 			NODE_LINE:
 				out.append({"uid": n["uid"], "speaker": n["speaker"], "class": n["class"], "gender": n["gender"],
-						"times": n["times"], "anim": n.get("anim_tag", -1)})
+						"times": n["times"], "anim": n.get("anim_tag", -1), "listener": n.get("listener", -1),
+						"time_adjust": n.get("time_adjust", 0), "set": n.get("set", [])})
 			NODE_RANDOM:
-				var kids: Array = n.get("children", [])
+				var kids: Array = (n.get("children", []) as Array).filter(func(c: Dictionary) -> bool:
+					return _var_holds(c.get("check", [])))
 				if not kids.is_empty():
 					out.append_array(_lines([kids[randi() % kids.size()]], npcs))
 			NODE_PARTICIPANT when npcs != null:
-				out.append_array(_lines(n.get("true" if _is_here(int(n.get("speaker", 0)), npcs) else "false", []), npcs))
+				out.append_array(_lines(n.get("true" if holds and _is_here(int(n.get("speaker", 0)), npcs) else "false", []), npcs))
 			_:
 				if int(n.get("kind", 0)) in NODE_CONDITIONAL:
-					var branch: Array = n.get("true", [])
+					var branch: Array = n.get("true", []) if holds else []
 					out.append_array(_lines(branch if not branch.is_empty() else n.get("false", []), npcs))
 				else:
 					out.append_array(_lines(n.get("children", []), npcs))
@@ -841,6 +919,8 @@ func _variant(group: Dictionary) -> Dictionary:
 		if int(c.get("kind", 0)) != NODE_LINE:
 			continue
 		variants += 1
+		if not _var_holds(c.get("check", [])):
+			continue
 		var cl := int(c.get("class", -1))
 		var ge := int(c.get("gender", -1))
 		if (cl >= 0 and cl < ANY_CLASS and cl != hero_class) or (ge in [0, 1] and ge != gender):
@@ -854,6 +934,8 @@ func _variant(group: Dictionary) -> Dictionary:
 	var gesture := int(best.get("anim_tag", -1))  # (its variant's, else the group's)
 	return {"uid": group["uid"], "speaker": group["speaker"], "class": best.get("class", -1),
 			"anim": gesture if gesture > 0 else int(group.get("anim_tag", -1)),
+			"listener": group.get("listener", -1), "set": best.get("set", group.get("set", [])),
+			"time_adjust": group.get("time_adjust", 0),
 			"gender": best.get("gender", -1), "times": best.get("times", group.get("times", []))}
 
 

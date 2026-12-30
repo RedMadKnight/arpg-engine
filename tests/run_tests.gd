@@ -1153,6 +1153,18 @@ func _smooth_path_checks() -> void:
 	check(fort.size() == 3 and fort[2]["position"] == Vector3(0, 480, 0)
 			and nook.size() == 1 and nook[0]["scene"] == "d" and nook[0]["position"] == Vector3(240, 0, 0),
 			"a custom tile's cells are as large as the stitch size; in a cell no larger only its anchor's is laid")
+	var lone := {"tags": {0xd0002: 120, 0xd0003: 120}, "commands": [{"name": "Group", "kind": 9, "parent": -1, "tags": {0xd0019: 77}},
+			{"name": "Tile", "kind": 13, "parent": 0, "tags": {0xf8005: 700}}], "tiles": [
+			{"exits": 0xffffff, "tile_set": 700, "handle": -1, "weight": 100, "custom": 2, "size": Vector2i(2, 2), "tags": {}, "cells": [
+				{"enabled": 1, "scene": "a", "handle": 1, "exits": 4, "tile_set": 100}, {"enabled": 1, "scene": "", "handle": -1, "exits": 15, "tile_set": 600},
+				{"enabled": 0, "scene": "", "handle": -1, "exits": 0, "tile_set": 100}, {"enabled": 1, "scene": "", "handle": -1, "exits": 12, "tile_set": 101}]},
+			{"exits": 12, "tile_set": 101, "handle": 5, "scene": "e", "weight": 100, "custom": 0, "tags": {}}]}
+	var alone: Dictionary = Dun.generate(lone, 3)
+	var at_of := {}
+	for e: Dictionary in alone["placed"]:
+		at_of[int(e["handle"])] = [e["position"], e.get("weather", 0)]
+	check(alone["failed"].is_empty() and at_of == {1: [Vector3.ZERO, 77], 5: [Vector3(120, 120, 0), 77]},
+			"a layout of one custom tile alone is laid: its own scenes, those of its cells' sets, nothing for a set without tiles")
 	var no_anchor: Dictionary = cust.merged({"anchor": Vector2i(1, 1)}).duplicate(true)
 	no_anchor["cells"][3]["enabled"] = 0
 	check(not stitched._entries(no_anchor, Vector2i(1, 0), 240.0, 240.0, 0, -1).is_empty(), "an anchor cell that is off leaves no hole")

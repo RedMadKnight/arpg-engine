@@ -369,7 +369,7 @@ func scene_sound(mus: String, ams: String, rev := "") -> void:
 
 ## Everything stops, except the menus' music (it goes on through the loading screen).
 func stop() -> void:
-	for p: AudioStreamPlayer in [ambient_player, voice_player] + effect_players:
+	for p: AudioStreamPlayer in [ambient_player, voice_player] + ([voice_tail] if voice_tail != null else []) + effect_players:
 		if p != null:
 			p.stop()
 	random_wait = [-1.0, -1.0]
@@ -642,7 +642,15 @@ static func _limit_victim(copies: Array, rule: int, distance_of: Callable) -> No
 
 
 ## Speaks a voice line (a stream from voice_stream); the voice before it stops.
-func play_voice(s: AudioStream) -> void:
+## `over`: the voice before it, due to end after this one begins, is heard out.
+func play_voice(s: AudioStream, over := false) -> void:
+	if over and voice_player.playing:
+		if voice_tail == null:
+			voice_tail = _player("Voice")
+			duckers.append(voice_tail)
+		var before := voice_player
+		voice_player = voice_tail
+		voice_tail = before
 	voice_player.stop()
 	if s != null:
 		voice_player.stream = s
@@ -652,6 +660,11 @@ func play_voice(s: AudioStream) -> void:
 
 func stop_voice() -> void:
 	voice_player.stop()
+	if voice_tail != null:
+		voice_tail.stop()
+
+
+var voice_tail: AudioStreamPlayer = null
 
 
 ## A Sound record's flags (sound_info "flags", braki 62): play each permutation once, loops, limit

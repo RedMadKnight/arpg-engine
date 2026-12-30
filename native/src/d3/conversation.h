@@ -9,7 +9,9 @@
 // (+0xC: 0 player, 1 primary NPC, 2..5 alternates, 6..8 followers), listener (+0x10), animation tag
 // (+0x14), gender (+0x20, 2 any), player class (+0x24), display times (pair +0x30, i32 words: locale
 // bits 0-4, class bits 5-7, gender bits 8-9, time in ticks above), then the true, false and child
-// node lists (pairs +0x60, +0x70, +0x80). The boss encounter it starts at its end: +0x108 (group 64).
+// node lists (pairs +0x60, +0x70, +0x80); the display time's adjustment (+0x18, ticks); a conversation variable
+// checked (+0x38 gbid, +0x3C op: 0 equal, 1 less, 2 greater, 3 at most, 4 at least, 5 not equal, +0x40 value)
+// and set (+0x44 gbid, +0x48 op: 0 incremented by, 1 decremented by, 2 set to, +0x4C value). The boss encounter it starts at its end: +0x108 (group 64).
 #pragma once
 
 #include <cstddef>
@@ -23,6 +25,9 @@ const int CONVERSATION_GROUP = 12;
 
 struct ConversationNode {
 	int32_t kind = 0, line_uid = -1, speaker = -1, listener = -1, anim_tag = -1, gender = 2, player_class = -1;
+	int32_t time_adjust = 0;  // ticks added to its display time
+	// a conversation variable (named by a gbid): checked by a conditional node, set as a node is said
+	int32_t check_var = -1, check_op = -1, check_value = 0, set_var = -1, set_op = -1, set_value = 0;
 	std::vector<uint32_t> display_times;
 	std::vector<ConversationNode> true_nodes, false_nodes, children;
 };

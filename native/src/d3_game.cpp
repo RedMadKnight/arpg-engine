@@ -1689,6 +1689,15 @@ Array conversation_nodes(const std::vector<d3::ConversationNode> &nodes) {
 		d["uid"] = n.line_uid;
 		d["speaker"] = n.speaker;
 		d["listener"] = n.listener;
+		if (n.time_adjust != 0) {
+			d["time_adjust"] = n.time_adjust;  // ticks
+		}
+		if (n.check_op >= 0) {
+			d["check"] = Array::make(n.check_var, n.check_op, n.check_value);
+		}
+		if (n.set_op >= 0) {
+			d["set"] = Array::make(n.set_var, n.set_op, n.set_value);
+		}
 		d["anim_tag"] = n.anim_tag;
 		d["gender"] = n.gender;
 		d["class"] = n.player_class;
@@ -3803,6 +3812,14 @@ Dictionary D3Game::world_info(const String &name, const Array &placed, const Dic
 	out["intro_music"] = from_latin1(path_of(d3::MUSIC_GROUP, "Music", "mus", world.intro_music));
 	out["intro_cooldown"] = Vector2(world.intro_cooldown[0], world.intro_cooldown[1]);  // seconds
 	out["weather"] = from_latin1(path_of(d3::WEATHER_GROUP, "Weather", "wth", world.weather));
+	PackedStringArray weathers;
+	for (int32_t h : world.weathers) {
+		String file = from_latin1(path_of(d3::WEATHER_GROUP, "Weather", "wth", h));
+		if (!file.is_empty()) {
+			weathers.push_back(file);
+		}
+	}
+	out["weathers"] = weathers;
 	out["far_plane_cap"] = world.far_plane_cap;
 	out["missing_scenes"] = int64_t(layout.missing_scenes.size());
 	out["missing_sets"] = int64_t(layout.missing_marker_sets.size());

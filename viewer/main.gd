@@ -350,6 +350,15 @@ func _ready() -> void:
 			return String(current_hero.get("name", ""))
 		return _display_name(String(who.get_meta("actor", "")))
 	talk.gesture_of = _gesture
+	talk.turn_of = func(piece: Node3D, to: Variant) -> Variant:
+		if piece == walker or not _talker(piece) or not _free_to_turn(piece):
+			return null
+		var was: float = turn_targets.get(piece, atan2(piece.basis.x.y, piece.basis.x.x))
+		if to is Vector3:
+			_face_actor_to(piece, to)
+		else:
+			_turn_to(piece, to)
+		return was
 	talk.is_actor = func(actor: String) -> bool:  # a speaker not in the world
 		var g := _native_game()
 		return g != null and bool(g.call("has", actor))
@@ -852,6 +861,9 @@ func _clear_model() -> void:
 		emitters.call("clear")
 	sound_zones.clear()
 	sound_zone = {}
+	if weather != null:
+		(weather.get("zones") as Array).clear()
+		weather.set("world", "")
 	drops.clear()
 	if model != null:
 		model.get_parent().queue_free()
@@ -1497,6 +1509,15 @@ func _show_native_world(name: String) -> void:
 	var first := true
 	var built := 0
 	area_boxes.clear()
+	parts_own.clear()
+	var one_weather := (w.get("weathers", []) as Array).is_empty() if w.get("weathers", []) is Array else (w["weathers"] as PackedStringArray).is_empty()
+	if not rift.is_empty() and name == String(rift.get("world", "")) and not (_rift_population(g).get("weathers", []) as Array).is_empty():
+		one_weather = false
+	for p: Dictionary in (w.get("dungeon", {}) as Dictionary).get("placed", []):
+		var its := [_weather_file(g, int(p.get("weather", -1))) if one_weather else "",  # (a list's one is the whole world's: ours)
+				String(g.call("sno_name", GROUP_MUSIC, int(p["music"]))) if p.has("music") else ""]
+		if its != ["", ""]:
+			parts_own[_place_key(p["position"])] = its
 	spawn_circles.clear()
 	marker_effects.clear()
 	hero_area = ""
@@ -1530,14 +1551,19 @@ func _show_native_world(name: String) -> void:
 			box = b if first else box.merge(b)
 			first = false
 			var las: Array = s.get("level_areas", [])
+			var part: Array = parts_own.get(_place_key(s["position"]), ["", ""])
+			var tune := String(s.get("music", ""))
+			if tune.is_empty() and not String(part[1]).is_empty():
+				tune = "Music\\%s.mus" % part[1]
 			area_boxes.append([b, String(las[0]) if not las.is_empty() else "", String(s.get("scene", "")),
-					String(s.get("music", "")), String(s.get("ambient", "")),  # its own music and ambience
+					tune, String(s.get("ambient", "")),  # its own music and ambience
 					s.get("level_area_slots", []),  # its four level areas by slot ("" unset)
 					s.get("dist_nodes", PackedInt32Array()),  # its spawnable nodes by slot (braki2 130)
 					float(s.get("xp_density", 1.0)),  # its XP density multiplier (braki2 131)
 					bool(s.get("no_distribution", false)),  # its "disable distribution spawning" flag (braki2 229)
 					bool(s.get("no_los", false)),  # its "disable LOS" flag (braki2 410)
-					String(s.get("reverb", ""))])  # its own reverb
+					String(s.get("reverb", "")),  # its own reverb
+					String(part[0])])  # its part's weather
 	var placed := 0
 	var no_mesh := 0
 	var others := 0
@@ -1606,6 +1632,10 @@ func _show_native_world(name: String) -> void:
 				ambient_marks.append(m)
 			if int(m.get("type", -1)) == MARKER_AUDIO_VOLUME and not _of_other_mode(m.get("tags", {}), adventure_mode):
 				sound_zones.append(_sound_zone(g, m))
+			if int(m.get("type", -1)) == MARKER_WEATHER_VOLUME and weather != null and not _of_other_mode(m.get("tags", {}), adventure_mode):
+				var sky := _weather_zone(g, m)
+				if not sky.is_empty():
+					(weather.get("zones") as Array).append(sky)
 			continue
 		if not actor_apps.has(actor):
 			var info: Dictionary = g.call("actor_info", actor) if g.call("has", actor) else {}
@@ -1853,7 +1883,7 @@ func _show_native_world(name: String) -> void:
 	lines.append("read straight from the game folder in %d ms" % (Time.get_ticks_msec() - t0))
 	_start_world_sound(g, w)
 	if weather != null:
-		weather.call("start", g, w, name)
+		weather.call("start", g, w, name, world_weather_of(g, w, name))
 	var axes := ModelLoader.up_axis_root("+z")
 	holder.add_child(axes)
 	axes.add_child(root)
@@ -4028,6 +4058,8 @@ func upgrade_gem(row: Dictionary, tier: int) -> bool:
 	return rose
 
 
+const RIFT_BOSS_ALERT := "Conv_X1_Challenge_NephalemNPC_BossAlert"  # the lines of the rift's guardian's coming
+const RIFT_BOSS_ARRIVED := 94026560  # "The rift guardian has arrived."
 func _rift_name() -> String:
 	return rift_word(int(rift.get("tier", 0)))
 
@@ -4082,8 +4114,13 @@ func _rift_guardian(near: Vector3) -> void:
 	var g := _native_game()
 	if g == null or walker == null or not String(rift.get("guardian", "")).is_empty():
 		return
-	var bosses := int((rift.get("table", {}) as Dictionary).get("boss_encounter", -1))
+	var bosses := int(_rift_population(g).get("boss", -1))  # its population's own
+	if bosses <= 0:
+		bosses = int((rift.get("table", {}) as Dictionary).get("boss_encounter", -1))
 	var options := _encounter_options(g, bosses)
+	if options.is_empty() and bosses != int((rift.get("table", {}) as Dictionary).get("boss_encounter", -1)):
+		bosses = int((rift.get("table", {}) as Dictionary).get("boss_encounter", -1))
+		options = _encounter_options(g, bosses)
 	if options.is_empty():  # a rift is never left without its guardian
 		options = _encounter_options(g, bosses, true)
 	var total := 0
@@ -4115,7 +4152,12 @@ func _rift_guardian(near: Vector3) -> void:
 		return
 	piece.set_meta("rift_guardian", true)
 	rift["guardian"] = actor
-	var said := "%s: the guardian has come (%s)" % [_rift_name(), actor.get_file().get_basename()]
+	var list := "StringList" + char(92) + RIFT_BOSS_ALERT + ".stl|" + name_locale
+	var said := String((g.call("string_list", list) as Dictionary).get(RIFT_BOSS_ARRIVED, "")) if bool(g.call("has", list)) else ""
+	said = plain_text(said) if not said.is_empty() else _rift_name()
+	var its_name := _display_name(actor)
+	if not its_name.is_empty():
+		said += " (%s)" % its_name
 	_status(said)
 	if quest_tracker != null:
 		quest_tracker.call("announce", said)
@@ -14470,6 +14512,8 @@ func _play_hero(hero: Dictionary) -> void:
 	var begin_at := -1  # the act's start entrance, when the game begins there
 	if new_game or game_chosen:
 		streaks.reset()
+		if talk != null:
+			talk.call("new_game")
 		if scripting != null:
 			scripting.call("forget_scenes")
 		if quests != null:
@@ -15581,6 +15625,76 @@ var marker_effects: Array = []  # [effect group, place, quest range]: the world'
 const MARKER_EFFECT_REACH := 80.0  # (ours)
 const MARKER_AUDIO_VOLUME := 4
 const MARKER_AMBIENT_SOUND := 6
+const MARKER_WEATHER_VOLUME := 5
+## A weather-volume marker (type 5) as a zone like the audio volumes', with its "weather" (a .wth) and "size" (its
+## volume): tags 0x88100..0x88104 with their defaults; shape 1 the box, the others (5, the default) the sphere (the
+## markers with a Radius alone carry it). {} when it names no weather.
+static func _weather_zone(g: Object, m: Dictionary) -> Dictionary:
+	var file := _weather_file(g, int(m.get("handle", -1))) if int(m.get("group", -1)) == GROUP_WEATHER else ""
+	if file.is_empty():
+		return {}
+	var tags: Dictionary = m.get("tags", {})
+	var turn: Variant = m.get("rotation", Quaternion.IDENTITY)
+	var radius := float(tags.get(0x88101, 15.0)) if int(tags.get(0x88100, 5)) != 1 else 0.0
+	var half := Vector3(float(tags.get(0x88102, 1.0)), float(tags.get(0x88103, 1.0)), float(tags.get(0x88104, 15.0)))
+	return {"at": m["position"], "turn": Basis(turn) if turn is Quaternion else Basis.IDENTITY,
+			"range": String(m.get("quest_range", "")), "radius": radius, "half": half, "weather": file,
+			"size": 4.0 / 3.0 * PI * radius ** 3 if radius > 0.0 else 8.0 * half.x * half.y * half.z}
+
+
+const GROUP_WEATHER := 47
+const GROUP_MUSIC := 62
+static func _weather_file(g: Object, handle: int) -> String:
+	var name := String(g.call("sno_name", GROUP_WEATHER, handle)) if handle > 0 else ""
+	return "Weather\\%s.wth" % name if not name.is_empty() else ""
+
+
+var parts_own := {}  # a generated world's places (_place_key) -> [weather, music] of the part they are in
+static func _place_key(at: Vector3) -> Vector3i:
+	return Vector3i(at.round())
+
+
+## The weather of the generated part at a place ("" the world's).
+func part_weather(at: Vector3) -> String:
+	if parts_own.is_empty():
+		return ""
+	var e := _scene_box_at(at)
+	return String(e[11]) if e.size() > 11 else ""
+
+
+## The weather a world is built with: of the rift population's list, else of the world's own (one, the same as long
+## as its layout: ours, by the hero, the world and the layout's seed), else the world's.
+func world_weather_of(g: Object, w: Dictionary, name: String) -> String:
+	var list := Array(w.get("weathers", []))
+	if not rift.is_empty() and name == String(rift.get("world", "")):
+		var own: Array = (_rift_population(g).get("weathers", []) as Array).map(func(h: int) -> String: return _weather_file(g, h))
+		own = own.filter(func(f: String) -> bool: return not f.is_empty())
+		if not own.is_empty():
+			list = own
+	if list.is_empty():
+		return String(w.get("weather", ""))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(String(current_hero.get("id", "")) + name + "weather") \
+			^ int((current_hero.get("dungeons", {}) as Dictionary).get(name, 0))
+	return list[rng.randi_range(0, list.size() - 1)]
+
+
+## The place's name in a rift, by its floor (LevelAreaNames' NephalemRift, TieredRift "... Floor {s1}"); "" outside one.
+func rift_place(names: Dictionary) -> String:
+	if rift.is_empty() or shown_world != String(rift.get("world", "")):
+		return ""
+	var label: int = ClassDB.class_call_static("D3Game", "hash33", "TieredRift" if int(rift.get("tier", 0)) > 0 else "NephalemRift")
+	return plain_text(String(names.get(label, _rift_name())).replace("{s1}", str(int(rift.get("level", 1)))))
+
+
+## The dungeon finder's population of the rift's level ({} none).
+func _rift_population(g: Object) -> Dictionary:
+	for p: Dictionary in _level_area(g, RIFT_POPULATION_AREA, "spawn_override").get("populations", []):
+		if String(p["name"]) == String(rift.get("population", "")):
+			return p
+	return {}
+
+
 var sound_zones: Array = []  # the world's audio volumes (_sound_zone), in the markers' order
 var sound_zone := {}         # the one the hero is in
 
@@ -15820,7 +15934,8 @@ func _reach_waypoints(at: Vector3) -> void:
 		reached_waypoints.append(area)
 		if hero_area == area:
 			current_hero["last_waypoint_area"] = area  # where a death or a town portal falls back to
-		_status(_word_filled("Waypoint {s1} found!", [waypoint_panel.call("area_name", area)]))
+		if not String(waypoint_panel.call("area_name", area)).is_empty():
+			_status(_word_filled("Waypoint {s1} found!", [waypoint_panel.call("area_name", area)]))
 		if not current_hero.is_empty():
 			_save_hero()
 
@@ -21179,6 +21294,7 @@ func _use_now(piece: Node3D) -> void:
 		_level_up_effect(false, false)  # (its look only)
 	if _talker(piece):
 		_select_actor(piece)
+		talk.let_go(piece)
 		_face_actor_to(piece, walker.position)
 		var listed: Array = []
 		if scripting.get("g") != null:
@@ -28463,6 +28579,9 @@ func _pad_show_way(w: Dictionary) -> void:
 		return
 	hover_label.text = String(waypoint_panel.call("area_name", area)) if not area.is_empty() \
 			else String(w["worlds"][0]).get_file().get_basename()
+	if hover_label.text.is_empty():
+		hover_label.visible = false
+		return
 	hover_label.add_theme_color_override("font_color", HOVER_OBJECT)
 	hover_label.reset_size()
 	hover_label.position = camera.unproject_position(walker.get_parent().to_global(w["position"] + Vector3(0, 0, 7.0))) \
@@ -29993,6 +30112,8 @@ func _set_name_locale(code: String) -> void:
 	type_names = {}
 	names_from_affixes = null
 	skill_texts = {}
+	if waypoint_panel != null:
+		waypoint_panel.set("area_names", {})
 	_set_hovered(null)
 
 
@@ -30748,6 +30869,17 @@ func _fall_apart(g: Object, piece: Node3D) -> bool:
 
 ## A speaker's gesture as a line of a conversation begins (its node's animation tag), once, facing as it does:
 ## not over a fight, a walk or a script's own animation (ours). The hero can walk or act out of it at once.
+## Whether an actor speaking may be turned: it stands, no script walks it, it is at no act of its own.
+func _free_to_turn(who: Node3D) -> bool:
+	if who.has_meta("go_to") or who.get_meta("acting", false) or who.get_meta("posed", false) or who.get_meta("fights", false):
+		return false
+	var player: AnimationPlayer = null
+	for p: AnimationPlayer in ModelLoader.find_all(who, "AnimationPlayer"):
+		player = p
+		break
+	return player == null or not String(player.current_animation).begins_with("walk")
+
+
 func _gesture(who: Node3D, tag: int) -> void:
 	var g := _native_game()
 	if g == null or not is_instance_valid(who):

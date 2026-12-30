@@ -45,6 +45,9 @@ const TAG_MARK_VISIBLE := 0x86002
 const TAG_MARK_NO_ARROW := 0x86003
 const TAG_MARK_MAX := 0x86004
 const TAG_MARK_HIDE := 0x86006
+const TAG_MARK_NAME := 0x86001   # a label's hash in Minimap.stl (0, -1: none)
+const TAG_MARK_MIN := 0x86005
+const TAG_MARK_FOUND := 0x86008  # the hero this near has found it, explored or not
 const PING := Color(1.0, 0.85, 0.3)
 const PING_TIME := 6.0       # seconds (ours)
 const PING_FOREVER := 3600.0
@@ -77,6 +80,8 @@ var pings := []                 # [{"what": Node3D or Vector3, "until": seconds}
 var icon_entries: Array = []    # the world's script entries that may show an icon (_icon_entries)
 var icon_list: Variant = null   # the entries list they were taken from
 var icons_stale := true
+var mark_names := {}            # the language and a name's hash -> the text
+var map_font: Font = null
 
 
 ## A script's MinimapActivateMarker / Deactivate on a world minimap marker named `name`.
@@ -388,28 +393,57 @@ func _rules(actor: String) -> Dictionary:
 	return actor_rules[actor]
 
 
-## An actor's icon now ("" none): Adventure Mode's own first there, the used one once it is used up.
-func _icon_now(actor: String, piece: Variant) -> String:
+## An actor's rules where a marker puts it: what the marker's own tags say (group Marker Info) goes before them.
+func _rules_at(m: Dictionary) -> Dictionary:
+	var rules := _rules(String(m.get("actor", "")))
+	var tags: Dictionary = m.get("tags", {})
+	if rules.is_empty() or not (tags.has(TAG_MARK_ICON) or tags.has(TAG_MARK_VISIBLE) or tags.has(TAG_MARK_MAX) \
+			or tags.has(TAG_MARK_HIDE) or tags.has(TAG_MARK_FOUND) or tags.has(TAG_MARK_MIN) or tags.has(TAG_MARK_NO_ARROW)):
+		return rules
+	if not m.has("map_rules"):
+		var own := rules.duplicate()
+		var g: Object = main.call("_native_game")
+		var icon := String(g.call("sno_name", 44, int(tags[TAG_MARK_ICON]))) if tags.has(TAG_MARK_ICON) and int(tags[TAG_MARK_ICON]) > 0 else ""
+		if not icon.is_empty():
+			own["icon"] = "Textures\\" + icon + ".tex"
+		for pair: Array in [["max", TAG_MARK_MAX], ["min", TAG_MARK_MIN], ["found", TAG_MARK_FOUND]]:
+			if tags.has(pair[1]):
+				own[pair[0]] = float(tags[pair[1]])
+		if tags.has(TAG_MARK_VISIBLE):
+			own["active"] = int(tags[TAG_MARK_VISIBLE]) != 0
+		if tags.has(TAG_MARK_HIDE):
+			own["fow"] = int(tags[TAG_MARK_HIDE]) != 0
+		if tags.has(TAG_MARK_NO_ARROW):
+			own["arrow"] = int(tags[TAG_MARK_NO_ARROW]) == 0
+		m["map_rules"] = own
+	return m["map_rules"]
+
+
+## An actor's icon now ("" none): the used one once it is used up, its marker's `own`, Adventure Mode's own there.
+func _icon_now(actor: String, piece: Variant, own := "") -> String:
 	var rules := _rules(actor)
 	if rules.is_empty():
 		return ""
 	if not String(rules["used"]).is_empty() and piece != null and (bool(main.call("_spent", piece)) \
 			or main.get("shrines") != null and bool(main.shrines.call("used_up", piece))):
 		return rules["used"]
+	if not own.is_empty():
+		return own
 	return String(rules["open"]) if bool(main.adventure_mode) and not String(rules["open"]).is_empty() else _actor_icon(actor)
 
 
 ## The icon shown for an actor `off` game units from the hero ("" none): a script's word first (meta map_on, its
 ## icon map_icon), else the actor's rules; `ranged`: its marker's quest range holds.
-func _icon_shown(actor: String, piece: Variant, off: float, ranged := true) -> String:
-	var rules := _rules(actor)
+func _icon_shown(actor: String, piece: Variant, off: float, ranged := true, own := {}) -> String:
+	var rules := own if not own.is_empty() else _rules(actor)
 	var on: Variant = piece.get_meta("map_on") if piece != null and piece.has_meta("map_on") else null
 	if on == false or on == null and (rules.is_empty() or not ranged or not bool(rules["active"]) \
 			or not _range_holds({"quest_range": rules["range"]})):
 		return ""
 	if off < float(rules.get("min", 0.0)) or float(rules.get("max", 0.0)) > 0.0 and off > float(rules["max"]):
 		return ""
-	var name := String(piece.get_meta("map_icon")) if on == true and piece.has_meta("map_icon") else _icon_now(actor, piece)
+	var name := String(piece.get_meta("map_icon")) if on == true and piece.has_meta("map_icon") else \
+			_icon_now(actor, piece, String(rules.get("icon", "")))
 	if on == true and (name.is_empty() or name == NO_ICON) and not piece.has_meta("map_icon"):
 		name = DESTINATION
 	return "" if name == NO_ICON else name
@@ -450,6 +484,7 @@ func _icon_entries() -> Array:
 			var piece: Variant = e.get("piece")
 			return (piece != null and is_instance_valid(piece) and (piece as Node3D).has_meta("map_on")) \
 					or not _actor_icon(String((e["m"] as Dictionary).get("actor", ""))).is_empty() \
+					or ((e["m"] as Dictionary).get("tags", {}) as Dictionary).has(TAG_MARK_ICON) \
 					or not String(_rules(String((e["m"] as Dictionary).get("actor", ""))).get("open", "")).is_empty())
 	return icon_entries
 
@@ -506,10 +541,10 @@ func _draw() -> void:
 			continue
 		if piece != null and (piece as Node3D).get_meta("dead", false) and not (piece as Node3D).has_meta("map_on"):
 			continue
-		var rules := _rules(String(m.get("actor", "")))
+		var rules := _rules_at(m)
 		var at: Vector3 = (piece as Node3D).position if piece != null else m["position"]
 		var off := Vector2(at.x, at.y).distance_to(hero)
-		var name := _icon_shown(String(m.get("actor", "")), piece, off, _range_holds(m))
+		var name := _icon_shown(String(m.get("actor", "")), piece, off, _range_holds(m), rules)
 		if name.is_empty():
 			continue
 		if float(rules.get("found", 0.0)) > 0.0 and off <= float(rules["found"]):
@@ -523,6 +558,7 @@ func _draw() -> void:
 			var d := p - centre
 			p = centre + d * minf(edge.x / maxf(absf(d.x), 0.001), edge.y / maxf(absf(d.y), 0.001))
 		_draw_icon(_icon(name), p)
+		_draw_name(m, p)
 	quest_actors = quest_actors.filter(func(q: Variant) -> bool: return is_instance_valid(q) and q.has_meta("quest_actor"))
 	for q: Node3D in quest_actors:
 		if not q.is_visible_in_tree() or Vector2(q.position.x, q.position.y).distance_to(hero) > QUEST_SEEN:
@@ -543,10 +579,13 @@ func _draw() -> void:
 			continue
 		var at: Vector3 = m["position"]
 		var most := float(tags.get(TAG_MARK_MAX, 0.0))
-		if most > 0.0 and most < 100000.0 and Vector2(at.x, at.y).distance_to(hero) > most:
+		var far := Vector2(at.x, at.y).distance_to(hero)
+		if far <= float(tags.get(TAG_MARK_FOUND, 0.0)):
+			m["map_found"] = true
+		if most > 0.0 and most < 100000.0 and far > most or far < float(tags.get(TAG_MARK_MIN, 0.0)):
 			continue
-		if scripted == null and int(tags.get(TAG_MARK_VISIBLE, 1)) == 0 and int(tags.get(TAG_MARK_HIDE, 0)) != 0 \
-				and not _explored(at):
+		if scripted == null and int(tags.get(TAG_MARK_VISIBLE, 0)) == 0 and int(tags.get(TAG_MARK_HIDE, 0)) != 0 \
+				and not m.get("map_found", false) and not _explored(at):
 			continue
 		var name := String(g.call("sno_name", 44, int(tags[TAG_MARK_ICON]))) if g != null and tags.has(TAG_MARK_ICON) else ""
 		var p: Vector2 = to_map.call(Vector2(at.x, at.y))
@@ -556,6 +595,7 @@ func _draw() -> void:
 			var d := p - centre
 			p = centre + d * minf(edge.x / maxf(absf(d.x), 0.001), edge.y / maxf(absf(d.y), 0.001))  # at the edge, toward it
 		_draw_icon(_icon("Textures\\" + name + ".tex" if not name.is_empty() else DESTINATION), p)
+		_draw_name(m, p)
 	# the ways out of this world: on, back the way the hero came (the world it came from, else a
 	# shallower level), always shown; in a dungeon level (WAYS_POINTED or fewer ways: on and back) at
 	# the edge toward them when off the map (ours: the game shows a dungeon's stairs once explored)
@@ -626,6 +666,27 @@ func _draw() -> void:
 	draw_colored_polygon(PackedVector2Array([h + f * 7.0, h - f * 4.0 + side * 4.5,
 			h - f * 2.0, h - f * 4.0 - side * 4.5]), HERO)
 	draw_rect(Rect2(Vector2.ZERO, size), Color(1, 1, 1, 0.25), false, 1.0)
+
+
+## The marker's own name beside its icon, in the map window (ours: the game shows it with the pointer on it).
+func _draw_name(m: Dictionary, p: Vector2) -> void:
+	var its := int((m.get("tags", {}) as Dictionary).get(TAG_MARK_NAME, 0))
+	if home == null or its in [0, -1]:
+		return
+	var key := "%s %d" % [main.get("name_locale"), its]
+	if not mark_names.has(key):
+		var text := ""
+		var g: Object = main.call("_native_game")
+		for loc: String in [String(main.get("name_locale")), "enUS"]:
+			if g != null and text.is_empty():
+				text = String((g.call("string_list", "StringList\\Minimap.stl|" + loc) as Dictionary).get(its & 0xFFFFFFFF, ""))
+		mark_names[key] = text
+	if String(mark_names[key]).is_empty():
+		return
+	var font := map_font if map_font != null else get_theme_default_font()
+	var at := p + Vector2(ICON * 0.5 + 3.0, 5.0)
+	draw_string_outline(font, at, mark_names[key], HORIZONTAL_ALIGNMENT_LEFT, -1, 15, 4, Color(0, 0, 0, 0.85))
+	draw_string(font, at, mark_names[key], HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(1.0, 0.95, 0.8))
 
 
 func _draw_icon(icon: Texture2D, p: Vector2) -> void:

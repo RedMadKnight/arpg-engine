@@ -83,6 +83,30 @@ static func leads_of_groups(commands: Array) -> Dictionary:
 	return leads
 
 
+## A part's own weather or music (tag 0xd0019, 0xd0012): that of the nearest group its command is in; for a tile
+## no command placed (ours) what the groups in no other group say, where they agree; else the generator's. 0 none.
+const TAG_WEATHER := 0xd0019
+const TAG_MUSIC := 0xd0012
+static func own_of(gen_data: Dictionary, cmd: int, tag: int) -> int:
+	var commands: Array = gen_data.get("commands", [])
+	var turns := 0
+	var from := cmd
+	while from >= 0 and from < commands.size() and turns < commands.size():
+		var here := int((commands[from].get("tags", {}) as Dictionary).get(tag, -1))
+		if here > 0:
+			return here
+		from = int(commands[from].get("parent", -1))
+		turns += 1
+	if cmd < 0:
+		var said := {}
+		for c: Dictionary in commands:
+			if int(c.get("kind", -1)) == KIND_GROUP and int(c.get("parent", -1)) < 0:
+				said[int((c.get("tags", {}) as Dictionary).get(tag, -1))] = true
+		if said.size() == 1 and int(said.keys()[0]) > 0:
+			return said.keys()[0]
+	return maxi(int((gen_data.get("tags", {}) as Dictionary).get(tag, 0)), 0)
+
+
 const TAG_ENTRANCE_SET := 0xf8012
 const TAG_EXIT_SET := 0xf8014
 
@@ -280,11 +304,13 @@ func _run() -> Array:
 			KIND_ENTRANCE_EXIT:
 				_entrance(i, {TAG_SET: int(tags.get(TAG_ENTRANCE_SET, 200))}, _anchors(i, commands))
 				late_exits.append(i)
-			KIND_CUSTOM:  # (alone: a rift's piece, its cells of set 600 where the rest of a rift level joins; not laid)
-				if laid_by_commands:
+			KIND_CUSTOM:
+				if not laid_by_commands and cells.is_empty():
+					_lay_alone(i, tags)
+				else:
 					_attach_custom(i, _anchors(i, commands), tags)
 		if (c.get("kind", -1) in [KIND_ENTRANCE, KIND_EXIT, KIND_ENTRANCE_EXIT] \
-				or c.get("kind", -1) == KIND_CUSTOM and laid_by_commands) \
+				or c.get("kind", -1) == KIND_CUSTOM) \
 				and made[i].is_empty():
 			failed.append(String(c.get("name", "")))
 	# (a failed command fails the attempt: generate lays the whole layout again, ATTEMPTS times, and
@@ -1013,6 +1039,42 @@ func _room_at(t: Dictionary, at: Vector2i, taken: Array) -> Dictionary:
 				tags[TAG_SCENE_Y] = size.y
 				out[pos]["tags"] = tags
 	return out if opens else {}
+
+
+## A layout that is one custom tile and nothing else (24 of the rifts' worlds: the highlands, the ramparts, the
+## gardens of hope): every cell where the tile says, a cell without a scene of its own one of its set and exits,
+## and where the set has none (600) nothing. Its outer ways lead nowhere.
+func _lay_alone(i: int, tags: Dictionary) -> void:
+	var tile_set := int(tags.get(TAG_SET, 700))
+	var customs: Array = (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
+		return int(t.get("custom", 0)) == 2 and int(t.get("tile_set", 0)) == tile_set)
+	if customs.is_empty():
+		_attach_custom(i, _anchors(i, gen.get("commands", [])), tags)
+		return
+	var t: Dictionary = _pick(customs)
+	var width := maxi((t.get("size", Vector2i.ONE) as Vector2i).x, 1)
+	var subs: Array = t.get("cells", [])
+	var first := true
+	for j in subs.size():
+		var sub: Dictionary = subs[j]
+		if int(sub.get("enabled", 0)) == 0:
+			continue
+		var pos := Vector2i(j % width, j / width)
+		var cell: Dictionary = sub.duplicate()
+		if String(sub.get("scene", "")).is_empty():
+			cell = _pick((gen.get("tiles", []) as Array).filter(func(o: Dictionary) -> bool:
+				return int(o.get("custom", 0)) == 0 and int(o.get("tile_set", 0)) == int(sub.get("tile_set", 0)) \
+						and int(o.get("exits", 0)) == int(sub.get("exits", 0))))
+		if cell.is_empty():
+			_put(pos, {"void": true, "exits": 0}, i)
+			continue
+		if cell.has("loose"):  # (nothing beyond it)
+			cell = cell.duplicate()
+			cell.erase("loose")
+		_put(pos, cell, i)
+		if first:
+			entrance = pos
+			first = false
 
 
 ## A custom tile of the command's set (any size) joined to the layout: one of its enabled cells with
@@ -2006,6 +2068,11 @@ func _place() -> Array:
 		if not leads.is_empty():
 			for e: Dictionary in laid:
 				e["leads"] = leads
+		for own: Array in [["weather", TAG_WEATHER], ["music", TAG_MUSIC]]:
+			var its := own_of(gen, int(c.get("cmd", -1)), own[1])
+			if its > 0:
+				for e: Dictionary in laid:
+					e[own[0]] = its
 		placed.append_array(laid)
 		var tt: Dictionary = tile.get("tags", {})  # its border tiles (braki2 191): each Border tag's cell
 		for b: Array in TAG_BORDERS:

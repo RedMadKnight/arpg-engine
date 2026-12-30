@@ -85,6 +85,8 @@ const SetBonusesLib := preload("res://viewer/set_bonuses.gd")
 const PowerScriptsLib := preload("res://viewer/power_scripts.gd")
 const GIZMO_HEALING_WELL := 9
 const GIZMO_POWER_UP := 10
+const GIZMO_POOL := 79  # a Pool of Reflection: rest experience (main.gd grant_rest_xp, braki2 384)
+const TAG_ACTIVATION_MESSAGE := 0x10380  # Powerup Activation Msg Label: a label's hash in Gizmos.stl
 const POWER_GROUP := 29
 const TICKS := 60.0
 const BUFF_TIME := 120.0     # a buff whose power cannot be read (ours)
@@ -93,6 +95,7 @@ const ENLIGHTENED_XP := 0.25
 const FORTUNE_GOLD := 0.25
 const FRENZIED_SPEED := 1.25
 const HOARD_GOLD := Vector2i(10, 40)
+const POOL_MESSAGE := 3692163613  # "Experience gained increased by 25%." in Gizmos.stl (its label not known)
 const SHRINE_RENEW := 180.0  # a used shrine or pylon can be used again (the user's choice, ours)
 const WELL_REFILL := 60.0    # a well whose Recharge Time is 0 (ours)
 const KINDS := ["Blessed", "Enlightened", "Fortune", "Frenzied", "Hoarder", "Reloaded", "Skill"]
@@ -147,7 +150,13 @@ func is_shrine(piece: Node3D) -> bool:
 	return not _kind(piece).is_empty()
 
 
-## The kind of `piece`: "Well", a shrine's or pylon's kind, "Shrine" for a power-up gizmo of no known
+## What the game says as it is used (its actor's Powerup Activation Msg Label), "" for none.
+func _message(info: Dictionary) -> String:
+	var label := int(_tag(info, TAG_ACTIVATION_MESSAGE, 0.0)) & 0xFFFFFFFF
+	return "" if label == 0 or label == 0xFFFFFFFF else String(main.call("gizmo_text", label))
+
+
+## The kind of `piece`: "Well", "Pool", a shrine's or pylon's kind, "Shrine" for a power-up gizmo of no known
 ## kind, or "".
 func _kind(piece: Node3D) -> String:
 	var actor := String(piece.get_meta("actor", ""))
@@ -156,6 +165,8 @@ func _kind(piece: Node3D) -> String:
 	var gizmo := int(info.get("gizmo_type", -1))
 	if gizmo == GIZMO_HEALING_WELL:
 		return "Well"
+	if gizmo == GIZMO_POOL:
+		return "Pool"
 	if not named.is_empty() or gizmo != GIZMO_POWER_UP:
 		return named
 	var by_power := _pylon_kind(_power_of(info).get_file().get_basename().to_lower())
@@ -308,6 +319,9 @@ func restore(pieces: Array) -> void:
 		elif wells.has(key):
 			wells[key]["piece"] = piece
 			_light(piece, int(wells[key]["charges"]) > 0)
+			if is_inf(float(wells[key]["every"])) and int(wells[key]["charges"]) <= 0:
+				(piece as Node3D).set_meta("shrine_used", true)
+				main.call("_change_look", piece, MESSAGE_USED, true)
 
 
 func _heal() -> void:
@@ -330,6 +344,22 @@ func use(piece: Node3D) -> bool:
 	var name: String = main.call("_creature_name", piece)
 	var info := _info(String(piece.get_meta("actor", "")))
 	var key := String(main.call("_thing_key", piece))
+	if kind == "Pool":
+		var pool := _well(key, piece, info)
+		if int(pool["charges"]) <= 0:
+			return true
+		pool["charges"] = int(pool["charges"]) - 1
+		main.call("grant_rest_xp")
+		_heal()
+		_flare(piece)
+		_on_hero(HEAL_ON_HERO, 2.0)
+		if int(pool["charges"]) <= 0:
+			_light(piece, false)
+			piece.set_meta("shrine_used", true)
+			main.call("_change_look", piece, MESSAGE_USED)
+		var bonus := String(main.call("gizmo_text", POOL_MESSAGE))
+		main.call("_status", bonus if not bonus.is_empty() else name)
+		return true
 	if kind == "Well":
 		var well := _well(key, piece, info)
 		if int(well["charges"]) <= 0:
@@ -386,7 +416,8 @@ func use(piece: Node3D) -> bool:
 			if not stat.is_empty():
 				gives[stat] = float(gives.get(stat, 0.0)) + float(a[2])
 	buffs[kind] = {"until": _now() + time, "fx": _on_hero(ON_HERO, 0.0), "data": data, "stats": gives}
-	main.call("_status", "%s: %d s" % [name, int(time)])
+	var said := _message(info)
+	main.call("_status", said if not said.is_empty() else "%s: %d s" % [name, int(time)])
 	if main.get("hud") != null:  # its icon at once
 		main.get("hud").call("set_buffs", left())
 	return true
@@ -397,8 +428,10 @@ func _well(key: String, piece: Node3D, info: Dictionary) -> Dictionary:
 	if not wells.has(key):
 		var top := maxi(1, int(_tag(info, TAG_NUM_CHARGES, 1.0)))
 		var every: float = _tag(info, TAG_RECHARGE_TIME, 0.0) / TICKS
+		if int(info.get("gizmo_type", -1)) == GIZMO_POOL:
+			every = INF  # used once (ours: what its 300 ticks of Recharge Time do is not known)
 		wells[key] = {"charges": top, "max": top, "every": every if every > 0.0 else WELL_REFILL,
-				"next": 0.0, "piece": piece}
+				"next": INF if is_inf(every) else 0.0, "piece": piece}
 	wells[key]["piece"] = piece  # (the world built again: another node)
 	return wells[key]
 

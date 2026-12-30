@@ -5330,6 +5330,9 @@ func warn(tag: int) -> void:
 	warn_after = _now() + WARN_REST + float(audio.call("play_sound", "Sound\\%s.snd" % sound))
 
 
+var listed_foe := 0  # the clicked foe in reach as the skill's blow began (its instance id)
+
+
 func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if hero_dead or hero_hidden() or not recall.is_empty():  # the town portal's cast or its hiding
 		return
@@ -5491,6 +5494,8 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		get_tree().create_timer(maxf(walker_player.current_animation_length / pace, contact)).timeout.connect(
 				func() -> void: power_scripts.call("finish", run))
 		return
+	listed_foe = target.get_instance_id() if target != null \
+			and _gap(target, Vector2(walker.position.x, walker.position.y)) <= (radius if radius > 0.0 else HIT_REACH) + 1.0 else 0
 	get_tree().create_timer(contact).timeout.connect(_skill_lands.bind(power, name, aim, reach, stage, point, target))
 
 
@@ -6971,7 +6976,7 @@ func _strike_at(spot: Vector3, radius: float, damage: float, kind: String, power
 		if not _target_foe(piece) or not piece.visible or piece.get_meta("dead", false):
 			continue
 		var d := piece.position - spot
-		if Vector2(d.x, d.y).length() > radius * maxf(1.0, piece.basis.x.length()):
+		if Vector2(d.x, d.y).length() > radius * maxf(1.0, piece.basis.x.length()) or not _reached(spot, piece):
 			continue
 		if sfx != null:
 			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
@@ -6991,9 +6996,22 @@ func _strike_at(spot: Vector3, radius: float, damage: float, kind: String, power
 ## The foes a power's payload (SkillsLib.payload: {type, p0, p1, pie_facing}) takes in at its contact,
 ## from `source` (the hero, or where a power reaching afar lands) toward `point`. A foe counts as near
 ## by its own size besides the shape's reach (_size: its actor's collision cylinder, braki2 109; at least
-## PAYLOAD_SIZE game units times its scale, ours). Lines of sight are not checked.
+## PAYLOAD_SIZE game units times its scale, ours). Every shape but the ray leaves out what is behind a wall
+## from its centre (_reached); the ray ends at the first wall. The clicked foe, in reach as the blow began
+## (listed_foe), may have moved off by the power's Escape Attack Radius (`shape` "escape") since (_opis 9.2).
 const PAYLOAD_SIZE := 2.0
 const PIE_DEGREES := 60.0  # a pie with no angle (Payload Param 1 = 0)
+
+
+## Whether nothing that stops a missile stands between `from` and an actor (its near side); one that stands on
+## such squares itself (a boss beyond the edge), or a blow from one, is never behind them.
+func _reached(from: Vector3, q: Node3D) -> bool:
+	if walk_map == null or walk_map.walls.is_empty():
+		return true
+	if walk_map.walls.has(walk_map.cell_of(from)) or walk_map.walls.has(walk_map.cell_of(q.position)):
+		return true
+	var whole := Vector2(q.position.x - from.x, q.position.y - from.y).length()
+	return float(walk_map.missile_reach(from, q.position, false)) >= whole - _size(q) - walk_map.square
 
 
 func _payload_foes(shape: Dictionary, source: Vector3, point: Vector3, clicked: Node3D, radius: float) -> Array:
@@ -7008,9 +7026,13 @@ func _payload_foes(shape: Dictionary, source: Vector3, point: Vector3, clicked: 
 	var foes := []
 	var live := world_actors.filter(func(q: Node3D) -> bool:
 		return _target_foe(q) and q.visible and not q.get_meta("dead", false))
+	var whole := length
+	if kind == SkillsLib.PAYLOAD_RAY and walk_map != null:
+		length = walk_map.missile_reach(source, source + Vector3(dir.x, dir.y, 0.0) * length, false)
 	if kind == SkillsLib.PAYLOAD_MELEE or kind == SkillsLib.PAYLOAD_SINGLE and is_instance_valid(clicked):
 		var reach := p0 if p0 > 0.0 else radius if radius > 0.0 else HIT_REACH
-		if is_instance_valid(clicked) and clicked in live and _gap(clicked, from) <= reach:
+		if is_instance_valid(clicked) and clicked in live and _gap(clicked, from) <= reach + float(shape.get("escape", 0.0)) \
+				and _reached(source, clicked):
 			return [clicked]  # the clicked foe, in reach: it alone
 		if kind == SkillsLib.PAYLOAD_SINGLE:
 			return []
@@ -7018,7 +7040,7 @@ func _payload_foes(shape: Dictionary, source: Vector3, point: Vector3, clicked: 
 		var aside := INF
 		for q: Node3D in live:  # else the one in reach nearest the line it faces
 			var d := Vector2(q.position.x, q.position.y) - from
-			if _gap(q, from) > reach or d.dot(dir) < -_small_size(q):
+			if _gap(q, from) > reach or d.dot(dir) < -_small_size(q) or not _reached(source, q):
 				continue
 			var side := absf(d.cross(dir))
 			if side < aside:
@@ -7033,7 +7055,9 @@ func _payload_foes(shape: Dictionary, source: Vector3, point: Vector3, clicked: 
 			SkillsLib.PAYLOAD_SINGLE:  # aimed at the ground: what stands within Param 0 of that spot
 				inside = Vector2(q.position.x - point.x, q.position.y - point.y).length() <= p0 + size
 			SkillsLib.PAYLOAD_RAY:
-				inside = _off_segment(d, dir, length) <= size
+				# (one that stands on wall squares itself, a boss beyond the edge: past the wall too)
+				inside = _off_segment(d, dir, whole if length < whole and walk_map.walls.has(walk_map.cell_of(q.position)) \
+						else length) <= size
 			SkillsLib.PAYLOAD_LINE:
 				inside = _off_segment(d, dir, p0) <= size
 			SkillsLib.PAYLOAD_AOE, SkillsLib.PAYLOAD_AOE_ALL:
@@ -7052,7 +7076,7 @@ func _payload_foes(shape: Dictionary, source: Vector3, point: Vector3, clicked: 
 				var width := p1 if p1 > 0.0 else p0
 				var along := d.dot(dir)
 				inside = along >= -size and along <= p0 + size and absf(d.cross(dir)) <= width / 2.0 + size
-		if inside:
+		if inside and (kind == SkillsLib.PAYLOAD_RAY or _reached(source, q)):
 			foes.append(q)
 	return foes
 
@@ -7772,6 +7796,8 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 	if not shape.is_empty() and walker != null:  # its contact map's Payload Type: the shape it hits
 		var radius := SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
 		var source := aim if not is_nan(aim.x) else walker.position  # reaching afar: where it lands
+		shape["escape"] = _power_value(power, TAG_ESCAPE_RADIUS, 0.0) \
+				if is_nan(aim.x) and is_instance_valid(clicked) and clicked.get_instance_id() == listed_foe else 0.0
 		var foes := _payload_foes(shape, source, point, clicked, radius)
 		hit = _hit_foes(foes, _weapon_hit() * share, kind, power, struck)
 		hit += _break_in_reach(source, maxf(float(shape["p0"]), reach), power)
@@ -9813,7 +9839,8 @@ func _strike(damage: float, kind := "", reach_of := HIT_REACH, arc := HIT_ARC, p
 			continue
 		var d := piece.position - walker.position
 		var reach := _blow_reach(piece, reach_of)
-		if Vector2(d.x, d.y).length() > reach or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) > arc:
+		if Vector2(d.x, d.y).length() > reach or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) > arc \
+				or not _reached(walker.position, piece):
 			continue
 		if sfx != null:
 			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
@@ -10221,6 +10248,7 @@ func _crit_multiplier(gear: Dictionary) -> float:
 
 
 ## A power's flag tag (a bool: Doesn't Crit, ...) set, kept per power and tag.
+const TAG_ESCAPE_RADIUS := 0x50810  # Escape Attack Radius (formula)
 const TAG_DOESNT_CRIT := 0x9C200  # Doesn't Crit (d3sno cov_tags power_tuning)
 const TAG_TARGET_IGNORE_WRECKABLES := 0x501E8  # TargetIgnoreWreckables (power_tuning, bool; braki2 134)
 var power_flags := {}
@@ -12946,7 +12974,9 @@ func _show_progress() -> void:
 		inventory_panel.call("refresh")
 	if attributes_panel != null:
 		attributes_panel.call("refresh")
-	hud.call("set_progress", hero_level, hero_xp, int(loot.call("level_xp", hero_level)), gold, stats)
+	var past := hero_level >= top_level() and not current_hero.is_empty()  # the bar is the paragon level's then
+	hud.call("set_progress", hero_level, int(paragon.account(hero_hardcore())["xp"]) if past else hero_xp,
+			int(paragon.xp_to_next(hero_hardcore())) if past else int(loot.call("level_xp", hero_level)), gold, stats, _rest_mark())
 
 
 ## The hero's damage scale: one plus its primary attribute / 100 (loot.gd, our reading).
@@ -13144,7 +13174,48 @@ func _level_up_blast(reach: float) -> void:
 
 ## Experience gained: levels reached, the hero's new attributes, the level-up line and effect; past
 ## the top level, what is left of it goes on into paragon levels.
+## Rest experience (braki2 384): a Pool of Reflection adds the globals' grant share of the level's
+## experience, up to the cap's; each gain then brings the bonus share more, taken off it, until it is used up
+## or the hero dies.
+func _level_span() -> int:
+	return int(loot.call("level_xp", hero_level)) if hero_level < top_level() else int(paragon.xp_to_next(hero_hardcore()))
+
+
+func grant_rest_xp() -> void:
+	if loot == null or current_hero.is_empty():
+		return
+	var span := float(_level_span())
+	if span <= 0.0:
+		return
+	var held := float(current_hero.get("rest_xp", 0))
+	current_hero["rest_xp"] = int(maxf(held, minf(held + global_value("rest_xp_grant_percent", 0.0) * span,
+			global_value("rest_xp_cap", 0.0) * span)))
+	_show_progress()
+
+
+## The rest bonus of a gain, taken off what is left.
+func _rest_bonus(amount: int) -> int:
+	var held := int(current_hero.get("rest_xp", 0))
+	if held <= 0 or amount <= 0:
+		return 0
+	var extra := mini(int(amount * global_value("rest_xp_bonus_percent", 0.0)), held)
+	current_hero["rest_xp"] = held - extra
+	return extra
+
+
+## Where the marker stands: the share of the level reached once the rest experience is used up.
+func _rest_mark() -> float:
+	var held := float(current_hero.get("rest_xp", 0))
+	var bonus := global_value("rest_xp_bonus_percent", 0.0)
+	var span := float(_level_span()) if loot != null and held > 0.0 else 0.0
+	if span <= 0.0 or bonus <= 0.0:
+		return 0.0
+	var now := float(hero_xp) if hero_level < top_level() else float(paragon.account(hero_hardcore())["xp"])
+	return (now + held + held / bonus) / span
+
+
 func _gain_xp(g: Object, amount: int) -> void:
+	amount += _rest_bonus(amount)
 	if loot != null and hero_level >= top_level():  # past the top level: paragon levels (paragon.gd)
 		var up := int(paragon.gain(hero_hardcore(), amount))
 		if up > 0:
@@ -16936,6 +17007,24 @@ func _pack_spot(rng: RandomNumberGenerator, scene: Dictionary, used: Dictionary)
 ## Whether a level area's or an encounter's spawn condition (Condition .cnd; 0 or -1: none) holds: all its tests
 ## (conditions.gd) in the situation now (_situation; ours: the spawns' own level is the monsters').
 var spawn_conditions := {}
+## The level area whose name an area bears in Adventure Mode (its own but for eight).
+func area_shown_as(stem: String) -> String:
+	var g := _native_game()
+	var other := int(_level_area(g, stem).get("shown_as", 0)) if g != null and not stem.is_empty() else 0
+	var name := String(g.call("sno_name", LevelAreas.GROUP_AREA, other)) if other > 0 else ""
+	return name if not name.is_empty() else stem
+
+
+## A text of Gizmos.stl by its label's hash, in the names' language.
+func gizmo_text(label: int) -> String:
+	var g := _native_game()
+	if g == null:
+		return ""
+	if not bar_lists.has("Gizmos"):
+		bar_lists["Gizmos"] = ElitesLib._list(g, "Gizmos", name_locale)
+	return plain_text(String((bar_lists["Gizmos"] as Dictionary).get(label, "")))
+
+
 func _spawn_condition_met(g: Object, handle: int) -> bool:
 	if handle <= 0:
 		return true
@@ -21899,7 +21988,7 @@ func _game_quest_mark(piece: Node3D, icon: int) -> Node3D:
 ## lower of the current difficulty and the one recorded when it began or reached a selectable step.
 ## The item: 1 the first recipe, 2 the hero class's recipe (crafted into the bag), 3 the treasure
 ## class's first item, identified, into the bag (spilled at the hero's feet when full; Adventure Mode:
-## every item of it). A step's inverse bonus sets still owed are paid with it. Ours: no rest XP, no
+## every item of it). A step's inverse bonus sets still owed are paid with it. The rest bonus comes on top (_rest_bonus). Ours: no
 ## Nephalem Valor stack (step flag bit 9), no granted power (+0x70) and no challenge columns (the
 ## engine has none of them); the gold the treasure class rolls is not given.
 const QUEST_MAIN := 0
@@ -25824,6 +25913,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 			_interrupt_swing(piece)  # a swing still pending (a power without a cool-down cast again) ends first
 			var swing := int(piece.get_meta("swing", 0)) + 1
 			piece.set_meta("swing", swing)
+			piece.set_meta("swing_toward", _toward_enemy(piece))
 			piece.set_meta("swing_at", now + contact)
 			# a power that runs from its script (braki2 245) is cast as the hero's are: its start now, its
 			# contact at the contact frame, its end after; its script deals what it deals (ours: a power
@@ -26013,6 +26103,7 @@ func start_foe_power(piece: Node3D, power: String, target: Node3D = null, place 
 	var contact := _contact_of(piece, length) if length > 0.0 else 0.0
 	var swing := int(piece.get_meta("swing", 0)) + 1
 	piece.set_meta("swing", swing)
+	piece.set_meta("swing_toward", _toward_enemy(piece))
 	for w: Dictionary in wanderers:
 		if w["piece"] == piece:
 			w["acting_until"] = now + maxf(length, contact)
@@ -26030,6 +26121,12 @@ func start_foe_power(piece: Node3D, power: String, target: Node3D = null, place 
 	if not shot and length > 0.0 and player != null:
 		_further_strikes(piece, player, swing, power, reach, contact, length)
 	return true
+
+
+## Which way a monster's enemy stands from it, flat (kept as its swing begins).
+func _toward_enemy(piece: Node3D) -> Vector2:
+	var foe := _enemy(piece)
+	return Vector2(foe.position.x - piece.position.x, foe.position.y - piece.position.y) if foe != null else Vector2.ZERO
 
 
 ## A swing's contact: lands or shoots when it is still the monster's current swing.
@@ -26263,7 +26360,16 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 		for kind: String in ["explosion", "ground"]:
 			if looks.has(kind):
 				_power_effect(String(looks[kind]), walker.position)
-	if Vector2(d.x, d.y).length() > reach * 1.3:
+	var most := reach * 1.3
+	if is_nan(centre.x) and not shot and not is_inf(reach) and piece.has_meta("swing_toward"):
+		# one that has crossed behind the monster since its swing began is still found, up to the power's Escape
+		# Attack Radius when right behind (_opis 9.2): reach + (escape - reach) x -cos of the angle between
+		var before: Vector2 = piece.get_meta("swing_toward")
+		var escape := _power_value(power, TAG_ESCAPE_RADIUS, 0.0)
+		if escape > 0.0 and before.length() > 0.01:
+			escape += _monster_times(piece)[7] * piece.basis.x.length() + BODY_RADIUS
+			most = maxf(most, reach + (escape - reach) * maxf(0.0, -cos(before.angle_to(Vector2(d.x, d.y)))))
+	if Vector2(d.x, d.y).length() > most:
 		return
 	var gear := gear_stats()
 	# the blow's delivery and payload (_delivery, _unavoidable): an unavoidable one skips the dodge and
@@ -26822,6 +26928,9 @@ func _is_primary(power: String) -> bool:
 func _hero_dies() -> void:
 	life = 0.0
 	hero_dead = true
+	if int(current_hero.get("rest_xp", 0)) > 0:  # the rest experience is lost
+		current_hero["rest_xp"] = 0
+		_show_progress.call_deferred()
 	glory_until = 0.0  # Nephalem Glory goes at death
 	for buff_key: String in skill_buffs.keys():  # the skills' buffs too (removed on death), but the generic
 		# attribute buff spell effect's, kept through death (braki2 114)

@@ -98,6 +98,8 @@ static func read_places(g: Object, mode := CAMPAIGN) -> Array:
 ## A level area's name in the locale ("A1_trDun_Level01" -> "Cathedral Level 1"), else its file name.
 func area_name(area: String) -> String:
 	var stem := area.get_file().get_basename()
+	if main != null and bool(main.get("adventure_mode")):
+		stem = main.call("area_shown_as", stem)
 	if area_names.is_empty() and main != null and main.call("_native_game") != null:
 		_read_words(main.call("_native_game"), String(main.get("name_locale")))
 	var key: int = ClassDB.class_call_static("D3Game", "hash33", stem)

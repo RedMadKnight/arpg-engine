@@ -101,7 +101,9 @@ func _parse(bytes: PackedByteArray) -> Dictionary:
 	var top := HEADER
 	if bytes.size() < top + 40:
 		return {}
-	var out := {"flags": _i(top + 0x0C), "parent": _i(top + 0x10), "gizmo_override": 0, "spawn_override": 0,
+	var out := {"flags": _i(top + 0x0C), "parent": _i(top + 0x10),
+			"shown_as": _i(top + 0x14),  # snoOpenWorldDisplayLevelArea: the area Adventure Mode names it after
+			"gizmo_override": 0, "spawn_override": 0,
 			"gizmos": {}, "populations": []}
 	if _i(top + 0x24) != SERVER_SIZE:  # no server data, or the PS3's layout
 		return out

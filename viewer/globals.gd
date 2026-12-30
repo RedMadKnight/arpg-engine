@@ -24,6 +24,7 @@ const DEFINITION := {
 	# nMaximumAttackersPerPlayer, nMaximumLargeAttackersPerPlayer (braki2 252)
 	"max_attackers": [832, false], "max_large_attackers": [836, false], "player_crit_damage": [124, true],
 	"health_potion_heal_percent": [496, true], "rest_xp_bonus_percent": [516, true],
+	"rest_xp_grant_percent": [520, true], "rest_xp_cap": [524, true],
 	"loot_run_xp_percent": [528, true], "tiered_loot_run_xp_percent": [532, true],
 	"tiered_loot_run_death_delay": [536, true], "tiered_loot_run_death_delay_max": [540, true],
 	"paragon_reset_cost": [868, false],  # nParagonCategoryResetCost

@@ -251,6 +251,7 @@ static func read(id: String) -> Dictionary:
 		if side[k] is Array if side.has(k) else false:
 			hero[k] = (side[k] as Array).map(func(x: Variant) -> int: return int(x))
 	hero["blood_shards"] = int(side.get("blood_shards", 0))
+	hero["rest_xp"] = int(side.get("rest_xp", 0))
 	if side.get("artisans") is Dictionary:
 		var levels := {}
 		for c: String in side["artisans"]:
@@ -471,6 +472,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["gem_ranks"] = (hero["gem_ranks"] as Dictionary).duplicate()
 	if int(hero.get("blood_shards", 0)) > 0:  # the Blood Shards (main.gd)
 		side["blood_shards"] = int(hero["blood_shards"])
+	if int(hero.get("rest_xp", 0)) > 0:  # the rest experience left (main.gd grant_rest_xp)
+		side["rest_xp"] = int(hero["rest_xp"])
 	if hero.has("cube_slots"):  # the powers worn from Kanai's Cube (kanai_cube.gd)
 		side["cube_slots"] = (hero["cube_slots"] as Array).duplicate()
 	for k: String in ["artisans", "recipes", "looks", "crafters"]:  # the artisans' (see read)

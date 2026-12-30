@@ -40,7 +40,7 @@ const FRAME_SKIP := ["hp_bar_bounty", "hp_bar_avenger", "online",
 		"hudnotify", "potionwindow", "potionicon", "potioncooldownguttercover", "potioncooldowncover",
 		"potioncooldownspark", "anim_cooldownwhiteout", "potionbutton", "potioncountshadow", "potioncount", "death",
 		"divider", "paragonxp", "apprenticewings", "crown", "mailnotifyp1solo",
-		"poolsofreflectionxpmarker", "lostfx", "expiredfx", "durability", "resource2", "resource3",
+		"lostfx", "expiredfx", "durability", "resource2", "resource3",
 		"player2", "player3", "player4"]
 
 const SLOT_KEYS := ["RMB", "1", "2", "3", "4", "R"]  # the last: the potion (main.gd: their bound keys)
@@ -851,7 +851,8 @@ func _move(c: Control, r: Rect2, own: Vector2) -> void:
 	c.scale = r.size / own
 
 
-func set_progress(level: int, xp: int, need: int, gold: int, stats: String) -> void:
+## `rest`: the share of the level its rest experience's marker stands at (above 1: at the bar's end; 0: none).
+func set_progress(level: int, xp: int, need: int, gold: int, stats: String, rest := 0.0) -> void:
 	if dialog != null:
 		dialog.set_value("game_progressBar_experience", float(xp) / need if need > 0 else 1.0)
 		var bar: Control = dialog.node("game_progressBar_experience")
@@ -862,6 +863,12 @@ func set_progress(level: int, xp: int, need: int, gold: int, stats: String) -> v
 		var xp_place: Control = frame.node("xp")
 		if xp_place != null:
 			_set_fill(xp_place, float(xp) / need if need > 0 else 1.0)
+			var mark: Control = frame.node("poolsofreflectionxpmarker")
+			if mark != null:
+				mark.visible = rest > 0.0
+				if rest > 0.0:
+					var end := xp_place.global_position.x + xp_place.size.x * xp_place.get_global_transform().get_scale().x * minf(rest, 1.0)
+					mark.global_position.x = end - mark.size.x * mark.get_global_transform().get_scale().x / 2.0
 		frame.set_text("level", str(level))
 	xp_bar.max_value = maxi(1, need)
 	xp_bar.value = xp if need > 0 else need

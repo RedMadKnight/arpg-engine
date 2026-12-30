@@ -131,6 +131,7 @@ func _fill(spot: Dictionary) -> Node3D:
 					float(int(look["first"]) + random.randi_range(0, int(look["more"]))), 0.0))
 			bounds = bounds.expand(at)
 		var draw := MultiMeshInstance3D.new()
+		draw.layers = main.light_curves.LAYER_SCENE
 		draw.multimesh = mm
 		draw.material_override = look["material"]
 		draw.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF

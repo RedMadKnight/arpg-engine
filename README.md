@@ -1748,10 +1748,13 @@ on leaves, so we read it as how far a leaf sways in the wind; the sway itself is
 toward higher V, the way every waterfall of Tristram drops, and the mist at their feet boils (two
 samples drifting apart). The other markers (lights, particles, sounds, encounters, locations and the
 rest) can be shown as coloured dots, one check box per kind. Each light marker that names a `.lit`
-also gets a Godot light (on by default, one check box): state A, the first node of its colour,
-intensity and radius paths as colour, energy and range; point, point linear and cylindrical lights as
-omni lights, spot lights as spot lights; directional ones left out. How the game itself uses these
-values is not described, so this is the viewer's own reading. Two more check boxes show the walkable
+also gets a Godot light (on by default, one check box): state A, its colours, intensities and radii
+over its time (`viewer/light_curves.gd`); point, point linear and cylindrical lights as omni lights,
+spot lights as spot lights; directional ones at markers left out. A light is full up to its inner
+radius and falls in a line to its outer one, drawn as the Godot light that is at half where the game's
+is; its ambient part is added to its colour. It falls only on what its "ignore actor type" flags leave:
+characters, scenes, and actors lit as scenery (their tag Lighting Type 0) are on layers of their own.
+The weather's sun is two, one for the scenes and one for the actors, as is the light on the hero. Two more check boxes show the walkable
 squares of the scenes' navigation grids (green) and their collision meshes (red). A hero stands in
 the biggest walkable area: one of the hero classes (actors of type player, named ..._Male or
 ..._Female; Barbarian_Male unless `--player=` names another, and a Hero list beside the check boxes
@@ -2139,9 +2142,9 @@ matched to the predictor indexes by fitting them to the game's data (each frame 
 stored history ends on the next frame's history; the description leaves the coefficients open): 0
 (0, 0), 1 (60, 0), 2 (122, -60), 3 (115, -52), 4 (98, -55), in 64ths; a stereo file interleaves one
 frame per channel. FSB5 mode 15 (voices) holds Vorbis packets without their setup header, named by
-its CRC-32; the 44,100 Hz mono one is libvorbis's at quality 7 (BSD; the headers, from encoding a test
+its CRC-32; the 44,100 Hz mono and stereo ones are libvorbis's at quality 7 (BSD; the headers, from encoding a test
 tone, are in `vorbis_headers.h`), and such a sample is rebuilt as an Ogg Vorbis file. The 22,050 Hz
-voices (a few percent) and other CRCs stay silent. M mutes and unmutes.
+voices (908 of the 29,107 English lines) stay silent: their header is not one of libvorbis's own. M mutes and unmutes.
 
 **Sound effects** (`viewer/sfx.gd`): an animation's keyed attachments (`animation_info` "events":
 an actor event's 192 bytes, d3sno layouts `actor_event`, whose first word holds the key frame) play

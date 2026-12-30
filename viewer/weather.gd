@@ -11,10 +11,11 @@
 ## the physics body (ours).
 ## Its lights (braki2 319, _lights): the sun turned by the set's altitude (0..75 degrees) and azimuth,
 ## its shadows as strong as the shadow colour's red byte says, its colour and strength from the set's
-## Sun Light Scene .lit; the set's Player Light (Scene, else Actor) on the hero's HP_light hardpoint
+## Sun Light Scene .lit, with a second sun for the actors from its Sun Light Actor (each falls on its own:
+## light_curves.gd layers_of); the set's Player Lights (Scene and Actor) on the hero's HP_light hardpoint
 ## and its Local Player Head Light on HP_head, moving with it. Ours: the two sets switch at intensity
 ## one half (their numbers blend); a set without a player light uses D3PlayerLight_Scene (the
-## globals' default is not read); one player light lights both the scenes and the actors; the AO and
+## globals' default is not read), one without an actors' one D3PlayerLight_Actor; the AO and
 ## normal map factors, depth of field are not used, its colour correction is
 ## grading.gd's.
 ## Its fog (braki2 326): distance fog from Fog Start to Fog End, all fog there (Godot's depth fog: a
@@ -276,12 +277,15 @@ func _zoomed(set: Dictionary) -> Vector2:
 const SUN_ENERGY := 1.2        # the sun's strength for a .lit intensity of 1 (ours)
 const SUN_MOST := 75.0         # the altitude's clamp (degrees)
 const DEFAULT_PLAYER_LIGHT := "Light\\D3PlayerLight_Scene.lit"
+const DEFAULT_PLAYER_LIGHT_ACTOR := "Light\\D3PlayerLight_Actor.lit"
 var sun_default := {}          # the scene sun as _build_scene made it, put back without a weather
 var hero_lights: Array = []    # the lights on the hero
 var hero_body := ""            # what they were made for: the player light, the head light, the hero
+var hero_own := ""          # the one for the actors
 var hero_head := ""
 var hero_id := 0
 var sun_colour_key := ""
+var actor_colour_key := ""
 var wet_lights := false        # the wet set's lights shown (switched at WET_ON, back at WET_OFF)
 var sun_shown := Vector3(NAN, NAN, NAN)  # altitude, azimuth, shadow last put on the sun
 const WET_ON := 0.55
@@ -316,8 +320,14 @@ func _lights(dry: Dictionary, wet: Dictionary, k: float) -> void:
 	var sun_lit := String(set.get("sun_light_scene", ""))
 	if sun_lit.is_empty():
 		sun_lit = String(set.get("sun_light_actor", ""))
-	if sun_lit != sun_colour_key and g != null:
+	# the game has a sun for the scenes and one for the actors, each falling on its own (light_curves.gd
+	# layers_of); one alone falls on all
+	var actor_lit := String(set.get("sun_light_actor", ""))
+	if (sun_lit != sun_colour_key or actor_lit != actor_colour_key) and g != null:
 		sun_colour_key = sun_lit
+		actor_colour_key = actor_lit
+		if actor_lit == sun_lit or _lit_state(g, actor_lit).is_empty() or _lit_state(g, sun_lit).is_empty():
+			actor_lit = ""
 		var state := _lit_state(g, sun_lit)
 		var colour: Variant = main.call("_first_node", state, "color", null) if not state.is_empty() else null
 		sun.light_color = Color(colour.r, colour.g, colour.b) if colour is Color else sun_default["colour"]
@@ -328,7 +338,35 @@ func _lights(dry: Dictionary, wet: Dictionary, k: float) -> void:
 				main.light_curves.call("drop", sun)
 			else:
 				main.light_curves.call("add", sun, (main.get("light_infos") as Dictionary)[sun_lit], false, SUN_ENERGY, 0.2, 2.5)
+		_actor_sun(sun, actor_lit)
+	if actor_sun != null and is_instance_valid(actor_sun):
+		actor_sun.basis = sun.basis
+		actor_sun.visible = sun.visible
+		actor_sun.shadow_enabled = sun.shadow_enabled
+		actor_sun.shadow_opacity = sun.shadow_opacity
 	_hero_lights(g, set)
+
+
+var actor_sun: DirectionalLight3D = null
+
+
+## The sun of the actors beside the scene's, or none ("").
+func _actor_sun(sun: DirectionalLight3D, lit: String) -> void:
+	if actor_sun != null and is_instance_valid(actor_sun):
+		main.light_curves.call("drop", actor_sun)
+		actor_sun.queue_free()
+	actor_sun = null
+	if lit.is_empty() or sun.get_parent() == null:
+		sun.light_cull_mask = 0xFFFFF
+		return
+	actor_sun = DirectionalLight3D.new()
+	actor_sun.name = "ActorSun"
+	actor_sun.directional_shadow_mode = sun.directional_shadow_mode
+	actor_sun.directional_shadow_max_distance = sun.directional_shadow_max_distance
+	actor_sun.shadow_bias = sun.shadow_bias
+	actor_sun.shadow_normal_bias = sun.shadow_normal_bias
+	sun.get_parent().add_child(actor_sun)
+	main.light_curves.call("add", actor_sun, (main.get("light_infos") as Dictionary)[lit], false, SUN_ENERGY, 0.2, 2.5)
 
 
 func _lit_state(g: Object, lit: String) -> Dictionary:
@@ -346,13 +384,16 @@ func _hero_lights(g: Object, set: Dictionary) -> void:
 	if g == null or walker == null or not is_instance_valid(walker):
 		return
 	var body := String(set.get("player_light_scene", ""))
-	if body.is_empty():
-		body = String(set.get("player_light_actor", ""))
+	var own := String(set.get("player_light_actor", ""))  # as the suns: one for the scenes, one for the actors
 	if body.is_empty():
 		body = DEFAULT_PLAYER_LIGHT
+	if own.is_empty():
+		own = DEFAULT_PLAYER_LIGHT_ACTOR
+	if own == body:
+		own = ""
 	var head := String(set.get("head_light", ""))
 	var id := walker.get_instance_id()
-	if body == hero_body and head == hero_head and id == hero_id:
+	if body == hero_body and own == hero_own and head == hero_head and id == hero_id:
 		var whole := true
 		for l: Variant in hero_lights:
 			if not is_instance_valid(l):
@@ -362,11 +403,12 @@ func _hero_lights(g: Object, set: Dictionary) -> void:
 			return
 	_drop_hero_lights()
 	hero_body = body
+	hero_own = own
 	hero_head = head
 	hero_id = id
 	var actor := String(walker.get_meta("actor", ""))
 	var app := String((g.call("actor_info", actor) as Dictionary).get("appearance", "")) if not actor.is_empty() and bool(g.call("has", actor)) else ""
-	for pair: Array in [[body, "hp_light"], [head, "hp_head"]]:
+	for pair: Array in [[body, "hp_light"], [own, "hp_light"], [head, "hp_head"]]:
 		if String(pair[0]).is_empty() or not bool(g.call("has", String(pair[0]))):
 			continue
 		var light: Light3D = main.call("game_light", g, String(pair[0]))
@@ -385,6 +427,7 @@ func _drop_hero_lights() -> void:
 			(l as Node).queue_free()
 	hero_lights.clear()
 	hero_body = ""
+	hero_own = ""
 	hero_head = ""
 	hero_id = 0
 
@@ -393,12 +436,15 @@ func _drop_hero_lights() -> void:
 func _no_lights() -> void:
 	_drop_hero_lights()
 	sun_colour_key = ""
+	actor_colour_key = ""
 	sun_shown = Vector3(NAN, NAN, NAN)
 	var sun: DirectionalLight3D = main.get("scene_sun")
 	if sun_default.is_empty() or sun == null or not is_instance_valid(sun):
 		return
 	if main.get("light_curves") != null:
 		main.light_curves.call("drop", sun)
+		_actor_sun(sun, "")
+	sun.light_cull_mask = 0xFFFFF
 	sun.basis = sun_default["basis"]
 	sun.light_color = sun_default["colour"]
 	sun.light_energy = float(sun_default["energy"])

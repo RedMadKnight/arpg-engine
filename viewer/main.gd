@@ -2861,7 +2861,7 @@ func _place_gizmos(root: Node3D, gizmos: Dictionary) -> void:
 ## A Godot light at each light marker, from its .lit (D3Game.light_info), and a check box for them.
 ## This is the viewer's own reading of the values, which d3sno does not describe at run time: state A,
 ## its curves by the light's age (light_curves.gd); colour and intensity as the light's colour and energy,
-## radius as its range; point, point linear and cylindrical lights as omni lights, spot lights as spot
+## its ambient part added; radii as its range; point, point linear and cylindrical lights as omni lights, spot lights as spot
 ## lights turned as their marker (falloff as the cone's half angle, in radians). Directional lights are
 ## left out (the viewer keeps its own sun). Returns the lights placed.
 func _place_game_lights(g: Object, root: Node3D, markers: Array) -> int:
@@ -30563,6 +30563,21 @@ func _world_piece(g: Object, app: String, looks: Array, key := "", armour: Varia
 	return copy
 
 
+## Which lights fall on a piece (light_curves.gd layers_of): a scene's mesh, an actor lit as scenery (its tag
+## Lighting Type 0: props, plants, chests) or a character, as every other actor is.
+const TAG_LIGHTING_TYPE := 0x38000
+func _lit_as(g: Object, made: Node3D, key: String, app: String) -> void:
+	var layer := 0
+	if key == app:
+		layer = light_curves.LAYER_SCENE
+	elif key.ends_with(".acr") and bool(g.call("has", key)) \
+			and int(((g.call("actor_info", key) as Dictionary).get("tags", {}) as Dictionary).get(TAG_LIGHTING_TYPE, 1)) == 0:
+		layer = light_curves.LAYER_SCENERY
+	if layer != 0:
+		for mi: MeshInstance3D in made.find_children("*", "MeshInstance3D", true, false):
+			mi.layers = layer
+
+
 ## The kept model _world_piece copies (`key`: app when empty), made when first asked; null when unreadable.
 const TAG_RENDER_ONLY_IN_EDIT := 0x10072  # 65650
 func _piece_template(g: Object, app: String, looks: Array, key := "", armour: Variant = -1, hair := -1) -> Node3D:
@@ -30578,6 +30593,7 @@ func _piece_template(g: Object, app: String, looks: Array, key := "", armour: Va
 					if key.ends_with(".acr") and bool(g.call("has", key)) else 0
 			var fx_only := type not in [EFFECT_GEO_ACTOR, EFFECT_MISSILE_ACTOR]
 			_glow_materials(made, fx_only, fx_only)
+			_lit_as(g, made, key, app)
 			# a placeholder shown only in the editor (actor tag Render Only In Edit Mode, braki2
 			# _opis_power_visuals 10: often a plain sphere where a missile or proxy sits): its own model is
 			# never drawn; what is attached to it later (particles, trails, lights) still shows

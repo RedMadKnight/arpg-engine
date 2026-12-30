@@ -238,7 +238,7 @@ func _light_curve_checks() -> void:
 	var light := OmniLight3D.new()
 	light.set_meta("reach_scale", 1.5)
 	set.add(light, info)
-	check(light.light_energy == 0.0 and is_equal_approx(light.omni_range, 9.0) and set.entries.size() == 1, "a flash starts at its curve's start, its radius times the marker's scalar")
+	check(light.light_energy == 0.0 and is_equal_approx(light.omni_range, L.range_of(0.0, 6.0) * 1.5) and set.entries.size() == 1, "a flash starts at its curve's start, its radius times the marker's scalar")
 	set.entries[0].age = 0.5
 	set._show(set.entries[0])
 	check(is_equal_approx(light.light_energy, 2.0), "and is full at the middle")
@@ -246,6 +246,15 @@ func _light_curve_checks() -> void:
 	check(set.entries.size() == 1, "a light set again is driven once")
 	set.drop(light)
 	check(set.entries.is_empty(), "and let go")
+	var half := L.range_of(10.0, 30.0)
+	check(is_equal_approx(pow(1.0 - pow(20.0 / half, 4.0), 2.0), 0.5) or absf(pow(1.0 - pow(20.0 / half, 4.0), 2.0) - 0.5) < 0.01,
+			"a light is at half midway from its inner to its outer radius")
+	var still := func(v: Variant) -> Dictionary: return {"nodes": [{"time": 0.0, "min": v, "max": v}]}
+	set.add(light, {"flags": 1, "duration": 60, "ignore_flags": 16, "states": [{"color": still.call(Color(1, 0, 0)), "intensity": still.call(2.0),
+			"ambient_color": still.call(Color(0, 0, 1)), "ambient_intensity": still.call(1.0)}]})
+	check(is_equal_approx(light.light_energy, 2.0) and light.light_color.srgb_to_linear().is_equal_approx(Color(1, 0, 0.5)), "a light's ambient part is added to it")
+	check(light.light_cull_mask & L.LAYER_CHARACTER and not (light.light_cull_mask & (L.LAYER_SCENE | L.LAYER_SCENERY)), "one that ignores scenery falls on characters only")
+	check(L.layers_of(1) & L.LAYER_SCENE and not (L.layers_of(1) & L.LAYER_CHARACTER) and L.layers_of(0) & 7 == 7, "one that ignores characters falls on scenery, a plain one on all")
 	light.free()
 	set.free()
 

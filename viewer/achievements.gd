@@ -266,6 +266,8 @@ static func parse(bytes: PackedByteArray) -> Array:
 		# one a server gives by hand to those who did it before its event was counted: it has no condition of its own
 		var by_hand := lines.any(func(l: Array) -> bool: return l[0] == JOINED and (l[3] as Array).is_empty())
 		if season or by_hand:
+			if season:
+				feat["lost"] = int(feat.get("lost", 0)) + 1  # one that cannot be met: it is still asked for
 			continue
 		(feat["parts"] as Array).append(id)
 		crits[id] = {"id": id, "feat": feat["id"], "need": maxi(1, _one(m, 6, 1)), "order": _one(m, 7), "flags": _one(m, 9),
@@ -328,7 +330,7 @@ func count_of(c: int) -> int:
 func _set_count(c: int, n: int) -> void:
 	if criteria[c]["brief"]:
 		streaks[c] = n
-		if n < int(criteria[c]["need"]):
+		if n > 0 and n < int(criteria[c]["need"]):
 			return
 	var counts: Dictionary = _account()["counts"]
 	if n > 0:
@@ -355,9 +357,9 @@ func progress(id: int) -> Array:
 			sum += count_of(c)
 		var need := int(criteria[parts[0]]["need"])
 		return [mini(sum, need), need]
-	if parts.size() == 1:
+	if parts.size() == 1 and int(f.get("lost", 0)) == 0:
 		return [mini(count_of(parts[0]), int(criteria[parts[0]]["need"])), int(criteria[parts[0]]["need"])]
-	var least := int(f["least"]) if int(f["least"]) > 0 else parts.size()
+	var least := int(f["least"]) if int(f["least"]) > 0 else parts.size() + int(f.get("lost", 0))
 	return [mini(parts.filter(met).size(), least), least]
 
 
@@ -377,7 +379,7 @@ func _process(delta: float) -> void:
 			and (bool(main.get("_achievements_new")) or _hero != String(here.get("id", ""))):
 		_hero = String(here.get("id", ""))
 		main.set("_achievements_new", false)
-		main.call("_achievements_begin", true)
+		main.call("_achievements_begin")
 	if not is_read:
 		return
 	if not running.is_empty():
@@ -392,10 +394,22 @@ func _process(delta: float) -> void:
 		save()
 
 
+func bounty() -> void:
+	var a := _account()
+	if not a.is_empty():
+		a["bounties"] = int(a.get("bounties", 0)) + 1
+		unsaved = true
+
+
 ## Another game begins or this one is left: what had to be done in one go starts again.
 func new_game() -> void:
 	running.clear()
 	streaks.clear()
+	for c: int in criteria:  # and the parts already met of what one failure undoes
+		if int(criteria[c]["flags"]) & CRIT_FAILS_ALL and not earned(criteria[c]["feat"]):
+			for other: int in feats[criteria[c]["feat"]]["parts"]:
+				if (_account()["counts"] as Dictionary).erase(str(other)):
+					unsaved = true
 
 
 # --- what happens ---
@@ -466,7 +480,7 @@ func _look(id: int) -> void:
 		return
 	(_account()["done"] as Dictionary)[str(id)] = int(Time.get_unix_time_from_system())
 	unsaved = true
-	save()
+	save_wait = 0.0  # written at once, but once for all earned together
 	var f: Dictionary = feats[id]
 	main.call("achievement_rewards", f["rewards"])
 	if not quiet and not int(f["flags"]) & (FEAT_NO_TOAST | FEAT_HIDDEN):
@@ -548,9 +562,10 @@ func holds(what: int, c: int, of: Dictionary) -> bool:
 		12:
 			return int(item.get("level", -1)) > c
 		14:
-			return (item.get("affixes", []) as Array).any(func(a: Variant) -> bool:
-				return a is Dictionary and (int(a.get("family", 0)) & 0xFFFFFFFF == c or int(a.get("family2", 0)) & 0xFFFFFFFF == c)) \
-					or c == SOCKET_FAMILY and int(item.get("sockets", 0)) > 0
+			var by_affix: Dictionary = main.loot.get("affix_by_gbid")
+			return Array(item.get("affixes", [])).any(func(x: Variant) -> bool:
+				var a: Dictionary = by_affix.get(int(x), {})
+				return int(a.get("family", 0)) & 0xFFFFFFFF == c or int(a.get("family2", 0)) & 0xFFFFFFFF == c)
 		15:
 			return _kind_is(item, c)
 		16:
@@ -591,7 +606,7 @@ func holds(what: int, c: int, of: Dictionary) -> bool:
 		211:
 			return int(of.get("ticks", 0)) <= c and of.has("ticks")
 		213:
-			return bool(of.get("knockback", false))
+			return alive and float(piece.get_meta("knocked_until", 0.0)) > float(main.call("_now"))
 		301:
 			return int(main.get("hero_level")) == c
 		302:
@@ -621,7 +636,7 @@ func holds(what: int, c: int, of: Dictionary) -> bool:
 		320:
 			return bool(main.get("hero_dead"))
 		322:
-			return int(main.paragon.level(bool(main.call("hero_hardcore")))) == c
+			return int(of.get("paragon", main.paragon.level(bool(main.call("hero_hardcore"))))) == c
 		323:
 			return int(main.paragon.level(bool(main.call("hero_hardcore")))) > c
 		324:
@@ -669,9 +684,6 @@ func holds(what: int, c: int, of: Dictionary) -> bool:
 	return false  # other players, seasons, licences, what the engine does not keep
 
 
-const SOCKET_FAMILY := 2318712709  # the affix family of sockets
-
-
 func _power_of(sno: int) -> String:
 	return "Power" + char(92) + String(main.call("_native_game").call("sno_name", 29, sno)).get_file().get_basename() + ".pow"
 
@@ -701,7 +713,7 @@ func worn_changed(item: Dictionary) -> void:
 		send(FULLY_EQUIPPED, ANY, {"least_level": least})
 		if worn.values().all(func(o: Dictionary) -> bool: return LootLib.is_legendary(o) and int(o.get("required_level", 0)) >= int(main.call("top_level"))):
 			send(ALL_TOP_LEGENDARY)
-		if worn.values().all(func(o: Dictionary) -> bool: return o.has("enchanted")):
+		if worn.values().all(func(o: Dictionary) -> bool: return o.has("enchanted_slot")):
 			send(ALL_ENCHANTED)
 	dyed()
 

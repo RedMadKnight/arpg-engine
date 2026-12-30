@@ -10,6 +10,7 @@ const AchievementsLib := preload("res://viewer/achievements.gd")
 const KINDS := {"General": 5505026, "Campaign": 5505025, "Adventure": 5508064, "SetDungeons": 5505453, "Cooperative": 5505027,
 		"Challenges": 5505049, "Classes": 5505029, "Hardcore": 5505028, "Crafting": 5505056}
 const FEATS := 5505067  # the feats of strength earned: shown with the general ones (ours)
+const CUSTOMIZE_BANNER := 3964940027  # its label's number in the banner's words
 const ROWS := 4
 const ROW_STEP := 114.0
 const LIST_AT := Vector2(376, 134)
@@ -101,7 +102,7 @@ func close() -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if not visible:
+	if not visible or main.get("menus") != null and bool(main.menus.call("is_open")):
 		return
 	var by := 0
 	if event is InputEventMouseButton and event.pressed:
@@ -178,6 +179,11 @@ func refresh() -> void:
 		(rows[i] as Control).visible = there
 		if there:
 			_row(rows[i], list[first + i], i)
+	if main.get("banner") != null and bool(main.banner.read(main.call("_native_game"))):  # (ours: where the button is)
+		var to_banner := _press(dialog, Rect2(100, 600, 190, 20), func() -> void: main.call("open_banner"))
+		to_banner.add_theme_font_size_override("font_size", 13)
+		to_banner.add_theme_color_override("font_color", GOLD)
+		to_banner.text = main.banner.word(CUSTOMIZE_BANNER)
 	if at >= 0:
 		_details(at)
 	elif list.size() > rows.size():
@@ -214,9 +220,9 @@ func _row(row: Control, id: int, i: int) -> void:
 	var far := f.progress(id)
 	var at_row := LIST_AT + Vector2(0, ROW_STEP * i)
 	if done:
-		_line(dialog, _day(f.earned_at(id)), Rect2(at_row + Vector2(384, 78), Vector2(95, 16)), 11, GOLD)
+		_line(row, _day(f.earned_at(id)), Rect2(at_row + Vector2(384, 78), Vector2(95, 16)), 11, GOLD)
 	elif int(far[1]) > 1:
-		_line(dialog, "%d / %d" % far, Rect2(at_row + Vector2(384, 74), Vector2(95, 20)), 12, GREY)
+		_line(row, "%d / %d" % far, Rect2(at_row + Vector2(384, 74), Vector2(95, 20)), 12, GREY)
 	_press(dialog, Rect2(at_row, Vector2(492, 104)), func() -> void:
 		at = id
 		parts_from = 0

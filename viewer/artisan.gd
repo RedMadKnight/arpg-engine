@@ -1493,7 +1493,6 @@ func enchant(item: Dictionary, i: int) -> bool:
 	made["enchants"] = int(item.get("enchants", 0)) + 1
 	main.call("replace_item", item, made)
 	enchanting = made
-	main.call("achieve", AchievementsLib.ENCHANT, int(made.get("gbid", -1)), {"item": made})
 	offers = [int(affixes[i])] + rolled
 	_sound(SOUND_ENCHANT)
 	main.call("serve", artisan, "work")
@@ -1518,6 +1517,9 @@ func choose_enchant(gbid: int) -> void:
 	main.call("replace_item", item, made)
 	enchanting = made
 	offers = []
+	main.call("achieve", AchievementsLib.ENCHANT, int(made.get("gbid", -1)), {"item": made})
+	if (main.get("equipped") as Dictionary).values().any(func(o: Dictionary) -> bool: return is_same(o, made)):
+		main.achievements.worn_changed({})
 	note.text = "%s: %s" % [_word("Enchant"), _affix_text(row, gbid, int(made.get("seed", 0)))]
 	_sound(SOUND_DONE[2])
 	main.call("artisan_done")

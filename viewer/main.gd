@@ -3777,6 +3777,8 @@ func _bounty_done(quest: String) -> void:
 			continue
 		bounties.show_done(_quest_text(quest, "Name"), bounty_paid, hud)
 		bounties.count(act, list)
+		if achievements != null:
+			achievements.bounty()
 		achieve_sno(AchievementsLib.BOUNTY, 31, quest)
 	bounty_paid = ""
 
@@ -4833,6 +4835,22 @@ func _fury_full() -> void:
 ## The account's achievements (achievements.gd): `event` happened, to `what`, `of` telling more, `many` times.
 const AchievementsLib := preload("res://viewer/achievements.gd")
 const AchievementsWindowLib := preload("res://viewer/achievements_window.gd")
+const BannerLib := preload("res://viewer/banner.gd")
+const BannerWindowLib := preload("res://viewer/banner_window.gd")
+var banner: BannerLib = null  # the player's own
+var banner_window: Control = null
+
+
+func open_banner() -> void:
+	achievements_window.set("at", -1)
+	achievements_window.call("close")
+	banner_window.call("open")
+
+
+func banner_part_picture(_kind: String, texture: String) -> Texture2D:
+	return banner.picture_of(texture) if banner != null and banner.read(_native_game()) else null
+
+
 var achievements: AchievementsLib = null
 var achievements_window: Control = null
 var game_began := 0.0  # when the game played now began (_now)
@@ -4888,18 +4906,29 @@ func _achieve_talk(conversation: String) -> void:
 func achievement_rewards(gifts: Dictionary) -> void:
 	var by: Dictionary = loot.get("by_gbid") if loot != null else {}
 	for k: String in gifts:
-		var gbid := String(gifts[k]).to_int()
+		var gbid := AchievementsLib._signed(String(gifts[k]).to_int())
 		var row: Dictionary = by.get(gbid, {})
 		if row.is_empty():
 			continue
 		match k:
 			"Reward Cosmetic":
-				_account_learn("pets" if String(cosmetic_kind(row)).is_empty() else "cosmetics", [gbid])
+				_learn_both("pets" if String(cosmetic_kind(row)).is_empty() else "cosmetics", gbid)
 			"Reward Transmog":
-				_account_learn("looks", [gbid])
+				_learn_both("looks", gbid)
 			"Reward Mailed Item":
 				if not add_carried(row):
 					drop_item(row)
+
+
+## Achievements are one list for all of the account's heroes: what they give is too, hardcore or not.
+func _learn_both(key: String, gbid: int) -> void:
+	_account_learn(key, [gbid])
+	var other: Dictionary = stash_panel.call("partition", not hero_hardcore())["crafters"] if stash_panel != null else {}
+	var list: Array = other.get(key, []) if other.get(key) is Array else []
+	if not list.has(gbid) and not list.has(float(gbid)):
+		list.append(gbid)
+	other[key] = list
+	achievements.unsaved = true
 
 
 func achievement_earned(id: int) -> void:
@@ -4941,19 +4970,27 @@ func legendary_gems_owned() -> Array:
 
 
 ## The hero is in a game: what it brings counts at once (levels, artisans, plans).
-func _achievements_begin(new_one: bool) -> void:
+func _achievements_begin() -> void:
 	if achievements == null:
 		return
 	achievements.read_file(_native_game())
-	if new_one:
-		achievements.new_game()
-		game_began = _now()
 	achievements.quiet = true
 	achieve(AchievementsLib.JOINED)
 	for l in range(1, hero_level + 1):
 		achieve(AchievementsLib.HAS_LEVEL, l)
 	achievements.worn_changed({})
 	achievements.quiet = false
+
+
+## The game is left: what was counted is written, the window closed.
+func _leave_achievements() -> void:
+	if achievements != null:
+		achievements.save()
+	if achievements_window != null:
+		achievements_window.set("at", -1)
+		achievements_window.call("close")
+	if banner_window != null:
+		banner_window.call("close")
 
 
 ## A monster died and the hero is rewarded: who struck last says which events those are.
@@ -4971,6 +5008,7 @@ func _achieve_kill(piece: Node3D) -> void:
 	if by.get("follower", false):
 		achieve_sno(AchievementsLib.KILL_BY_FOLLOWER, 1, actor, of)
 	elif by.has("trap"):
+		of["by_hero"] = true  # (the hero sets every trap off)
 		achieve_sno(AchievementsLib.KILL_BY_TRAP, 1, actor, of)
 	elif by.has("killer"):
 		achieve_sno(AchievementsLib.KILL_BY_MONSTER, 1, actor, of)
@@ -5205,9 +5243,11 @@ func _input(event: InputEvent) -> void:
 func _close_panels() -> bool:
 	if not (shop_panel.visible or inventory_panel.visible or skills_panel.visible or waypoint_panel.visible
 			or attributes_panel.visible or stash_panel.visible or artisan_panel.visible or follower_panel.visible
-			or paragon_panel.visible or cube_panel.visible or rift_window.visible or armory.visible or achievements_window.visible):
+			or paragon_panel.visible or cube_panel.visible or rift_window.visible or armory.visible or achievements_window.visible
+			or banner_window.visible):
 		return false
 	achievements_window.call("close")
+	banner_window.call("close")
 	paragon_panel.visible = false
 	cube_panel.visible = false
 	rift_window.call("close")
@@ -13990,6 +14030,13 @@ func _rest_mark() -> float:
 	return (now + held + held / bonus) / span
 
 
+## `up` paragon levels gained at once, each told of.
+func _achieve_paragon(up: int) -> void:
+	var top := int(paragon.level(hero_hardcore()))
+	for l in range(top - up + 1, top + 1):
+		achieve(AchievementsLib.PARAGON, l, {"paragon": l})
+
+
 func _gain_xp(g: Object, amount: int) -> void:
 	amount += _rest_bonus(amount)
 	if not rift.is_empty():
@@ -13997,7 +14044,7 @@ func _gain_xp(g: Object, amount: int) -> void:
 	if loot != null and hero_level >= top_level():  # past the top level: paragon levels (paragon.gd)
 		var up := int(paragon.gain(hero_hardcore(), amount))
 		if up > 0:
-			achieve(AchievementsLib.PARAGON, paragon.level(hero_hardcore()), {}, up)
+			_achieve_paragon(up)
 			if notices == null or not notices.add("altLevelUp_splash", UiDialogLib.text_of_key("H2OLayout:AltLevelUp").replace(
 					"{s1}", str(paragon.level(hero_hardcore())))):
 				_status("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
@@ -14017,7 +14064,9 @@ func _gain_xp(g: Object, amount: int) -> void:
 	if hero_level >= top_level() and hero_xp > 0:  # the rest of the grant goes on into paragon levels
 		var rest := hero_xp
 		hero_xp = 0
-		if int(paragon.gain(hero_hardcore(), rest)) > 0:
+		var up := int(paragon.gain(hero_hardcore(), rest))
+		if up > 0:
+			_achieve_paragon(up)
 			paragon_line = true  # (said in the level-up line)
 			paragon_changed()
 	if gained > 0:
@@ -15158,6 +15207,10 @@ func _play_hero(hero: Dictionary) -> void:
 	if new_game or game_chosen:
 		streaks.reset()
 		_achievements_new = true
+		game_began = _now()
+		if achievements != null:  # (now, so that what the game itself begins is counted)
+			achievements.read_file(_native_game())
+			achievements.new_game()
 		if talk != null:
 			talk.call("new_game")
 		if weather != null:
@@ -21191,15 +21244,18 @@ func _account_learn(key: String, gbids: Array) -> void:
 	var c := account_crafters()
 	var list: Array = c.get(key, [])
 	var added := false
+	var new: Array = []
 	for x: Variant in gbids:
 		if int(x) != -1 and not list.has(int(x)):
 			list.append(int(x))
 			added = true
-			if key == "recipes":
-				achieve(AchievementsLib.RECIPE, int(x), {"crafter": int(artisan_panel.call("recipe_crafter", int(x)))})
-			elif key == "pets":
-				achieve(AchievementsLib.PET, int(x))
+			new.append(int(x))
 	c[key] = list
+	for x: int in new:  # (told once they are kept: an achievement may give another)
+		if key == "recipes":
+			achieve(AchievementsLib.RECIPE, x, {"crafter": int(artisan_panel.call("recipe_crafter", x))})
+		elif key == "pets":
+			achieve(AchievementsLib.PET, x)
 	if added and key == "looks" and notices != null and gbids.size() == 1 and inventory_panel != null:
 		var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(gbids[0]), {})
 		notices.badge("TransmogUnlockNotify", inventory_panel.call("icon", row) if not row.is_empty() else null)
@@ -23557,6 +23613,7 @@ func _quest_named(quest: String) -> String:
 
 
 func _quest_done_news(quest: String) -> void:
+	achieve_sno(AchievementsLib.QUEST_EVENT, 31, quest)
 	var kind := int((quests.call("info", quest) as Dictionary).get("type", -1))
 	if notices != null and QUEST_NEWS.has(kind) and QUEST_NEWS[kind].size() > 1:
 		notices.add_quest(UiDialogLib.text_of_key("General:" + String(QUEST_NEWS[kind][1])), _quest_named(quest))
@@ -25120,7 +25177,7 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 					else _follower_hit() if piece == follower_piece and _follower_armed() \
 					else _weapon_hit() * _damage_scale() * share
 			if around != Vector3.INF and not foe.get_meta("dead", false):
-				blow_of = {"killer": _sno_number(1, String(piece.get_meta("actor", ""))), "follower": true}
+				blow_of = {"killer": _sno_number(1, String(piece.get_meta("actor", ""))), "follower": piece == follower_piece}
 				_hurt_foe(foe, damage * float(_gem("pet_factor", [], 1.0)))  # a companion's blows kill, the kill counting as the hero's
 				blow_of = {}
 			else:
@@ -26490,6 +26547,8 @@ func _hurt_foe(piece: Node3D, damage: float) -> void:
 	piece.set_meta("hit_at", _now())
 	_hit_wakes(piece)
 	piece.set_meta("woken", true)  # even before a talk it waits for (_held_for_talk)
+	if life <= 0.0 and before > 0.0 and not blow_of.is_empty():
+		piece.set_meta("killed_by", blow_of)
 	if life <= 0.0 and _death_replaced(g, piece):
 		pass
 	elif life <= 0.0:
@@ -30052,7 +30111,7 @@ func _screen_open() -> bool:
 	if _boss_asking() or menus != null and bool(menus.call("is_open")):
 		return true
 	for p: Control in [inventory_panel, skills_panel, waypoint_panel, attributes_panel, stash_panel, shop_panel,
-			artisan_panel, follower_panel, paragon_panel, cube_panel, rift_window, armory, achievements_window, map_dialog, fast_equip]:
+			artisan_panel, follower_panel, paragon_panel, cube_panel, rift_window, armory, achievements_window, banner_window, map_dialog, fast_equip]:
 		if p != null and p.visible:
 			return true
 	var lore: Control = journal.get("lore_dialog") if journal != null else null
@@ -30634,7 +30693,7 @@ func _pad_menu_roots() -> Array:
 	if map_dialog != null and map_dialog.visible:
 		return [map_dialog]
 	var out := []
-	for p: Control in [achievements_window, rift_window, armory, cube_panel, paragon_panel, artisan_panel, shop_panel, stash_panel, waypoint_panel, follower_panel,
+	for p: Control in [banner_window, achievements_window, rift_window, armory, cube_panel, paragon_panel, artisan_panel, shop_panel, stash_panel, waypoint_panel, follower_panel,
 			attributes_panel, skills_panel, inventory_panel]:
 		if p != null and p.visible:
 			out.append(p)
@@ -30826,6 +30885,10 @@ func _pad_menu_button(name: String) -> bool:
 			var by := -1 if name == "l1" else 1
 			if menus != null and bool(menus.call("is_open")):
 				menus.call("step_page", by)
+			elif achievements_window != null and achievements_window.visible:
+				achievements_window.call("scroll", by * 4)
+			elif banner_window != null and banner_window.visible:
+				banner_window.call("scroll", by * 7)
 			else:
 				_pad_screen_step(by)
 			return true
@@ -32719,6 +32782,8 @@ func _piece_template(g: Object, app: String, looks: Array, key := "", armour: Va
 			var fx_only := type not in [EFFECT_GEO_ACTOR, EFFECT_MISSILE_ACTOR]
 			_glow_materials(made, fx_only, fx_only)
 			_lit_as(g, made, key, app)
+			if app == BannerLib.CLOTH and banner != null:
+				banner.dress(made, key)
 			# a placeholder shown only in the editor (actor tag Render Only In Edit Mode, braki2
 			# _opis_power_visuals 10: often a plain sphere where a missile or proxy sits): its own model is
 			# never drawn; what is attached to it later (particles, trails, lights) still shows
@@ -34195,12 +34260,15 @@ func _build_ui() -> void:
 			cutscene.call("open_list", endings + ["D1_Outro_Warrior", "D1_Outro_Rogue"]))
 	menus.quit_requested.connect(func() -> void:
 		_save_hero()
+		_leave_achievements()
 		get_tree().quit())
 	menus.hero_chosen.connect(func(hero: Dictionary) -> void:
 		game_chosen = true
 		_play_hero(hero))
 	menus.leaving.connect(_save_hero)
 	menus.leaving.connect(_boss_close)
+	menus.leaving.connect(_leave_achievements)
+	tree_exiting.connect(_leave_achievements)  # (the window closed)
 	menus.setting_changed.connect(_on_setting_changed)
 	menus.env = scene_env
 	menus.sun = scene_sun
@@ -34249,6 +34317,11 @@ func _build_ui() -> void:
 	achievements_window = AchievementsWindowLib.new()
 	achievements_window.set("main", self)
 	menu_layer.add_child(achievements_window)
+	banner = BannerLib.new()
+	banner.main = self
+	banner_window = BannerWindowLib.new()
+	banner_window.set("main", self)
+	menu_layer.add_child(banner_window)
 	cube_panel = KanaiCubeLib.new()
 	cube_panel.main = self
 	menu_layer.add_child(cube_panel)

@@ -48,6 +48,7 @@ struct AniPermutation {
 	float frame_rate = 0;  // frames per tick; fps() = frame_rate * 60
 	uint32_t bone_count = 0, blend_weight_count = 0, keyframes = 0, attachment_count = 0;
 	float average_velocity[3] = { 0, 0, 0 };
+	std::vector<float> nonlinear;  // per key frame: the root's place off its even way (x, y, z); most have none
 	// a play's speed: a random one in [speed_min, speed_min + speed_delta] (+0x68, +0x6C); the hit
 	// moments (+0xE0, four keyframes, negative: none) and the earliest interrupt (+0x120, negative:
 	// none), d3sno's Permutation

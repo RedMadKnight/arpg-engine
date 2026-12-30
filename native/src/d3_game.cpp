@@ -3274,6 +3274,15 @@ Array D3Game::animation_info(const String &ani_name) {
 		d["speed_min"] = p.speed_min;
 		d["speed_delta"] = p.speed_delta;
 		// per tick (60 a second): the root motion an in-place animation stands for (d3sno export W19-5)
+		PackedVector3Array off;
+		bool moved = false;
+		for (size_t k = 0; k + 2 < p.nonlinear.size(); k += 3) {
+			off.push_back(Vector3(p.nonlinear[k], p.nonlinear[k + 1], p.nonlinear[k + 2]));
+			moved = moved || off[off.size() - 1].length() > 0.01f;
+		}
+		if (moved) {
+			d["nonlinear"] = off;
+		}
 		d["average_velocity"] = Vector3(p.average_velocity[0], p.average_velocity[1], p.average_velocity[2]);
 		// the keyed attachments: {time (seconds), trigger, attach, group, file (a sound's, a particle
 		// system's, an effect group's, an explosion's or a shake's path, else ""), footstep}

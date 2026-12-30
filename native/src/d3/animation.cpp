@@ -141,7 +141,11 @@ void read_switch_data(const View &view, const View &r, AniPermutation &perm) {
 		}
 		perm.events.push_back(e);
 	}
-	sized(view, r, 0x138, NONLINEAR_SIZE * perm.keyframes, "nonlinear offsets");
+	View nonlinear = sized(view, r, 0x138, NONLINEAR_SIZE * perm.keyframes, "nonlinear offsets");
+	perm.nonlinear.clear();
+	for (uint64_t i = 0; nonlinear.size && i < 3 * uint64_t(perm.keyframes); i++) {
+		perm.nonlinear.push_back(nonlinear.f32(4 * i));
+	}
 	perm.has_data = true;
 }
 

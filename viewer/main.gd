@@ -24615,6 +24615,9 @@ static func _chosen_animation(animations: Dictionary, ani: String, perms: Array)
 			chosen = n
 	var anim: Animation = animations[chosen]
 	anim.loop_mode = Animation.LOOP_LINEAR
+	for perm: Dictionary in perms:
+		if perm.has("nonlinear") and animations.has(String(perm["name"])):
+			_sway_root(animations[String(perm["name"])] as Animation, perm["nonlinear"])
 	var variants: Array = []
 	for perm: Dictionary in perms:
 		var name := String(perm["name"])
@@ -24625,6 +24628,25 @@ static func _chosen_animation(animations: Dictionary, ani: String, perms: Array)
 	if variants.size() > 1:
 		anim.set_meta("variants", variants)
 	return anim
+
+
+## The root's place off its even way, a key frame each (pwvNonlinearOffset: a bat's swaying flight, a moth's, a sand
+## shark's surges), laid on what moves in place: the first bone with a place of its own (the root's track comes first).
+static func _sway_root(anim: Animation, off: PackedVector3Array) -> void:
+	if anim == null or anim.has_meta("swayed") or off.size() < 2:
+		return
+	anim.set_meta("swayed", true)
+	for t in anim.get_track_count():
+		if anim.track_get_type(t) != Animation.TYPE_POSITION_3D or anim.track_get_key_count(t) == 0:
+			continue
+		var places := PackedVector3Array()
+		for k in off.size():
+			places.append(anim.position_track_interpolate(t, anim.length * k / (off.size() - 1)) + off[k])
+		while anim.track_get_key_count(t) > 0:
+			anim.track_remove_key(t, 0)
+		for k in off.size():
+			anim.position_track_insert_key(t, anim.length * k / (off.size() - 1), places[k])
+		return
 
 
 ## A bound permutation's numbers from its animation_info row, kept on its animation.

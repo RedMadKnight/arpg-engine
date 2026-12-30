@@ -617,7 +617,8 @@ static func sno_tag(g: Object, power: String, tag: int) -> int:
 
 ## A power's icon: the frame its Icon Normal hash names in the game's skills atlases
 ## (Textures\2DUI_Skills*), cut out of the atlas loaded by `load_texture` (name -> Texture2D).
-static func icon(g: Object, power: String, load_texture: Callable) -> Texture2D:
+const ICON_LOOKS: Array[int] = [0x50710, 0x50720, 0x50728]  # Icon Mouseover, Icon Pushed, Icon Inactive
+static func icon(g: Object, power: String, load_texture: Callable, tag := TAG_ICON) -> Texture2D:
 	if icon_frames.is_empty():
 		for n: String in atlas_names(g, "2DUI_Skills*") + ["Textures" + char(92) + "2DUIBottomBar.tex"]:
 			var info := atlas_info(g, n)
@@ -626,7 +627,7 @@ static func icon(g: Object, power: String, load_texture: Callable) -> Texture2D:
 			for i in mini(hashes.size(), frames.size()):
 				if not icon_frames.has(hashes[i]):
 					icon_frames[hashes[i]] = [n, frames[i]]
-	var hash := int_tag(g, power, TAG_ICON, 0)
+	var hash := int_tag(g, power, tag, 0)
 	if hash == 0 or not icon_frames.has(hash):
 		return null
 	var atlas: Texture2D = load_texture.call(icon_frames[hash][0])

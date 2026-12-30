@@ -659,6 +659,9 @@ bool parse_monster(const uint8_t *data, size_t size, const std::string &build, M
 		if (build == "switch" && size >= 0x10 + 0x544) {
 			out.no_corpse = v.i32(0x10 + 0x540) != 0;
 		}
+		if (build == "switch" && size >= 0x10 + 0x54C) {
+			out.attacker_cap_state = v.i32(0x10 + 0x548);
+		}
 	} catch (const bin::FormatError &e) {
 		error = e.what();
 		return false;

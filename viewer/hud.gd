@@ -497,8 +497,39 @@ func set_potion(icon: Texture2D, count: int, name: String) -> void:
 func set_slot(i: int, icon: Texture2D, name: String) -> void:
 	var k: String = slots[i]["key_text"]
 	slots[i]["icon"].texture = icon
+	slots[i]["normal"] = icon
+	slots[i]["looks"] = []
 	slots[i]["button"].tooltip_text = "%s (%s)\nclick to pick another skill" % [name, k] \
 			if not name.is_empty() else "empty (%s): click to pick a skill" % k
+
+
+## A slot's other icons: pointed at, pressed, not to be used (null: the normal one).
+func set_slot_looks(i: int, looks: Array) -> void:
+	slots[i]["looks"] = looks
+
+
+func set_slot_usable(i: int, usable: bool) -> void:
+	slots[i]["usable"] = usable
+
+
+## The skill of slot `i` was just used: its pressed icon for a moment (PRESSED_FOR seconds, ours).
+const PRESSED_FOR := 0.15
+func slot_pressed(i: int) -> void:
+	if i >= 0 and i < slots.size():
+		slots[i]["pressed_at"] = Time.get_ticks_msec() / 1000.0
+
+
+## The icon a slot shows now: pressed before not to be used before pointed at (ours).
+func _slot_look(s: Dictionary, now: float) -> void:
+	var looks: Array = s.get("looks", [])
+	if looks.size() < 3:
+		return
+	var b: BaseButton = s["button"]
+	var which := 1 if b.button_pressed or now - float(s.get("pressed_at", -INF)) < PRESSED_FOR \
+			else 2 if not bool(s.get("usable", true)) else 0 if b.is_hovered() else -1
+	var look: Texture2D = looks[which] if which >= 0 and looks[which] != null else s["normal"]
+	if s["icon"].texture != look:
+		s["icon"].texture = look
 
 
 ## A slot's cooldown: `left` seconds of `total` (0: ready): the cover and the ring while it runs, the
@@ -885,6 +916,7 @@ func _process(_delta: float) -> void:
 			g[1].texture = g[2][frame % g[2].size()]
 	var now := Time.get_ticks_msec() / 1000.0
 	for s: Dictionary in slots:  # the ready flashes
+		_slot_look(s, now)
 		if float(s["flash_at"]) < 0.0:
 			continue
 		var t := now - float(s["flash_at"])

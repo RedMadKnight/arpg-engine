@@ -206,6 +206,15 @@ void D3Particles::setup(const Dictionary &info, const Dictionary &flipbook, int 
 	{
 		const int kind = int(info.get("kind", 0));
 		kind_ = kind;
+		const Dictionary file = info.get("physics", Dictionary());
+		body_ = (kind == 2 || kind == 3 || kind == 9) && !file.is_empty();
+		body_flags_ = uint32_t(int64_t(file.get("flags", 0)));
+		body_drag_ = std::max(float(file.get("drag", 0.0)), 0.0f);
+		body_buoyancy_ = float(file.get("air_buoyancy", 0.0));
+		body_accel_max_ = float(file.get("acceleration_max", 0.0));
+		body_speed_max_ = float(file.get("speed_max", 0.0));
+		body_random_min_ = float(file.get("random_accel_min", 0.0));
+		body_random_delta_ = float(file.get("random_accel_delta", 0.0));
 		no_roll_ = kind == 6 || kind == 8;
 		frozen_ = kind == 4 || kind == 5 || kind == 7;
 	}
@@ -475,13 +484,14 @@ void D3Particles::spawn(float sx, int k, int n) {
 	}
 	// position curves: their value at birth places it, their change afterwards moves it
 	for (int key : { CART_POS, REL_POS }) {
-		if (curves_[key].width == 3) {
+		if (curves_[key].width == 3 && !body_) {
 			curves_[key].sample(0, p.r[key], p.last[key]);
 			float at[3] = { p.last[key][0], p.last[key][1], p.last[key][2] };
 			if (key == CART_POS) turned(at);
 			for (int i = 0; i < 3; i++) p.pos[i] += at[i];
 		}
 	}
+	wrap(p);
 	gains_of(p);
 	for (int key : { CYL_RADIAL_POS, SPHERE_RADIAL_POS, ATTRACTOR_POS, ANGLE }) {
 		p.last[key][0] = curves_[key].scalar(0, p.r[key], 0.0f);
@@ -531,14 +541,14 @@ void D3Particles::spawn(float sx, int k, int n) {
 	if (tracked_) {  // its speed as it sets off
 		float v[3] = { p.vel[0], p.vel[1], p.vel[2] }, w[3];
 		for (int key : { CART_VEL, REL_VEL }) {
-			if (curves_[key].width == 3) {
+			if (curves_[key].width == 3 && !body_) {
 				curves_[key].sample(0, p.r[key], w);
 				if (key == CART_VEL) turned(w);
 				for (int i = 0; i < 3; i++) v[i] += w[i];
 			}
 		}
-		const float out = curves_[SPHERE_RADIAL_VEL].scalar(0, p.r[SPHERE_RADIAL_VEL], 0.0f);
-		const float level = curves_[CYL_RADIAL_VEL].scalar(0, p.r[CYL_RADIAL_VEL], 0.0f);
+		const float out = body_ ? 0.0f : curves_[SPHERE_RADIAL_VEL].scalar(0, p.r[SPHERE_RADIAL_VEL], 0.0f);
+		const float level = body_ ? 0.0f : curves_[CYL_RADIAL_VEL].scalar(0, p.r[CYL_RADIAL_VEL], 0.0f);
 		const float far = std::sqrt(p.pos[0] * p.pos[0] + p.pos[1] * p.pos[1] + p.pos[2] * p.pos[2]);
 		for (int i = 0; i < 3; i++) v[i] += p.across[i] * level + (far > 1e-4f ? p.pos[i] / far : p.across[i]) * out;
 		const float speed = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
@@ -577,6 +587,60 @@ Variant D3Particles::place_of(int64_t number) const {
 	return Variant();
 }
 
+// A point mass a frame on (its .phy; ticks of 1/60 s): gravity (flag bit 2) with the file's buoyancy, a random push
+// each tick (bit 14; each axis its own), no more than the most acceleration (bit 8) and speed (bit 9). Ours: the drag
+// grows with the square of its speed through the air (the wind with bit 3, else still): by it the files' flies fly
+// about and their snow and rain fall as such; one by the speed alone leaves the flies hanging.
+void D3Particles::step_body(Part &p, float dt) {
+	enum : uint32_t { GRAVITY = 1 << 2, WIND = 1 << 3, MAX_ACCEL = 1 << 8, MAX_SPEED = 1 << 9, RANDOM_ACCEL = 1 << 14 };
+	const float ticks = dt / TICK;
+	float push[3] = { 0, 0, body_flags_ & GRAVITY ? -0.012f + body_buoyancy_ : 0.0f };  // units a tick squared, the world's axes
+	if (body_flags_ & RANDOM_ACCEL) {
+		for (float &c : push) c += body_random_min_ + rand01() * body_random_delta_;
+	}
+	const auto shortened = [](float *v, float most) {
+		const float len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+		if (most > 0 && len > most) {
+			for (int k = 0; k < 3; k++) v[k] *= most / len;
+		}
+	};
+	if (body_flags_ & MAX_ACCEL) shortened(push, body_accel_max_);
+	turned(push);
+	float air[3] = { 0, 0, 0 };
+	if ((body_flags_ & WIND) && has_frame_) {
+		const Vector3 w = frame_.basis.inverse().xform(wind_);
+		air[0] = w.x; air[1] = w.y; air[2] = w.z;
+	}
+	float through[3];
+	for (int k = 0; k < 3; k++) through[k] = (p.vel[k] - air[k]) * TICK + push[k] * ticks;  // units a tick
+	const float fast = std::sqrt(through[0] * through[0] + through[1] * through[1] + through[2] * through[2]);
+	// (the speed after the drag, solved for: v + drag v^2 ticks = fast)
+	const float k2 = body_drag_ * ticks;
+	const float held = k2 * fast > 1e-6f ? (std::sqrt(1.0f + 4.0f * k2 * fast) - 1.0f) / (2.0f * k2 * fast) : 1.0f;
+	for (int k = 0; k < 3; k++) p.vel[k] = air[k] + through[k] * held / TICK;
+	if (body_flags_ & MAX_SPEED) shortened(p.vel, body_speed_max_ / TICK);
+	for (int k = 0; k < 3; k++) p.pos[k] += p.vel[k] * dt;
+}
+
+// The box is the emitter's (the world's axes): round the system level, from its foot up (ours: the files' rain lives
+// long enough to fall through it several times).
+void D3Particles::wrap(Part &p) const {
+	if (!body_ || kind_ != 9 || curves_[EMITTER_BOX].width != 3) return;
+	const float zero[3] = { 0, 0, 0 }, one[3] = { 1, 1, 1 };
+	float lo[3], hi[3];
+	curves_[EMITTER_BOX].sample(0, zero, lo);
+	curves_[EMITTER_BOX].sample(0, one, hi);
+	Vector3 at = to_system_.inverse().xform(Vector3(p.pos[0], p.pos[1], p.pos[2]));
+	for (int k = 0; k < 3; k++) {
+		const float size = hi[k] - lo[k];
+		if (size < 1.0f) continue;
+		const float from = k < 2 ? -size * 0.5f : lo[k];
+		at[k] -= std::floor((at[k] - from) / size) * size;
+	}
+	at = to_system_.xform(at);
+	p.pos[0] = at.x; p.pos[1] = at.y; p.pos[2] = at.z;
+}
+
 // A scalar position curve's change since the last frame.
 void D3Particles::delta(Part &p, int key, float a, float *out) {
 	const float now = curves_[key].scalar(a, p.r[key], 0.0f);
@@ -609,12 +673,12 @@ void D3Particles::step(float dt) {
 		const float way = moved.length();
 		if (way < TELEPORT) {
 			speed_ = dt > 0 ? way / dt : 0.0f;
-			if (!(flags_ & STICK_TO_SYSTEM)) {  // stuck ones are born where it is now
+			if (!(flags_ & STICK_TO_SYSTEM) || body_) {  // stuck ones are born where it is now
 				const Vector3 back = frame_.affine_inverse().xform(last_frame_.origin);
 				from_[0] = back.x; from_[1] = back.y; from_[2] = back.z;
 			}
 		}
-		const bool stick = flags_ & STICK_TO_SYSTEM;
+		const bool stick = (flags_ & STICK_TO_SYSTEM) && !body_;  // (a point mass never is)
 		Basis turn;  // last space -> this space, for directions
 		Transform3D carry;  // last space -> this space, for places
 		bool any = false;
@@ -677,84 +741,88 @@ void D3Particles::step(float dt) {
 		gains_of(p);
 		float v[3] = { p.vel[0], p.vel[1], p.vel[2] }, w[3], move[3] = { 0, 0, 0 };
 		const float was[3] = { p.pos[0], p.pos[1], p.pos[2] };
-		for (int key : { CART_VEL, REL_VEL }) {
-			if (curves_[key].width == 3) {
-				curves_[key].sample(a, p.r[key], w);
-				if (key == CART_VEL) turned(w);
-				for (int k = 0; k < 3; k++) v[k] += w[k];
-			}
-		}
-		for (int key : { CART_POS, REL_POS }) {
-			if (curves_[key].width == 3) {
-				curves_[key].sample(a, p.r[key], w);
-				float by[3];
-				for (int k = 0; k < 3; k++) {
-					by[k] = w[k] - p.last[key][k];
-					p.last[key][k] = w[k];
+		if (body_) {
+			step_body(p, dt);
+		} else {
+			for (int key : { CART_VEL, REL_VEL }) {
+				if (curves_[key].width == 3) {
+					curves_[key].sample(a, p.r[key], w);
+					if (key == CART_VEL) turned(w);
+					for (int k = 0; k < 3; k++) v[k] += w[k];
 				}
-				if (key == CART_POS) turned(by);
-				for (int k = 0; k < 3; k++) move[k] += by[k];
 			}
-		}
-		if (curves_[SPHERE_RADIAL_VEL].width || curves_[SPHERE_RADIAL_POS].width) {  // out from the origin
-			float out_dir[3] = { p.pos[0], p.pos[1], p.pos[2] };
-			float len = std::sqrt(out_dir[0] * out_dir[0] + out_dir[1] * out_dir[1] + out_dir[2] * out_dir[2]);
-			if (len < 1e-4f) {  // at the origin: the way chosen at spawn
-				for (int k = 0; k < 3; k++) out_dir[k] = p.across[k];
-				len = 1;
+			for (int key : { CART_POS, REL_POS }) {
+				if (curves_[key].width == 3) {
+					curves_[key].sample(a, p.r[key], w);
+					float by[3];
+					for (int k = 0; k < 3; k++) {
+						by[k] = w[k] - p.last[key][k];
+						p.last[key][k] = w[k];
+					}
+					if (key == CART_POS) turned(by);
+					for (int k = 0; k < 3; k++) move[k] += by[k];
+				}
 			}
-			float d = 0;
-			delta(p, SPHERE_RADIAL_POS, a, &d);
-			const float speed = curves_[SPHERE_RADIAL_VEL].scalar(a, p.r[SPHERE_RADIAL_VEL], 0.0f);
+			if (curves_[SPHERE_RADIAL_VEL].width || curves_[SPHERE_RADIAL_POS].width) {  // out from the origin
+				float out_dir[3] = { p.pos[0], p.pos[1], p.pos[2] };
+				float len = std::sqrt(out_dir[0] * out_dir[0] + out_dir[1] * out_dir[1] + out_dir[2] * out_dir[2]);
+				if (len < 1e-4f) {  // at the origin: the way chosen at spawn
+					for (int k = 0; k < 3; k++) out_dir[k] = p.across[k];
+					len = 1;
+				}
+				float d = 0;
+				delta(p, SPHERE_RADIAL_POS, a, &d);
+				const float speed = curves_[SPHERE_RADIAL_VEL].scalar(a, p.r[SPHERE_RADIAL_VEL], 0.0f);
+				for (int k = 0; k < 3; k++) {
+					v[k] += out_dir[k] / len * speed;
+					move[k] += out_dir[k] / len * d;
+				}
+			}
+			if (curves_[ATTRACTOR_VEL].width && attract_world_) {  // towards the attractor: the system's origin
+				float len = std::sqrt(p.pos[0] * p.pos[0] + p.pos[1] * p.pos[1] + p.pos[2] * p.pos[2]);
+				float d = 0;
+				delta(p, ATTRACTOR_POS, a, &d);
+				const float speed = curves_[ATTRACTOR_VEL].scalar(a, p.r[ATTRACTOR_VEL], 0.0f);
+				if (len > 1e-4f) {
+					for (int k = 0; k < 3; k++) {
+						v[k] -= p.pos[k] / len * speed;
+						move[k] -= p.pos[k] / len * d;
+					}
+				}
+			}
+			for (int key : { CART_ACC, REL_ACC }) {
+				if (curves_[key].width == 3) {
+					curves_[key].sample(a, p.r[key], w);
+					if (key == CART_ACC) turned(w);
+					for (int k = 0; k < 3; k++) p.vel[k] += w[k] * dt;
+				}
+			}
 			for (int k = 0; k < 3; k++) {
-				v[k] += out_dir[k] / len * speed;
-				move[k] += out_dir[k] / len * d;
+				move[k] += v[k] * dt;
 			}
-		}
-		if (curves_[ATTRACTOR_VEL].width && attract_world_) {  // towards the attractor: the system's origin
-			float len = std::sqrt(p.pos[0] * p.pos[0] + p.pos[1] * p.pos[1] + p.pos[2] * p.pos[2]);
-			float d = 0;
-			delta(p, ATTRACTOR_POS, a, &d);
-			const float speed = curves_[ATTRACTOR_VEL].scalar(a, p.r[ATTRACTOR_VEL], 0.0f);
-			if (len > 1e-4f) {
-				for (int k = 0; k < 3; k++) {
-					v[k] -= p.pos[k] / len * speed;
-					move[k] -= p.pos[k] / len * d;
+			if (curves_[CYL_RADIAL_VEL].width || curves_[CYL_RADIAL_POS].width || curves_[CYL_ANGLE_VEL].width) {
+				float axis[3] = { 0, 0, 1 };
+				if (curves_[CYL_AXIS].width == 3) {
+					curves_[CYL_AXIS].sample(a, p.r[CYL_AXIS], axis);
+				}
+				turned(axis);
+				float len = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+				if (len < 1e-6f) { axis[0] = axis[1] = 0; axis[2] = len = 1; }
+				for (float &c : axis) c /= len;
+				float d = 0;
+				delta(p, CYL_RADIAL_POS, a, &d);
+				d += curves_[CYL_RADIAL_VEL].scalar(a, p.r[CYL_RADIAL_VEL], 0.0f) * dt;
+				for (int k = 0; k < 3; k++) move[k] += p.across[k] * d;
+				const float turn = curves_[CYL_ANGLE_VEL].scalar(a, p.r[CYL_ANGLE_VEL], 0.0f) * dt;
+				if (turn != 0) {
+					for (int k = 0; k < 3; k++) p.pos[k] += move[k];
+					rotate_about(p.pos, axis, turn);
+					rotate_about(p.across, axis, turn);
+					for (float &m : move) m = 0;
 				}
 			}
+			for (int k = 0; k < 3; k++) p.pos[k] += move[k];
 		}
-		for (int key : { CART_ACC, REL_ACC }) {
-			if (curves_[key].width == 3) {
-				curves_[key].sample(a, p.r[key], w);
-				if (key == CART_ACC) turned(w);
-				for (int k = 0; k < 3; k++) p.vel[k] += w[k] * dt;
-			}
-		}
-		for (int k = 0; k < 3; k++) {
-			move[k] += v[k] * dt;
-		}
-		if (curves_[CYL_RADIAL_VEL].width || curves_[CYL_RADIAL_POS].width || curves_[CYL_ANGLE_VEL].width) {
-			float axis[3] = { 0, 0, 1 };
-			if (curves_[CYL_AXIS].width == 3) {
-				curves_[CYL_AXIS].sample(a, p.r[CYL_AXIS], axis);
-			}
-			turned(axis);
-			float len = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
-			if (len < 1e-6f) { axis[0] = axis[1] = 0; axis[2] = len = 1; }
-			for (float &c : axis) c /= len;
-			float d = 0;
-			delta(p, CYL_RADIAL_POS, a, &d);
-			d += curves_[CYL_RADIAL_VEL].scalar(a, p.r[CYL_RADIAL_VEL], 0.0f) * dt;
-			for (int k = 0; k < 3; k++) move[k] += p.across[k] * d;
-			const float turn = curves_[CYL_ANGLE_VEL].scalar(a, p.r[CYL_ANGLE_VEL], 0.0f) * dt;
-			if (turn != 0) {
-				for (int k = 0; k < 3; k++) p.pos[k] += move[k];
-				rotate_about(p.pos, axis, turn);
-				rotate_about(p.across, axis, turn);
-				for (float &m : move) m = 0;
-			}
-		}
-		for (int k = 0; k < 3; k++) p.pos[k] += move[k];
 		// the way it moved this frame, by whatever moved it
 		const float went[3] = { p.pos[0] - was[0], p.pos[1] - was[1], p.pos[2] - was[2] };
 		const float far = std::sqrt(went[0] * went[0] + went[1] * went[1] + went[2] * went[2]);
@@ -762,6 +830,7 @@ void D3Particles::step(float dt) {
 		if (far > 0.001f) {
 			for (int k = 0; k < 3; k++) p.dir[k] = went[k] / far;
 		}
+		wrap(p);
 		float spin = 0;
 		delta(p, ANGLE, a, &spin);
 		if (!no_roll_) {
@@ -797,6 +866,7 @@ void D3Particles::step(float dt) {
 
 std::vector<Plane> D3Particles::view_;
 Basis D3Particles::world_;
+Vector3 D3Particles::wind_;
 static constexpr float OUT_OF_VIEW = 0.1f;  // seconds between the runs of a system not seen (the longest step)
 static constexpr float VIEW_MARGIN = 10.0f;  // units it may move, or the view, between two of them
 static constexpr int ROOM_LEAST = 8;
@@ -1018,6 +1088,7 @@ void D3Particles::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("setup", "info", "flipbook", "max_particles"), &D3Particles::setup);
 	ClassDB::bind_method(D_METHOD("step", "dt"), &D3Particles::step);
 	ClassDB::bind_static_method("D3Particles", D_METHOD("set_world", "axes"), &D3Particles::set_world);
+	ClassDB::bind_static_method("D3Particles", D_METHOD("set_wind", "wind"), &D3Particles::set_wind);
 	ClassDB::bind_method(D_METHOD("set_emitter_triangles", "points"), &D3Particles::set_emitter_triangles);
 	ClassDB::bind_method(D_METHOD("buffer"), &D3Particles::buffer);
 	ClassDB::bind_method(D_METHOD("prepump"), &D3Particles::prepump);

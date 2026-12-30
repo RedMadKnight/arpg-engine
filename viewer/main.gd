@@ -4742,6 +4742,29 @@ func _show_slots(g: Object) -> void:
 		var power: String = skill_slots[i]
 		hud.set_slot(i, SkillsLib.icon(g, power, func(n: String) -> Texture2D: return _cached_texture(g, n))
 				if not power.is_empty() else null, _skill_name(power))
+		if not power.is_empty() and g != null:  # its icons pointed at, pressed and not to be used
+			hud.set_slot_looks(i, SkillsLib.ICON_LOOKS.map(func(tag: int) -> Texture2D:
+				return SkillsLib.icon(g, power, func(n: String) -> Texture2D: return _cached_texture(g, n), tag)))
+
+
+## Whether the hero can pay for `power` now (its icon is the inactive one when not).
+func _can_pay(g: Object, power: String) -> bool:
+	if g == null or power.is_empty():
+		return true
+	var charge_cost := int(_charge_spec(g, power)[0])
+	if charge_cost > 0 and charges_left(g, power) < charge_cost:
+		return false
+	if SkillsLib.value(g, power, TAG_COST_ONLY_FREE_CAST, 1, []) != 0.0 and not _free_cast(g, power):
+		return false
+	var life_cost := _health_cost(g, power)
+	if life_cost > 0.0 and life - life_cost < 1.0:
+		return false
+	if _free_cost():
+		return true
+	var channelled := SkillsLib.value(g, power, SkillsLib.TAG_IS_CHANNELLED, 1, []) > 0.0
+	var powers := power_totals()
+	return maxf(_skill_cost(g, power, channelled, powers, [], true),
+			_cost_share(power, powers) * SkillsLib.value(g, power, SkillsLib.TAG_COST_MIN, 1, [])) <= _pool(_pays_secondary(g, power)) + 0.001
 
 
 func _skill_name(power: String) -> String:
@@ -4828,6 +4851,8 @@ func _step_bar(delta: float) -> void:
 	if buff_wait <= 0.0:
 		buff_wait = 0.2
 		_show_buffs(g)
+		for i in skill_slots.size():
+			hud.set_slot_usable(i, _can_pay(g, skill_slots[i]))
 	for i in skill_slots.size():
 		var power: String = skill_slots[i]
 		hud.set_cooldown(i, maxf(0.0, float(skill_ready.get(power, 0.0)) - now), float(skill_cooldown.get(power, 0.0)))
@@ -4853,6 +4878,7 @@ func _pick_slot_skill(i: int) -> void:
 		menu.add_item("%s (level %d)" % [s["name"], s["unlock_level"]], k)
 		menu.set_item_disabled(menu.item_count - 1, int(s["unlock_level"]) > hero_level)  # locked yet
 	menu.id_pressed.connect(func(k: int) -> void:
+		_new_on_bar(i, String(hero_powers[k]["power"]))
 		_put_skill(i, String(hero_powers[k]["power"]))
 		_show_slots(g))
 	menu.popup_hide.connect(menu.queue_free)
@@ -5436,8 +5462,8 @@ func _cast_status(power: String, text: String, warning := 0) -> void:
 
 
 ## What the hero says when something cannot be done: the class's own warning sounds (d3sno cov_tags, actor
-## tags 0x10221..0x10244). Ours: which refusal says which, and that the next waits WARN_REST seconds after
-## the last one's end.
+## tags 0x10221..0x10244). The next waits the globals' player error cooldown (10 s; WARN_REST without) after
+## the last one's end (ours: from its end, and which refusal says which).
 const WARN_NO_ROOM := 0x10221         # Can't Pickup
 const WARN_CANT := 0x10222            # Can't Use
 const WARN_LIFE := 0x10224            # Not Enough Health
@@ -5464,7 +5490,7 @@ func warn(tag: int) -> void:
 	var sound := String(g.call("sno_name", 40, int(tags.get(tag, -1)))) if int(tags.get(tag, -1)) > 0 else ""
 	if sound.is_empty():
 		return
-	warn_after = _now() + WARN_REST + float(audio.call("play_sound", "Sound\\%s.snd" % sound))
+	warn_after = _now() + global_value("player_error_cooldown", WARN_REST) + float(audio.call("play_sound", "Sound\\%s.snd" % sound))
 
 
 var listed_foe := 0  # the clicked foe in reach as the skill's blow began (its instance id)
@@ -5556,6 +5582,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	var cooldown := _skill_cooldown_time(g, power, powers, warnings)
 	skill_cooldown[power] = cooldown
 	skill_ready[power] = now + cooldown
+	hud.slot_pressed(skill_slots.find(power))
 	_skill_buff(g, power)  # its Generic Buff on the hero, when it has one
 	if power_scripts != null:
 		power_scripts.call("attacking", power, target)  # the script buffs' OnAttackEffect
@@ -8609,6 +8636,20 @@ func _boss_portal_mark(g: Object, actor: String, m: Dictionary, gizmo: int) -> D
 ## Whether a quest range holds now (no quests: it does).
 func _range_holds(range_path: String) -> bool:
 	return quests == null or (quests.get("state") as Dictionary).is_empty() or bool(quests.call("range_active", range_path))
+
+
+## Whether a thing with an Unlocked Quest Range (marker tag 0x80110) is locked yet: the story has not come to
+## the start of any of the range's parts. Once there it stays unlocked, and Adventure Mode, a range that cannot be
+## read or one of a quest outside the story locks nothing (ours).
+func _still_locked(range_path: String) -> bool:
+	if range_path.is_empty() or adventure_mode or _range_holds(range_path):
+		return false
+	var parts: Array = quests.call("range_parts", range_path)
+	var story: Array = quests.get("story")
+	var now := int(quests.call("current_place"))
+	return not parts.is_empty() and parts.all(func(part: Dictionary) -> bool:
+		var from := String(part["start_quest"])
+		return story.has(from) and now < int(quests.call("place", from, int(part["start_step"]))))
 
 
 ## Whether a quest range is over: it does not hold and the hero is past the end of each of its parts
@@ -13104,6 +13145,7 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 		return walker.global_position if is_instance_valid(walker) else camera.global_position)
 	talk.set("g", g)
 	talk.set("locale", name_locale)
+	talk.set("callout_delay", global_value("callout_delay_after_conversation", 30.0))
 	talk.set("allowed", func(c: Dictionary, piece: Node3D) -> bool:
 		return scripting.get("g") == null or bool(scripting.call("conversation_allowed", c, piece)))
 	talk.set("npc_talk", func(piece: Node3D) -> Dictionary:
@@ -13349,7 +13391,7 @@ func _kill_xp(piece: Node3D, rank: String) -> int:
 	var gear := gear_stats()
 	if d >= -5:
 		xp += float(gear.get("xp_flat", 0.0))
-	xp *= 1.0 + float(loot.call("gear_xp_scalar", p)) * float(gear.get("xp_bonus", 0.0))
+	xp *= 1.0 + float(loot.call("gear_xp_scalar", p)) * (float(gear.get("xp_bonus", 0.0)) + _follower_share("xp_bonus"))
 	xp *= 1.0 + maxf(float(_difficulty_row().get("xp_bonus", 0.0)), 0.0)
 	xp *= 1.0 + float(gear.get("xp_super", 0.0))  # Experience_Bonus_Percent_Super_Scalar (a shrine's; ours: its own factor)
 	xp *= 1.0 + (float(shrines.call("xp_bonus")) if shrines != null else 0.0)  # Enlightened by its name only (ours)
@@ -13528,7 +13570,18 @@ func _level_up_line(before: Dictionary, extra: Array = []) -> void:
 func _magic_find_total(hard: Dictionary) -> float:
 	var gear := gear_stats()
 	return float(hard.get("magic_find", 0.0)) + float(gear.get("magic_find_uncapped", 0.0)) \
-			+ minf(float(gear.get("magic_find", 0.0)), 3.0)
+			+ minf(float(gear.get("magic_find", 0.0)) + _follower_share("magic_find"), 3.0)
+
+
+## What the hero has of a follower's finds and experience: the follower's gear's sum times the globals'
+## hireling bonus ratio (0.2 in the files).
+func _follower_share(stat: String) -> float:
+	var sum := 0.0
+	if loot != null and not follower_kind.is_empty():
+		for it: Dictionary in (follower_gear.get(follower_kind, {}) as Dictionary).values():
+			if not it.is_empty():
+				sum += float((loot.call("item_stats", it) as Dictionary).get(stat, 0.0))
+	return sum * global_value("hireling_bonus_ratio", 0.2)
 
 
 ## A treasure class rolled (with the hero's gold find) and dropped around `at` DROP_DELAY later.
@@ -13549,7 +13602,7 @@ func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash :=
 	loot.set("rift_ancient_chance", float(hard.get("ancient_chance", 0.0)) if in_greater_rift() else -1.0)
 	# Gold_Find_Total: ((1 + the gear's and paragon's + Fortune's) x (1 + the difficulty's)) - 1; in a
 	# greater rift its tier's added instead
-	var own_find := float(gear_stats().get("gold_find", 0.0)) + (float(shrines.call("gold_find")) if shrines != null else 0.0)
+	var own_find := float(gear_stats().get("gold_find", 0.0)) + _follower_share("gold_find") + (float(shrines.call("gold_find")) if shrines != null else 0.0)
 	var find: float = own_find + float(hard.get("gold_find", 0.0)) if in_greater_rift() \
 			else (1.0 + own_find) * (1.0 + float(hard.get("gold_find", 0.0))) - 1.0
 	loot.set("lootee", of)
@@ -21252,6 +21305,14 @@ func _set_lines(item: Dictionary) -> Array:
 	return out
 
 
+## A skill the player puts on the bar is ready after the globals' time (1 s).
+func _new_on_bar(slot: int, power: String) -> void:
+	var swap := global_value("skill_swap_time", 1.0)
+	if skill_slots[slot] != power and float(skill_ready.get(power, 0.0)) < _now() + swap:
+		skill_cooldown[power] = swap
+		skill_ready[power] = _now() + swap
+
+
 func assign_skill(slot: int, power: String) -> void:
 	var g := _native_game()
 	if slot < 0 or slot >= skill_slots.size() or g == null:
@@ -21261,6 +21322,7 @@ func assign_skill(slot: int, power: String) -> void:
 	if not skill_unlocked(power):
 		_status("%s: %s" % [_skill_name(power), _word_filled("Required Level {c_white}{s1}{/c}", [skill_level(power)])])
 		return
+	_new_on_bar(slot, power)
 	_put_skill(slot, power)
 	_show_slots(g)
 	_apply_passives()  # the bar's Synergy Powers (braki2 206)
@@ -21538,7 +21600,7 @@ func _not_for_hero(piece: Node3D) -> bool:
 	var kind := _gizmo_kind(piece)
 	if int(kind[0]) < 0 or int(kind[0]) in PICK_PORTAL_GIZMOS or _breakable(piece):
 		return false
-	return gizmo_off(piece) or not bool(kind[3]) or bool(piece.get_meta("inoperable", false)) \
+	return gizmo_off(piece) or _still_locked(String(piece.get_meta("unlock_range", ""))) or not bool(kind[3]) or bool(piece.get_meta("inoperable", false)) \
 			or int(piece.get_meta("untargetable", 0)) > 0 \
 			or int(kind[0]) == GIZMO_GATE \
 			or (int(kind[0]) == GIZMO_DOOR and bool(piece.get_meta("opened", false)) and not bool(kind[4]))
@@ -24468,6 +24530,12 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 					var name := String(_native_game().call("sno_name", 4, int(h)))
 					if not name.is_empty():
 						brains.call("merge", w, "AIState\\%s.ais" % name, 0.0, BrainsLib.SETUP_SOURCE, "", _now())
+			# and what it does with no attacker's place free by its enemy: it circles, runs about, waits or taunts (each of
+			# the state's entries asks for that itself, condition 61)
+			var cap := -1 if spell_effects == null else int((spell_effects.call("_monster_file", piece) as Dictionary).get("attacker_cap_state", -1))
+			if cap > 0:
+				brains.call("merge", w, "AIState\\%s.ais" % String(_native_game().call("sno_name", 4, cap)), 0.0,
+						BrainsLib.SETUP_SOURCE, "", _now())
 			if not w.has("tether"):
 				_set_up_tether(w, piece)
 			for state: String in slots:  # a brain that throws a portal out: a treasure goblin's
@@ -25368,6 +25436,20 @@ func _face(w: Dictionary, piece: Node3D, to: Vector3) -> void:
 const TAG_SUMMON := 0x41000
 const SUMMON_AT := 0.5     # of the summoning animation
 const SUMMON_SPREAD := 6.0  # game units from the summoner
+## The animation a power's tag gives those it summons to come in with (0x512A3; the climb out of the ground
+## without it): spawned with none of their own then. False when the power names none, or they have none such.
+const TAG_SUMMONED_ANIM := 0x512A3
+
+
+func summoned_enters(power: String, kid: Node3D) -> bool:
+	var g := _native_game()
+	var tag := SkillsLib.int_tag(g, power, TAG_SUMMONED_ANIM, 0) if g != null and not power.is_empty() else 0
+	var length := _act_once(g, kid, tag, false, 0.05, false) if tag > 0 and is_instance_valid(kid) else -1.0
+	if length > 0.0:
+		kid.set_meta("rise_time", length)
+	return length > 0.0
+
+
 ## However the monster's own caps read, one monster brings at most SUMMON_MOST monsters over its life
 ## (ours; the data leaves the total unset for many).
 const SUMMON_MOST := 20
@@ -25400,7 +25482,8 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 	if not (w["path"] as PackedVector3Array).is_empty():
 		w["path"] = PackedVector3Array()
 	_face(w, piece, to_hero)
-	var length := _power_act(g, piece, String(w.get("power", "")), TAG_SUMMON)
+	var power := String(w.get("power", ""))  # (the next one is chosen before the summoned come)
+	var length := _power_act(g, piece, power, TAG_SUMMON)
 	if length <= 0.0:
 		length = _act_once(g, piece, TAG_ATTACK, false)
 	get_tree().create_timer(maxf(length, 0.4) * SUMMON_AT).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
@@ -25418,7 +25501,8 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 			var kid := summon_by(piece, String(kinds[randi() % kinds.size()]), at)
 			if kid != null:
 				(w["summoned"] as Array).append(kid)
-				power_rope(String(w.get("power", "")), piece, kid)))
+				summoned_enters(power, kid)
+				power_rope(power, piece, kid)))
 
 
 ## The rope a power names (its tag Rope), from one actor to another for as long as its file says, at most a

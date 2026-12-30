@@ -58,6 +58,9 @@ const TYPE_PRIORITY := [0, 0, 1, 1, 2, 2, 3, 3, 4, 5, 5, 5, 6, 6]
 const BESIDE_ANYTHING := [7, 12, 13]
 const INTERRUPTS_EQUAL := [1]
 const YIELDS_TO_PLAYER := [0, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13]
+const RESTS_CALLOUTS := [6, 7, 10, 11, 12, 13]  # after one of these no callout or banter for `callout_delay` (braki 46)
+var callout_delay := 30.0  # the globals' callout delay after conversation (30; seconds: our reading)
+var callouts_rest := 0     # ticks (ms)
 const GLOBAL_KINDS := [1, 6, 7, 12, 13]
 const CLOSE_RANGE_KINDS := [9, 10, 11]
 const LONG_RANGE_KINDS := [2, 3, 4, 5, 6, 7]
@@ -422,6 +425,8 @@ func _played() -> void:
 	if not current.is_empty():
 		var c := current
 		var priority := current_priority
+		if current_kind in RESTS_CALLOUTS:
+			callouts_rest = Time.get_ticks_msec() + int(callout_delay * 1000.0)
 		current = ""
 		current_kind = -1
 		played.emit(c)

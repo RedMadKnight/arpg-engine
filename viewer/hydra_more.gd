@@ -455,7 +455,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			var x: Variant = Lua._arg(a, n)
 			return x if x is float else other
 		var now := Time.get_ticks_msec()
-		if now < int(banter_next.get(who, 0)) or main.talk == null or String(main.talk.get("current")) != "" \
+		if now < int(banter_next.get(who, 0)) or main.talk == null or now < int(main.talk.get("callouts_rest")) or String(main.talk.get("current")) != "" \
 				or randf() * 100.0 >= number.call(3, 100.0):
 			return []
 		banter_next[who] = now + int((number.call(4, 0.0) + randf() * number.call(5, 0.0)) * 1000.0 / 60.0)

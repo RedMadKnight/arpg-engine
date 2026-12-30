@@ -67,6 +67,9 @@ const ACTOR_TAG_DETECTOR := 0x1014C   # actor: the same
 const TAG_AI_DISABLED := 0x80209  # AI Disabled (d3sno)
 const TAG_DAMAGE_DISABLED := 0x8020a
 const TAG_MONSTER_RARITY := 0x8020b
+const TAG_UNLOCKED_RANGE := 0x80110    # Unlocked Quest Range: not to be used before it (main.gd _still_locked)
+const TAG_AI_SPECIAL_STATE := 0x80230  # AI Starts In Special State (braki2 245 0.3): till it digs itself out
+const TAG_TRIGGERED_BY := 0x80900      # Triggered By Actor SNO: only that kind of actor sets the trigger off
 const TAG_START_DISABLED := 0x80801  # Start Disabled (d3sno)
 const TAG_PORTAL_DEST := 0x80a02  # a portal's destination world (d3sno)
 const TAG_PRIMARY_GROUP := 0x8020e
@@ -1068,6 +1071,13 @@ func world_ready(entries: Array) -> void:
 		var piece: Node3D = e.get("piece")
 		if piece != null:
 			piece.set_meta("script_id", id)
+			var said: Dictionary = m.get("tags", {})
+			if int(said.get(TAG_AI_SPECIAL_STATE, 0)) != 0:
+				piece.set_meta("special_state", true)
+			if int(said.get(TAG_UNLOCKED_RANGE, -1)) > 0 and g != null:
+				var unlocks := String(g.call("sno_name", 58, int(said[TAG_UNLOCKED_RANGE])))
+				if not unlocks.is_empty():
+					piece.set_meta("unlock_range", "QuestRange\\%s.qsr" % unlocks)
 		actors[id] = {"marker": m, "piece": piece, "actor": String(m.get("actor", "")), "hosts": hosts,
 				"range": String(m.get("quest_range", "")), "alive": true, "deleted": false,
 				"name": String(m.get("actor", "")).get_file().get_basename()}
@@ -1775,20 +1785,30 @@ const PULSE_MS := 1000  # between two pulses of a trigger (ours)
 
 
 func _entrants(l: Dictionary, tid: float, hero: Node3D) -> Array:
-	if String(l["entrant"]).is_empty():
+	var entrant := String(l["entrant"])
+	if entrant.is_empty():
+		entrant = _triggered_by(tid)
+	if entrant.is_empty():
 		return [PLAYER] if _crossed(tid, l["from"], hero.position) else []
 	var now := Time.get_ticks_msec()
-	if now >= int(l.get("entrants_next", 0)):
-		l["entrants_next"] = now + ENTRANTS_MS
-		l["entrants"] = main.world_actors.filter(func(p: Variant) -> bool:
-			return is_instance_valid(p) and String((p as Node3D).get_meta("actor", "")).nocasecmp_to(l["entrant"]) == 0)
+	var kept: Dictionary = l.get_or_add("entrants_kept", {}).get_or_add(entrant, {"next": 0, "who": []})
+	if now >= int(kept["next"]):
+		kept["next"] = now + ENTRANTS_MS
+		kept["who"] = main.world_actors.filter(func(p: Variant) -> bool:
+			return is_instance_valid(p) and String((p as Node3D).get_meta("actor", "")).nocasecmp_to(entrant) == 0)
 	var out := []
-	for p: Variant in l["entrants"]:
+	for p: Variant in kept["who"]:
 		if is_instance_valid(p) and (p as Node3D).visible and not p.get_meta("dead", false) and _in_trigger(tid, (p as Node3D).position):
 			var who := float(p.get_meta("script_id", PLAYER))
 			if not out.has(who):
 				out.append(who)
 	return out
+
+
+## The actor a trigger's marker says sets it off (its path), "" none: the hero.
+func _triggered_by(tid: float) -> String:
+	var h := int((actors.get(tid, {}).get("marker", {}) as Dictionary).get("tags", {}).get(TAG_TRIGGERED_BY, -1))
+	return "Actor\\%s.acr" % String(g.call("sno_name", 1, h)) if h > 0 and g != null else ""
 
 
 ## One that came into a trigger (or, `leaving`, went out of it) since it was last looked at, null for none.
@@ -2124,7 +2144,8 @@ func way_off(at: Vector3, encounter := "") -> bool:
 		_way_ids[key] = found
 	var ids: Array = _way_ids[key]
 	return not ids.is_empty() and ids.all(func(id: float) -> bool:
-		return not _active(id) or bool(actors[id].get("hidden", false)) or bool(actors[id].get("gizmo_off", false)))
+		return not _active(id) or bool(actors[id].get("hidden", false)) or bool(actors[id].get("gizmo_off", false)) \
+				or _piece(id) != null and bool(main.call("_still_locked", String(_piece(id).get_meta("unlock_range", "")))))
 
 
 ## A Start Disabled portal is off until its scene enables it by name (the way out behind the Skeleton
@@ -2714,7 +2735,11 @@ func _process(_delta: float) -> void:
 				if int(f["kind"]) == FILTER_INTERVAL and int(f["value"]) > 0:
 					beat = int(f["value"]) * 1000 / 60
 			w.append(beat)
-			w.append(_actor_filter(msg))
+			var want_of := _actor_filter(msg)
+			if want_of < 0 and int(msg["event"]) in [EV_TRIGGER_ENTERED, EV_TRIGGER_EXITED, EV_TRIGGER_PULSE]:
+				want_of = int((actors[centre]["marker"] as Dictionary).get("tags", {}).get(TAG_TRIGGERED_BY, -1))
+				want_of = want_of if want_of > 0 else -1
+			w.append(want_of)
 		var ev: int = w[9]
 		var key: String = w[6]
 		var label: String = w[7]
@@ -3504,6 +3529,7 @@ const TAG_KNOWN_GENDER := 0x1009f     # actor: Known Only To Gender
 const TAG_MARKER_KNOWN_CLASS := 0x80815
 const TAG_MARKER_KNOWN_GENDER := 0x80816
 const ENTRY_DIVIDER := 1 << 17
+const CALLOUT_KINDS := [3, 4, 5]  # follower banter, follower callout, player callout
 const AUTO_START_KINDS := [6, 7, 9, 11, 12, 13]
 const TALK_MENU_KINDS := [2, 6, 7, 10, 11, 12, 13]
 const ALWAYS_IMPORTANT := 1 << 21  # conversation flags
@@ -3605,6 +3631,9 @@ func _entry_holds(e: Dictionary, piece: Node3D = null) -> bool:
 	var c := String(e["conversation"])
 	if c.is_empty() or (g != null and not bool(g.call("has", c))):
 		return false
+	if main != null and main.talk != null and Time.get_ticks_msec() < int(main.talk.get("callouts_rest")) \
+			and int(conversation_head(c)["kind"]) in CALLOUT_KINDS:
+		return false  # none so soon after a conversation
 	var cls := _hero_class()
 	var female := String(main.get("player_choice")).to_lower().contains("female") if main != null else false
 	if piece != null:

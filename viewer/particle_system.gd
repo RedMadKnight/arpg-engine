@@ -203,7 +203,7 @@ static func sample(curve: Variant, u: float, r: float, default: Variant) -> Vari
 static func build(g: Object, name: String, texture_of: Callable, info: Variant = null) -> Node3D:
 	var data: Dictionary = info if info is Dictionary else g.call("particle_info", name)
 	# every eType but 1 (mesh particles, actor_particles.gd) is cards (d3sno 70_particles.md PA10.6): 2, 3 and 9
-	# physics particles (rain, embers, flies) drawn without the physics body (ours); 7 and 8 come from another
+	# physics particles (rain, embers, flies), moved by their .phy (the native step_body); 7 and 8 come from another
 	# path in the game, here spawned as the rest (ours); 10's fixed world origin is not used (ours)
 	if data.is_empty() or int(data["kind"]) == 1:
 		return null

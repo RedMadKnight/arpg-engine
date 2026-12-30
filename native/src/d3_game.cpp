@@ -1283,6 +1283,7 @@ Dictionary D3Game::read_monster_info(const String &name) {
 	out["summon_max_alive"] = m.summon_max_alive;
 	out["summon_max_total"] = m.summon_max_total;
 	out["no_corpse"] = m.no_corpse;
+	out["attacker_cap_state"] = m.attacker_cap_state;
 	out["lore"] = from_latin1(m.lore == -1 ? std::string() : path_of(d3::LORE_GROUP, "Lore", "lor", m.lore));
 	PackedInt32Array styles;  // AI target style: normal, champion, rare (-1 when not read)
 	for (int32_t s : m.target_styles) {
@@ -4036,6 +4037,9 @@ Dictionary D3Game::particle_info(const String &name) {
 	out["emitter_sub_object_hash"] = int64_t(p.emitter_sub_object_hash);
 	out["facing"] = p.facing;
 	out["bounding_radius"] = p.bounding_radius;
+	if ((p.kind == 2 || p.kind == 3 || p.kind == 9) && p.physics > 0) {
+		out["physics"] = physics_info(from_latin1(path_of(28, "Physics", "phy", p.physics)));
+	}
 	out["events"] = p.events;
 	out["max_systems"] = p.max_systems;
 	Array told;

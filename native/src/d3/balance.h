@@ -356,6 +356,7 @@ struct Monster {
 	// classes (group 52, -1 none) first kill (+0x39C), normal (+0x3A0), rare (+0x3A4), champion
 	// (+0x3A8) and champion minion (+0x3AC); left at their defaults in a shorter record.
 	int32_t gold = 0;
+	int32_t attacker_cap_state = -1;  // snoAIStateAttackerCapReached (+0x548, AIState): merged onto its brain
 	bool no_corpse = false;  // bDoesNotDropNecroCorpse (+0x540): leaves a necromancer none
 	int32_t treasure[5] = { -1, -1, -1, -1, -1 };
 	// its flee roll when an ally dies near it (Switch): chance (+0x3B4, 0..1), cooldown min (+0x3B8,

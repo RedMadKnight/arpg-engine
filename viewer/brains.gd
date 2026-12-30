@@ -516,7 +516,7 @@ func _holds(e: Dictionary, seen: Dictionary, w: Dictionary, now: float) -> bool:
 			34, 36:  # its special state, or not in it (one that is not there: not in it): Maghda under her shield,
 				# a burrowed one (braki2 _opis_ai_conditions_missing)
 				var state: bool = there and (bool(t.get("burrowed", false)) or t.get("piece") is Node3D \
-						and (t["piece"] as Node3D).get_meta("spell", {}).has("shield"))
+						and ((t["piece"] as Node3D).get_meta("spell", {}).has("shield") or (t["piece"] as Node3D).has_meta("special_state")))
 				ok = state == (kind == 34)
 			28, 52:  # its walk to the target in range (ours: straight), 29 not
 				ok = there and _in_range(t, p, seen)

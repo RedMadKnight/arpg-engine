@@ -145,6 +145,31 @@ func _check_animation(game: RefCounted) -> void:
 	ClassDB.class_call_static(&"D3Particles", &"look", [Plane(Vector3(1, 0, 0), 0.0)])
 	var waited := [sim.call("skip", 0.04), sim.call("skip", 0.04), sim.call("skip", 0.04)]
 	ClassDB.class_call_static(&"D3Particles", &"look", [])
+	# a rain drop (kind 9) falls by its physics file, not its motion curves, and stays in its box
+	var box := {"particle": false, "loop": Vector2(0, 1), "nodes": [[0.0, Vector3.ZERO, Vector3(50, 50, 50)]]}
+	var fall := {"kind": 9, "flags": 1, "infinite": true, "duration": 9.0, "emitter_type": 8,
+			"physics": {"flags": 4, "drag": 0.08, "air_buoyancy": -0.05}, "curves": {"emitter_box_extents": box,
+			"particle_duration": {"particle": false, "loop": Vector2(0, 1), "nodes": [[0.0, 9.0, 9.0]]}}}
+	var rain: Object = ClassDB.instantiate("D3Particles")
+	rain.call("setup", fall, {}, 4)
+	rain.call("track", true)
+	rain.call("set_frame", Transform3D())
+	rain.call("step", 1.0 / 60)
+	var first_drop: PackedFloat32Array = rain.call("take_events")
+	var lowest := INF
+	var highest := -INF
+	var last_z: float = (rain.call("place_of", int(first_drop[1])) as Transform3D).origin.z
+	var fell := 0.0
+	for i in 240:
+		rain.call("step", 1.0 / 60)
+		var z: float = (rain.call("place_of", int(first_drop[1])) as Transform3D).origin.z
+		lowest = minf(lowest, z)
+		highest = maxf(highest, z)
+		if z < last_z:
+			fell = maxf(fell, last_z - z)
+		last_z = z
+	check(lowest >= 0.0 and highest <= 50.0 and highest - lowest > 40.0, "a rain drop falls through its box again and again")
+	check(absf(fell - 0.88) < 0.02, "at the speed its drag holds it to")
 	check(not in_view and waited == [true, true, false] and not bool(sim.call("skip", 0.01)),
 			"a system out of view runs every 0.1 s only: " + str([in_view, waited]))
 	# a curve's scalar function: lerp(at zero, at one, input), the input as it is: the event's scalar (1 when it says

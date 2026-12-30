@@ -403,6 +403,7 @@ func _burrow_trail(piece: Node3D) -> String:
 
 func _burrow_out(piece: Node3D) -> void:
 	var s := state(piece)
+	piece.remove_meta("special_state")
 	if not s.has("burrow"):
 		return
 	s.erase("burrow")
@@ -909,6 +910,7 @@ func _summon(piece: Node3D, power: String, actor: String, at: Vector3, rise: boo
 		kid.set_meta("no_reward", true)
 	_explode(power, kid.position)
 	main.call("power_rope", power, piece, kid)
+	main.call("summoned_enters", power, kid)
 	if counted:
 		var s := state(piece)
 		s["made"] = int(s.get("made", 0)) + 1

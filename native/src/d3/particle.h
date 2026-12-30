@@ -80,6 +80,7 @@ struct Particle {
 	uint32_t emitter_sub_object_hash = 0;
 	int32_t facing = 0;
 	float bounding_radius = 0;
+	int32_t physics = -1;  // snoPhysics: what moves a card of kind 2, 3 or 9 (its point mass)
 	int32_t events = 0;
 	std::vector<EffectItem> event_items;  // its message-triggered events (record +0x2AC), weights unused
 	int32_t max_systems = 0;  // that many of the file at once, 0: any number

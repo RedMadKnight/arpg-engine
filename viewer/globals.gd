@@ -27,6 +27,8 @@ const DEFINITION := {
 	"rest_xp_grant_percent": [520, true], "rest_xp_cap": [524, true],
 	"loot_run_xp_percent": [528, true], "tiered_loot_run_xp_percent": [532, true],
 	"tiered_loot_run_death_delay": [536, true], "tiered_loot_run_death_delay_max": [540, true],
+	"player_error_cooldown": [408, true],  # flPlayerErrorCooldownTime: between two of the hero's "I cannot"
+	"hireling_bonus_ratio": [100, true],  # flHirelingDiminishedBonusRatio: of a follower's finds and experience
 	"paragon_reset_cost": [868, false],  # nParagonCategoryResetCost
 	"corpse_revival_delay": [504, true], "corpse_charges_max": [508, false],
 	# the kill streak (Massacre): its timers, the least count solo and the experience bonus of each tier
@@ -66,6 +68,7 @@ const SERVER := {
 	"durability_loss_frequency": [380, true], "player_resurrection_timer": [384, true],
 	"hireling_resurrection_timer": [388, true], "player_ghost_duration": [392, true],
 	"health_globe_drop_distance": [448, true], "health_shrine_convert_chance": [456, true],
+	"skill_swap_time": [676, true],  # arSkillSwapCoolupTime's first of two (1 s both)
 	"base_gold_pickup_radius": [684, true], "vacuum_pickup_radius": [688, true], "cooldown_minimum": [696, true],
 	# flAttackSpeedItemPercentCap (a percent) and flMovementScalarCap (d3sno f62_layouts, switch)
 	"attack_speed_item_cap": [692, true], "movement_scalar_cap": [712, true],

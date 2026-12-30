@@ -73,6 +73,8 @@ public:
 	// world motion curves and "up" are along these, however the system is turned (a bone's axes, its owner's
 	// facing). Identity until set.
 	static void set_world(const Basis &axes) { world_ = axes; }
+	// The weather's wind, units a second in the engine's space: it carries the point masses its physics files let it.
+	static void set_wind(const Vector3 &wind) { wind_ = wind; }
 	// Whether this frame may pass the system by: out of the camera's view where it last ran, and not yet
 	// OUT_OF_VIEW seconds since. The time is kept for its next run.
 	bool skip(float dt);
@@ -179,6 +181,13 @@ private:
 	bool prepump_waits_ = false;  // to be run once its frame is known: its first particles take the world's axes too
 	static std::vector<Plane> view_;
 	static Basis world_;
+	static Vector3 wind_;
+	// Kinds 2, 3 and 9 with a physics file are point masses: that file's forces move them, not the motion curves.
+	void step_body(Part &p, float dt);
+	void wrap(Part &p) const;  // a rain drop (kind 9) that leaves its box comes in on its other side
+	bool body_ = false;
+	uint32_t body_flags_ = 0;
+	float body_drag_ = 0, body_buoyancy_ = 0, body_accel_max_ = 0, body_speed_max_ = 0, body_random_min_ = 0, body_random_delta_ = 0;
 	Basis to_system_;  // a direction in the world's axes -> the system's space, this frame
 	void turned(float *v) const;  // that, on three floats
 	float kept_ = 0;  // seconds passed by (skip)

@@ -11,8 +11,8 @@
 ## him, before a script's; the generated part's he is in (dungeon.gd own_of) before the world's. A generated world with a
 ## list of weathers (WorldServerData arWeatherSNOs: the rifts' levels) has one of them, the same while it stands;
 ## a rift population's own list goes before it (main.gd world_weather_of).
-## A weather's particle is of eType 9, a physics particle (d3sno 70_particles.md PA10.6); drawn as cards, without
-## the physics body (ours).
+## A weather's particle is of eType 9, a physics particle (d3sno 70_particles.md PA10.6): its .phy's gravity,
+## wind and drag move it (native D3Particles step_body).
 ## Its lights (braki2 319, _lights): the sun turned by the set's altitude (0..75 degrees) and azimuth,
 ## its shadows as strong as the shadow colour's red byte says, its colour and strength from the set's
 ## Sun Light Scene .lit, with a second sun for the actors from its Sun Light Actor (each falls on its own:
@@ -28,7 +28,7 @@
 ## are 0); the world's Environment far plane cap on the game's camera (start); its height fog
 ## (_height_fog: height_fog.gdshader on the camera) from Height Fog Start (none) down to Height Fog
 ## End (all), a set without one (both 0) fading it (ours: the unfogged defaults are not read).
-## Its wind (_blow) goes to the cloth and the foliage; its sky actor (_put_sky) stands round the hero; in Adventure
+## Its wind (_blow) goes to the cloth, the foliage and the physics particles; its sky actor (_put_sky) stands round the hero; in Adventure
 ## Mode the weather shown is one of those it lists as its random ones (_variant); in the cold ones people's
 ## breath shows (_breathe). Not done: rain's ripples, its local wind path. Ours: the fog's strength (FOG_MOST) and the blending, and that
 ## a weather shown stays at least MIN_HOLD seconds: a script's change asked for sooner waits (the
@@ -323,6 +323,8 @@ func _blow(delta: float) -> void:
 		to = least.lerp(most, 0.5 + 0.5 * swell) if not least.is_equal_approx(most) else most * (1.0 + GUST * swell)
 	wind = wind.lerp(Vector3(to.x, to.z, -to.y), 1.0 - exp(-2.0 * delta))
 	RenderingServer.global_shader_parameter_set(&"wind", wind)
+	if ClassDB.class_exists(&"D3Particles") and ClassDB.class_has_method(&"D3Particles", &"set_wind"):
+		ClassDB.class_call_static(&"D3Particles", &"set_wind", wind)
 
 
 ## The breath of the hero, the follower and the people near, while the weather is one of the cold ones (flag bit 0)
@@ -402,8 +404,7 @@ func _put_sound() -> void:
 	player.play()
 
 
-## A weather's particle (eType 9, its curves a card system's):
-## drawn as a card system (ours), or null.
+## A weather's particle (eType 9: drops its .phy moves, native D3Particles), or null.
 func _weather_particle(g: Object, part: String) -> Node3D:
 	var infos: Dictionary = main.get("particle_infos")
 	if not infos.has(part):
@@ -411,7 +412,6 @@ func _weather_particle(g: Object, part: String) -> Node3D:
 	var data: Dictionary = (infos[part] as Dictionary).duplicate()
 	if data.is_empty():
 		return null
-	data["kind"] = 0
 	data["hold_frames"] = true  # its sheets' frames are variants: one each, kept (particle_system.gd)
 	return main.ParticleSystem.build(g, part, func(tex: String) -> Array: return main.call("_particle_texture", g, tex), data)
 

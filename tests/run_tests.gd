@@ -1110,6 +1110,28 @@ func _level_area_checks() -> void:
 	husband.happened("actor", "Bowl")
 	husband.pass_slain(later, func(_a: String) -> bool: return false)
 	check(husband.state["Quest\\H.qst"] == 3, "... a bounty's too")
+	var pack: Dictionary = obj.call(11, 2, "")
+	pack["text_1"] = "Pack"
+	var again: Dictionary = pack.duplicate(true)
+	again["uid"] = 3
+	var ambush = QS.new()  # two steps that wait for one group: its one death passes both, the second in a while
+	ambush.infos["Quest\\G.qst"] = {"type": 2, "unassigned": [{"next_step": 1, "objectives": [obj.call(4, 1, "Bridge")]}],
+			"steps": [{"uid": 1, "name": "Ambush", "sets": [{"next_step": 2, "objectives": [pack]}]},
+			{"uid": 2, "name": "Brutes", "sets": [{"next_step": 9, "objectives": [again]}]},
+			{"uid": 9, "name": "Talk", "sets": [{"next_step": 10, "objectives": [obj.call(3, 4, "Angel")]}]}]}
+	ambush.side = ["Quest\\G.qst"]
+	ambush.happened("area", "Bridge")
+	ambush.happened("group", "Pack")
+	var went := [ambush.state["Quest\\G.qst"]]
+	ambush.pass_dead_groups(Time.get_ticks_msec(), func(_a: String) -> bool: return true)
+	ambush.pass_dead_groups(later, func(_a: String) -> bool: return false)
+	went.append(ambush.state["Quest\\G.qst"])
+	ambush.pass_dead_groups(later, func(_a: String) -> bool: return true)
+	went.append(ambush.state["Quest\\G.qst"])
+	check(went == [2, 2, 9], "a group killed before its step passes that step (%s)" % [went])
+	var EG := load("res://viewer/effect_groups.gd")
+	check(EG.class_order("Actor\\X1_Crusader_Female.acr") == 5 and EG.class_order("Actor\\p6_Necro_Male.acr") == 6
+			and EG.class_order("Actor\\Zombie_A.acr") == -1, "an effect group's class order")
 	_meter_checks(QS, obj)
 	_keys_passed_checks()
 	_leftover_call_checks()

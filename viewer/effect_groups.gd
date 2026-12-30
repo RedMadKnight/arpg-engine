@@ -215,6 +215,24 @@ const WEIGHT_BY_CLASS := 16
 const WEIGHT_BY_GAME_TYPE := 17
 const WEIGHT_BY_RUNE := 15  # EFFECT_WEIGHT_BY_RUNE (d3sno f58_enums EffectWeightMethod)
 const TAG_TOPOLOGY := 0x10450
+const CLASS_ORDER := ["demonhunter", "barbarian", "wizard", "witchdoctor", "monk", "crusader", "necro"]
+
+
+static func class_order(actor: String) -> int:
+	for i in CLASS_ORDER.size():
+		if actor.to_lower().contains(CLASS_ORDER[i]):
+			return i
+	return -1
+
+
+## Whose class and gender an effect goes by: a class's own body (the hero, a mirror image), else the hero.
+func _who(piece: Node3D) -> String:
+	var actor := String(piece.get_meta("actor", "")).get_file().get_basename().to_lower() if piece != null else ""
+	if class_order(actor) >= 0 and actor.contains("male"):
+		return actor
+	return String(main.get("player_choice")).get_file().get_basename().to_lower()
+
+
 func _picked(info: Dictionary, piece: Node3D = null) -> Array:
 	var items: Array = info.get("items", [])
 	if int(info.get("weight_method", 0)) == WEIGHT_BY_RUNE and not items.is_empty():
@@ -248,8 +266,12 @@ func _picked(info: Dictionary, piece: Node3D = null) -> Array:
 			var hostile: bool = piece != null and piece != main.get("walker") and bool(piece.get_meta("creature", false)) \
 					and bool(main.call("_foe", piece))
 			return [items[clampi(1 if hostile else 0, 0, items.size() - 1)]]
-		WEIGHT_BY_RESOURCE, WEIGHT_BY_RARITY, WEIGHT_BY_WEAPON, WEIGHT_BY_LOOK, WEIGHT_BY_DAMAGE_TYPE, \
-				WEIGHT_BY_GENDER, WEIGHT_BY_CLASS, WEIGHT_BY_GAME_TYPE:
+		WEIGHT_BY_GENDER:  # a man's, a woman's: the shouts, a death's scream
+			return [items[mini(1 if _who(piece).contains("female") else 0, items.size() - 1)]]
+		WEIGHT_BY_CLASS:  # in the order of the files' own groups (SkillSwitch_castLoopSwitch)
+			var kind := class_order(_who(piece))
+			return [items[kind]] if kind >= 0 and kind < items.size() else []
+		WEIGHT_BY_RESOURCE, WEIGHT_BY_RARITY, WEIGHT_BY_WEAPON, WEIGHT_BY_LOOK, WEIGHT_BY_DAMAGE_TYPE, WEIGHT_BY_GAME_TYPE:
 			return [items[0]]  # (ours: the value it goes by is not kept here; the first variant)
 		_:
 			return []  # an unknown method plays nothing

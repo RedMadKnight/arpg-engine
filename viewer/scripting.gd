@@ -2639,9 +2639,12 @@ func _process(_delta: float) -> void:
 	if not timed.is_empty():
 		_timed_tick(now)
 	_conductor_beats(now)
-	if now >= slain_due and quests != null and not (quests.slain as Dictionary).is_empty():
+	if now >= slain_due and quests != null:
 		slain_due = now + 1000
-		quests.pass_slain(now, _lives)
+		if not (quests.slain as Dictionary).is_empty():
+			quests.pass_slain(now, _lives)
+		if not groups_dead.is_empty() and (main.talk == null or String(main.talk.get("current")) == ""):
+			quests.pass_dead_groups(now, _group_over)
 	_step_queues()
 	gates.step(now)
 	_step_node_paths()
@@ -2960,6 +2963,12 @@ func _group_said(gh: int) -> Variant:
 func _in_group(gh: int) -> Array:
 	return (by_group.get(gh, []) as Array).filter(func(id: float) -> bool:
 		return actors[id]["alive"] and not actors[id]["deleted"] and not actors[id].get("left_out", false) and not _ran_out(id))
+
+
+## Whether the group of this name was killed and nothing of it is left or still to come.
+func _group_over(group: String) -> bool:
+	var gh := hash33_ci(group)
+	return groups_dead.has(gh) and not (by_group.get(gh, []) as Array).is_empty() and _in_group(gh).is_empty()
 
 
 ## Whether a spawner has put out all its limit lets it: it dies of that. One with no limit never does.

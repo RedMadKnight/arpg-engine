@@ -1049,6 +1049,32 @@ func pass_slain(now: int, lives: Callable) -> void:
 				break
 
 
+## A step that waits for the death of a group killed before it began (the Leaper Ambush's two steps name one
+## group) passes, SLAIN_WAIT after it began and with nothing of the group left or still to come (`dead`, group
+## name -> bool). Ours, as pass_slain.
+func pass_dead_groups(now: int, dead: Callable) -> void:
+	for q: String in open():
+		var step := int(state.get(q, START))
+		if step < 0 or failed.has(q) or not entered.has(q) or now - int(entered[q]) < SLAIN_WAIT:
+			continue
+		var sets := _sets_of(q, step)
+		for si in sets.size():
+			if int(sets[si]["next_step"]) < 0:
+				continue
+			var counted := false
+			for o: Dictionary in sets[si]["objectives"]:
+				if int(o["kind"]) == 11 and _needed(o) == 1 and not objective_met(q, si, o) and dead.call(String(o["text_1"])):
+					_count(_key(q, step, str(si), o), o)
+					counted = true
+			if counted:
+				if _count_set(q, step, si, sets[si], "", ""):
+					_enter(q, int(sets[si]["next_step"]))
+					happened("", "")
+				else:
+					changed.emit()
+				break
+
+
 func _enter(quest: String, step: int) -> void:
 	var old := int(state.get(quest, START))
 	entered[quest] = Time.get_ticks_msec()

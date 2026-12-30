@@ -343,6 +343,10 @@ func buy(item: Dictionary) -> bool:
 		return false
 	last_bought = got
 	if paid_in == "shards":
+		main.call("achieve", 32, -1, {}, cost)
+	else:
+		main.call("achieve", 21, int(got.get("gbid", -1)), {"item": got}, count)
+	if paid_in == "shards":
 		main.set("blood_shards", _purse() - cost)
 	else:
 		main.set("gold", _purse() - cost)

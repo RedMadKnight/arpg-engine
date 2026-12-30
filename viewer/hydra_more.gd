@@ -886,12 +886,20 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		s.call("start_bounty_scenes")
 		return [])
 
-	# --- done as nothing (said once in the notes): achievements, rifts, set dungeons, hirelings; overlay music
+	for n: String in ["AchievementSendEvent", "AchievementSendSetDungeonEvent"]:
+		h.set_value(n, func(a: Array) -> Array:
+			main.call("achieve_scripted", a)
+			return [])
+	h.set_value("AchievementSendCursedChestCompletedEvent", func(a: Array) -> Array:  # its last number: the killed (ours)
+		var counts := a.filter(func(x: Variant) -> bool: return x is float)
+		main.call("achieve", 3200, -1, {"killed": int(counts[-1]) if not counts.is_empty() else 0})
+		return [])
+
+	# --- done as nothing (said once in the notes): rifts, set dungeons, hirelings; overlay music
 	# (none is played), an escort's next look at the only player there is, a turned head with no reach ---
 	for n in ["PowerIncrementLockGlobalsCounter", "ActorResetFollowTarget",
 			"MinimapSetUseAltIcon", "ActorBroadcastLookAt",
 			"ActorScaleHPAndDamageToTieredRiftLevel", "ActorClearBuffsFlaggedForGreaterRiftEntry", "MusicStopOverlays",
-			"AchievementSendEvent", "AchievementSendSetDungeonEvent", "AchievementSendCursedChestCompletedEvent",
 			"SetDungeonStatsRecordFailure", "SetDungeonReset", "SetDungeonComplete", "SetDungeonClosingTriggered",
 			"GameDestroyDeathPortalWorld",
 			"GameSetLootRunBossActive", "GameSetLootRunBossKilled", "GameUpdateRiftStats",

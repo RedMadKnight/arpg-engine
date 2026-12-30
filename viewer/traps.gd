@@ -270,7 +270,9 @@ func _strikes(t: Dictionary) -> void:
 			continue
 		var top: float = main.call("_life_top", other)
 		var share := ELITE_SHARE if String(main.call("_rank", other)) in ["champion", "rare", "unique", "boss"] else TRAP_SHARE
+		main.set("blow_of", {"trap": main.call("_sno_number", 1, String(piece.get_meta("actor", "")))})
 		main.call("hurt_foe", other, top * share)
+		main.set("blow_of", {})
 		if not is_instance_valid(other) or bool(other.get_meta("dead", false)) \
 				or float(other.get_meta("life", 1.0)) <= 0.0:  # (a death its power replaces comes later)
 			main.streaks.trap_killed()

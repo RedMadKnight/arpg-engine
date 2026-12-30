@@ -27,6 +27,7 @@
 extends Control
 
 signal dev_tools_requested
+signal achievements_requested
 signal films_requested                # Cinematics: main.gd opens the films' list (cutscene.gd)
 signal quit_requested
 signal setting_changed(key: String, value: Variant)
@@ -37,7 +38,7 @@ signal preview_wanted(actor: String, hero: Dictionary)  # the hero (or class) fo
 const HeroesLib := preload("res://viewer/heroes.gd")
 const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 # the game menu's buttons the engine has nothing behind (GameMenu.ui), left out of its stacks
-const GAME_MENU_SKIP := ["button_achievements", "CreditsButton", "AnniversaryInfoButton", "ExpansionInfoButton",
+const GAME_MENU_SKIP := ["CreditsButton", "AnniversaryInfoButton", "ExpansionInfoButton",
 		"button_logout", "button_openGameToPublic", "koKR_Icons", "HeroRactor"]
 
 ## Sound page: the game's names for its volumes, and the audio bus each one sets.
@@ -1796,6 +1797,9 @@ func _use_game_menu(logo: Texture2D) -> void:
 	d.on("CinematicsButton", func() -> void:
 		close_all()
 		films_requested.emit())
+	d.on("button_achievements", func() -> void:
+		close_all()
+		achievements_requested.emit())
 	d.on("button_customerService", func() -> void:
 		close_all()
 		dev_tools_requested.emit())

@@ -308,6 +308,7 @@ func buy_slots() -> bool:
 	main.set("gold", int(main.get("gold")) - cost)
 	parts[mode]["slots"] = next_slots()
 	save_stash()
+	main.call("achieve", 19)
 	main.call("_save_hero")
 	main.call("artisan_done")  # the gold shown again
 	refresh()

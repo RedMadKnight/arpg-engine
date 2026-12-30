@@ -1045,6 +1045,10 @@ func live_power(x: Variant) -> String:
 
 
 ## The seconds left of the buffs a power has on the hero (the longest; 0 none), and that time set.
+func foe_has(piece: Node3D, power: String) -> bool:
+	return has_power_buff(power, piece)
+
+
 func time_left(power: String) -> float:
 	var most := 0.0
 	for r: Dictionary in _records(power, -1, HERO):
@@ -3775,7 +3779,9 @@ func _hydra_game() -> void:
 	_h("TimeGetGameTime", func(_a: Array) -> Array: return [floorf(_now() * 60.0)])
 	_h("GetSetDungeonOwner", func(_a: Array) -> Array: return [NO_ACTOR])
 	_h("DisplayGameMessage", func(_a: Array) -> Array: return [])
-	_h("AchievementSendEvent", func(_a: Array) -> Array: return [])
+	_h("AchievementSendEvent", func(a: Array) -> Array:
+		main.call("achieve_scripted", a)
+		return [])
 	for ref: String in ["ReferencePower", "ReferenceActor", "ReferenceEffectGroup", "ReferenceRope", "ReferenceMonster"]:
 		_h(ref, func(a: Array) -> Array: return [_arg(a, 0)])
 

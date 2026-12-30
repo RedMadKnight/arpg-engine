@@ -61,6 +61,7 @@ const EXPERIENCE_TABLE := "GameBalance\\ExperienceTable.gam"
 const GOLD_COST_LEVEL_AT := 0x1D0  # ExperienceLevel GoldCostLevelScalar (d3sno), rows as loot.gd reads them
 const ENCHANT_X1_ABOVE := 60       # a level requirement above this: the X1 cost and ingredients
 const LootLib := preload("res://viewer/loot.gd")
+const AchievementsLib := preload("res://viewer/achievements.gd")
 const SOUND_TAB := "UI_Panel_Crafting_TabMenu"
 const SOUND_CRAFT := "UI_Panel_Crafting_CraftItem"
 const SOUND_DONE := {0: "UI_Panel_Crafting_ItemComplete", 1: "UI_Panel_Crafting_ItemComplete", 2: "UI_Panel_Crafter_Mystic_ItemComplete"}
@@ -279,6 +280,16 @@ func _recipes() -> Array:
 		var rows: Array = _g().call("balance_info", "GameBalance" + char(92) + BALANCE[crafter] + ".gam").get("recipes", [])
 		recipes[crafter] = rows.filter(func(r: Dictionary) -> bool: return int(r["crafter"]) == crafter)
 	return recipes[crafter]
+
+
+## Whose recipe one is (its gbid), -1 for none's.
+var _whose := {}
+func recipe_crafter(gbid: int) -> int:
+	if _whose.is_empty() and _g() != null:
+		for kind: int in BALANCE:
+			for r: Dictionary in _g().call("balance_info", "GameBalance" + char(92) + BALANCE[kind] + ".gam").get("recipes", []):
+				_whose[int(r["gbid"])] = int(r["crafter"])
+	return int(_whose.get(gbid, -1))
 
 
 ## The Train rows in order: the cost of going from level N to N+1 is the row "..._Train_LevelN".
@@ -818,6 +829,7 @@ func craft(r: Dictionary, info: Dictionary) -> bool:
 		main.call("drop_item", item)
 	note.text = "%s: %s" % [_word("Crafting"), String(main.call("_item_name", item))]
 	_work(SOUND_CRAFT)
+	main.call("achieve", AchievementsLib.CRAFT, int(item.get("gbid", -1)), {"item": item, "crafter": crafter, "by_hero": true})
 	refresh()
 	return true
 
@@ -843,6 +855,7 @@ func train() -> bool:
 	_set_level(level() + 1)
 	note.text = "%s %d" % [_word("Level"), level()]
 	_work(SOUND_TRAIN)
+	main.call("achieve", AchievementsLib.CRAFTER_LEVEL, level(), {"crafter": crafter})
 	refresh()
 	return true
 
@@ -917,6 +930,7 @@ func salvage(item: Dictionary, show := true) -> bool:
 	elif int(item.get("ancient", 0)) == 2:
 		rolls = 1  # the game's own primal treasure class (global SNO 2015) is not read: its normal one, once
 	main.call("_take_from_bag", item, true)
+	main.call("achieve", AchievementsLib.SALVAGE, int(item.get("gbid", -1)), {"item": item})
 	var by: Dictionary = _loot().get("by_gbid")
 	for gem: Variant in item.get("gems", []):  # the gems come back
 		var gem_row: Dictionary = by.get(int(gem), {})
@@ -931,6 +945,7 @@ func salvage(item: Dictionary, show := true) -> bool:
 					made = made.duplicate()
 					made.erase("unidentified")
 				var many := int(d.get("count", 1))
+				main.call("achieve", AchievementsLib.MATERIAL, int(made.get("gbid", -1)), {"item": made}, many)
 				if not main.call("add_carried", made, many):
 					main.call("drop_carried", made, many)
 				var name := String(main.call("_item_name", made))
@@ -973,6 +988,7 @@ func repair(item: Dictionary, sound := SOUND_REPAIR) -> bool:
 	var made := item.duplicate()
 	made.erase("worn")
 	main.call("replace_item", item, made)
+	main.call("achieve", AchievementsLib.REPAIR, int(made.get("gbid", -1)), {"item": made})
 	note.text = "%s: %s" % [_word("Repair"), String(main.call("_item_name", made))]
 	_work(sound)
 	refresh()
@@ -994,6 +1010,7 @@ func repair_all() -> bool:
 		var made := it.duplicate()
 		made.erase("worn")
 		main.call("replace_item", it, made)
+	main.call("achieve", AchievementsLib.REPAIR, -1, {}, items.size())
 	note.text = "%s: %d" % [_word("Repair All"), total]
 	_work(SOUND_REPAIR_ALL)
 	refresh()
@@ -1055,6 +1072,9 @@ func transmogrify(item: Dictionary, gbid: int) -> bool:
 	main.call("replace_item", item, made)
 	main.call("_equipment_changed")  # the hero dressed again in the looks
 	transmogging = made
+	if gbid >= 0:
+		main.call("achieve", AchievementsLib.TRANSMOG, int(made.get("gbid", -1)), {"item": made})
+		main.achievements.looked()
 	note.text = "%s: %s" % [_word("Transmogrify"), String(main.call("_item_name", main.call("look_of", made)))]
 	_sound(SOUND_TRANSMOG)
 	main.call("serve", artisan, "work")
@@ -1180,6 +1200,9 @@ func dye(item: Dictionary, row: Dictionary) -> bool:
 	main.call("replace_item", item, made)
 	main.call("_equipment_changed")
 	transmogging = made
+	if made.has("dye"):
+		main.call("achieve", AchievementsLib.DYE, int(row.get("gbid", -1)), {"item": made})
+		main.achievements.dyed()
 	_sound(SOUND_TRANSMOG)
 	main.call("serve", artisan, "work")
 	main.call("artisan_done")
@@ -1244,7 +1267,6 @@ func _show_gems() -> void:
 ## (onto its stack when there is one); with no room it falls on the ground at the hero instead of the
 ## action failing. A legendary gem keeps its rank (the ranks are the hero's, by gem name). Then the
 ## item is replaced by its gemless copy (worn: the hero's stats are refreshed).
-## (The game's per-gem "unsocket" achievement event: no achievements in the engine.)
 func remove_gems(item: Dictionary) -> bool:
 	var gems: Array = item.get("gems", [])
 	if gems.is_empty():
@@ -1256,6 +1278,7 @@ func remove_gems(item: Dictionary) -> bool:
 		if gem.is_empty():
 			continue  # an unknown gbid: lost with the socket (ours)
 		names.append(String(main.call("_item_name", gem)))
+		main.call("achieve", AchievementsLib.UNSOCKET, AchievementsLib.gem_kind_of(gem), {"item": gem})
 		if not main.call("add_carried", gem):
 			main.call("drop_item", gem)  # no room: on the ground beside the hero
 	var made := item.duplicate()
@@ -1470,6 +1493,7 @@ func enchant(item: Dictionary, i: int) -> bool:
 	made["enchants"] = int(item.get("enchants", 0)) + 1
 	main.call("replace_item", item, made)
 	enchanting = made
+	main.call("achieve", AchievementsLib.ENCHANT, int(made.get("gbid", -1)), {"item": made})
 	offers = [int(affixes[i])] + rolled
 	_sound(SOUND_ENCHANT)
 	main.call("serve", artisan, "work")

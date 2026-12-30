@@ -13,6 +13,7 @@ extends Node
 
 const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 const SkillsLib := preload("res://viewer/skills.gd")
+const AchievementsLib := preload("res://viewer/achievements.gd")
 
 const TIERS := [10, 20, 30, 40, 50, 75, 100, 150, 200, 300]
 const POOL_RANKS := {"champion": 3.0, "rare": 5.0}   # their experience in the pool, times the monster's
@@ -171,6 +172,7 @@ func touched() -> void:
 ## The hero smashed a thing (told before it is marked broken: the power's script asks what it was).
 func smashed(piece: Node3D) -> void:
 	_watch()
+	main.call("achieve_sno", AchievementsLib.SMASH, 1, String(piece.get_meta("actor", "")))
 	things += 1
 	things_last = main.call("_now")
 	var scripts: Object = main.power_scripts
@@ -209,6 +211,7 @@ func _watch() -> void:
 		pool = 0.0
 		grace_until = 0.0
 		tier = -1
+		main.call("achieve", AchievementsLib.COUNTER_RESET, AchievementsLib.COUNTER_KILLS)
 		if count >= least() and main.loot != null:
 			var t := clampi(tier_of(count), 0, TIERS.size() - 1)
 			var bonus: float = main.call("global_value", "massacre_xp_bonus_%d" % t, 1.0)
@@ -219,6 +222,7 @@ func _watch() -> void:
 	if things > 0 and now > things_last + THINGS_TIME:
 		var many := things
 		things = 0
+		main.call("achieve", AchievementsLib.COUNTER_RESET, AchievementsLib.COUNTER_THINGS)
 		if things_least > 0 and many >= things_least and main.power_scripts != null:
 			var left := float(main.power_scripts.call("time_left", THINGS_POWER))
 			things_ended = {"things": many, "seconds": left + THINGS_TIME if left > 0.0 else 0.0}

@@ -281,6 +281,8 @@ func _wear(gbid: int) -> void:
 	var now: Array = (hero.get("cube_slots", [-1, -1, -1]) as Array).duplicate()
 	now[shown_slot] = -1 if int(now[shown_slot]) == gbid else gbid
 	hero["cube_slots"] = now
+	if now.all(func(x: Variant) -> bool: return int(x) != -1):
+		main.call("achieve", 531)
 	main.call("_save_hero")
 	main.call("_hero_progress", main.call("_native_game"), false)  # the powers applied again (185)
 	refresh()

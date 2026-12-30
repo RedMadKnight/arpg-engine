@@ -28,6 +28,7 @@ const STANDS := ["KanaiCube_Stand", "KanaiCube_Stand_NOCUBE"]
 const COW_WORLD := "Worlds\\p2_TotallyNotACowLevel.wrl"
 const GEM_OF_EASE := "Unique_Gem_003_x1"
 const GEM_OF_EASE_RANK := 25
+const CUBE_EVENTS := {0: 524, 1: 530, 2: 525, 3: 526}  # the achievements' events (achievements.gd EXTRACTED ...)
 const GEM_KINDS := ["Amethyst", "Emerald", "Ruby", "Topaz", "Diamond"]
 ## The salvage materials by an item's quality (0 normal, 1 magic, 2 rare; CurrencyConversions.gam).
 const MATERIALS := [-363607620, -1585802162, -605947593]
@@ -110,6 +111,7 @@ func give(hardcore: bool) -> bool:
 		return false
 	account(hardcore)["owned"] = true
 	save_file()
+	main.call("achieve", 302, 3)
 	return true
 
 
@@ -534,6 +536,8 @@ func transmute(r: Dictionary, item: Dictionary, more := {}) -> String:
 			close()
 			return "Portal"
 	_pay(r)
+	if CUBE_EVENTS.has(action):
+		main.call("achieve", CUBE_EVENTS[action], int(item.get("gbid", -1)), {"item": item if made.is_empty() else made})
 	if action == 8:  # as many gems as the recipe's gem ingredient (9 when it names none, ours)
 		var gems_used := ingredient_quantity(r, 9) if ingredient_quantity(r, 9) > 0 else 9
 		_take(int(item["gbid"]), gems_used)

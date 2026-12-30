@@ -403,6 +403,7 @@ func _ready() -> void:
 	talk.started.connect(func(c: String) -> void:
 		mark_wait = 0.0  # the icons over the NPCs looked at again
 		_conversation_begun(c)
+		_achieve_talk(c)
 		if scripting.get("g") != null:
 			scripting.call("conversation_started", c))
 	talk.set("was_heard", func(c: String) -> bool:  # (one a quest waits for again, resumed at its save step, is not)
@@ -411,6 +412,7 @@ func _ready() -> void:
 	talk.played.connect(func(c: String) -> void:
 		mark_wait = 0.0
 		_maybe_outro(c)
+		achieve_sno(AchievementsLib.CONVERSATION, 12, c)
 		if scripting.get("g") != null:
 			scripting.call("conversation_played", c))
 	sfx = SfxLib.new()
@@ -3775,6 +3777,7 @@ func _bounty_done(quest: String) -> void:
 			continue
 		bounties.show_done(_quest_text(quest, "Name"), bounty_paid, hud)
 		bounties.count(act, list)
+		achieve_sno(AchievementsLib.BOUNTY, 31, quest)
 	bounty_paid = ""
 
 
@@ -3915,6 +3918,7 @@ func _start_rift(tier: int, empowered := false) -> void:
 	rift = {"level": 0, "progress": 0.0, "target": RiftsLib.target(percent), "guardian": "",
 			"done": false, "tier": tier, "started": Time.get_ticks_msec(), "deaths": 0, "seed": rng.randi(),
 			"empowered": empowered, "gold0": gold, "xp": 0, "gem_tries": 0}
+	achieve(AchievementsLib.RIFT_BEGUN)
 	if tier > 0:  # ported into a tiered rift: every cooldown reset and Nephalem Glory taken off
 		skill_ready.clear()
 		glory_until = 0.0
@@ -3964,6 +3968,7 @@ func _rift_kill(piece: Node3D) -> void:
 		return
 	if piece.get_meta("rift_guardian", false):
 		rift["done"] = true
+		achieve(AchievementsLib.RIFT)
 		var g := _native_game()
 		current_hero["town_portal"] = {"world": String(current_hero.get("world", "")),
 				"position": [piece.position.x, piece.position.y, piece.position.z], "facing": 0.0, "act": 0, "rift": true}
@@ -3980,6 +3985,7 @@ func _rift_kill(piece: Node3D) -> void:
 			said = "%s: %d:%02d" % [rift_word(tier), int(took) / 60, int(took) % 60]
 			_drop_legendary_gem(g, piece.position)
 			if took <= _greater_rift_time():
+				achieve(AchievementsLib.GREATER_RIFT, tier)
 				if tier > int(current_hero.get("rift_best", 0)):
 					current_hero["rift_best"] = tier
 					current_hero["rift_best_time"] = took
@@ -4166,6 +4172,7 @@ func upgrade_gem(row: Dictionary, tier: int) -> bool:
 		ranks[String(row["name"])] = rank + 1
 		current_hero["gem_ranks"] = ranks
 		_save_hero()
+		achieve(AchievementsLib.GEM_UPGRADED, int(row.get("gbid", -1)), {"item": row})
 	_status("%s: %s" % [_item_name(row), "+1" if rose else "-"])
 	_hero_progress(_native_game(), false)
 	return rose
@@ -4823,6 +4830,157 @@ func _fury_full() -> void:
 	get_tree().create_timer(FURY_FULL_SECONDS + 0.05).timeout.connect(_skill_buffs_ended)
 
 
+## The account's achievements (achievements.gd): `event` happened, to `what`, `of` telling more, `many` times.
+const AchievementsLib := preload("res://viewer/achievements.gd")
+const AchievementsWindowLib := preload("res://viewer/achievements_window.gd")
+var achievements: AchievementsLib = null
+var achievements_window: Control = null
+var game_began := 0.0  # when the game played now began (_now)
+
+func achieve(event: int, what := -1, of := {}, many := 1) -> void:
+	if achievements != null and not current_hero.is_empty():
+		achievements.send(event, what, of, many)
+
+
+## As achieve, for a file's own number: `path` of the group `group`.
+func achieve_sno(event: int, group: int, path: String, of := {}, many := 1) -> void:
+	if achievements != null and not path.is_empty():
+		achieve(event, _sno_number(group, path), of, many)
+
+
+var _sno_numbers := {}
+func _sno_number(group: int, path: String) -> int:
+	if not _sno_numbers.has(path):
+		var g := _native_game()
+		_sno_numbers[path] = int(g.call("sno_handle", group, path.get_file().get_basename())) if g != null else -1
+	return _sno_numbers[path]
+
+
+func sno_of_power(power: String) -> int:
+	return _sno_number(29, power) if not power.is_empty() else -1
+
+
+func hero_area_sno() -> int:
+	return _sno_number(22, hero_area) if not hero_area.is_empty() else -1
+
+
+## A script's own achievement event: the number of its name's hash is among what it was called with.
+func achieve_scripted(args: Array) -> void:
+	if achievements == null:
+		return
+	var known: Dictionary = achievements.by_event.get(AchievementsLib.SCRIPTED, {})
+	for x: Variant in args:
+		var h := int(_native_game().call("hash33", (x as String).to_lower())) if x is String else int(x) if x is float or x is int else -1
+		if h != -1 and known.has(h & 0xFFFFFFFF):
+			achieve(AchievementsLib.SCRIPTED, h & 0xFFFFFFFF)
+
+
+func _achieve_talk(conversation: String) -> void:
+	achieve_sno(AchievementsLib.TALK_BEGUN, 12, conversation)
+	var g := _native_game()
+	var npcs: Array = (g.call("conversation_info", conversation) as Dictionary).get("npcs", []) if g != null else []
+	if not npcs.is_empty() and not String(npcs[0]).is_empty():
+		achieve_sno(AchievementsLib.TALK, 1, String(npcs[0]))
+
+
+## What an achievement gives: a pet or a finery, a look, an item (into the bag, else at the hero's feet). The banner's
+## parts are open by its being earned; the stash's tabs, the seasons', and the platinum are not given.
+func achievement_rewards(gifts: Dictionary) -> void:
+	var by: Dictionary = loot.get("by_gbid") if loot != null else {}
+	for k: String in gifts:
+		var gbid := String(gifts[k]).to_int()
+		var row: Dictionary = by.get(gbid, {})
+		if row.is_empty():
+			continue
+		match k:
+			"Reward Cosmetic":
+				_account_learn("pets" if String(cosmetic_kind(row)).is_empty() else "cosmetics", [gbid])
+			"Reward Transmog":
+				_account_learn("looks", [gbid])
+			"Reward Mailed Item":
+				if not add_carried(row):
+					drop_item(row)
+
+
+func achievement_earned(id: int) -> void:
+	if achievements_window != null:
+		achievements_window.call("fanfare", id)
+	_status(achievements.title(id))
+
+
+## The body places the hero can fill now: no off hand beside a weapon held in both.
+func worn_places() -> Array:
+	var out := range(1, 14)
+	if equipped.has(3) and _weapon_class(equipped[3]) in TWO_HANDED and not equipped.has(4):
+		out.erase(4)
+	return out
+
+
+func monster_kind(piece: Node3D) -> int:
+	var g := _native_game()
+	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", "")) if g != null else ""
+	return int((g.call("monster_info", mon) as Dictionary).get("type", -1)) if not mon.is_empty() and g.call("has", mon) else -1
+
+
+func crafter_level(kind: int) -> int:
+	return int(artisan_panel.call("level_of", kind)) if crafter_unlocked(kind) else 0
+
+
+func recipes_learned(kind: int) -> int:
+	return (account_crafters().get("recipes", []) as Array).filter(func(r: Variant) -> bool:
+		return int(artisan_panel.call("recipe_crafter", int(r))) == kind).size()
+
+
+func extracted_powers() -> int:
+	return (cube_panel.call("account", hero_hardcore())["powers"] as Array).size() if cube_panel != null else 0
+
+
+func legendary_gems_owned() -> Array:
+	var ranks: Dictionary = current_hero.get("gem_ranks", {})
+	return (loot.get("items") as Array).filter(func(r: Dictionary) -> bool: return ranks.has(String(r["name"]))) if loot != null else []
+
+
+## The hero is in a game: what it brings counts at once (levels, artisans, plans).
+func _achievements_begin(new_one: bool) -> void:
+	if achievements == null:
+		return
+	achievements.read_file(_native_game())
+	if new_one:
+		achievements.new_game()
+		game_began = _now()
+	achievements.quiet = true
+	achieve(AchievementsLib.JOINED)
+	for l in range(1, hero_level + 1):
+		achieve(AchievementsLib.HAS_LEVEL, l)
+	achievements.worn_changed({})
+	achievements.quiet = false
+
+
+## A monster died and the hero is rewarded: who struck last says which events those are.
+func _achieve_kill(piece: Node3D) -> void:
+	if achievements == null:
+		return
+	var actor := String(piece.get_meta("actor", ""))
+	var by: Dictionary = piece.get_meta("killed_by", {})
+	var of := {"piece": piece, "blow": by.get("power", ""), "killer": by.get("killer", 0), "trap": by.get("trap", 0)}
+	achieve_sno(AchievementsLib.KILL, 1, actor, of)
+	if by.get("hero", false):
+		achieve_sno(AchievementsLib.FATAL_BLOW, 1, actor, of)
+	if _is_elite(piece):
+		achieve_sno(AchievementsLib.KILL_ELITE, 1, actor, of)
+	if by.get("follower", false):
+		achieve_sno(AchievementsLib.KILL_BY_FOLLOWER, 1, actor, of)
+	elif by.has("trap"):
+		achieve_sno(AchievementsLib.KILL_BY_TRAP, 1, actor, of)
+	elif by.has("killer"):
+		achieve_sno(AchievementsLib.KILL_BY_MONSTER, 1, actor, of)
+
+
+## The blow being dealt is not the hero's: {"killer": its actor's number, "follower"} or {"trap"}, {} for the hero's.
+var blow_of := {}
+var _achievements_new := false  # a new game begins: _achievements_begin once its hero stands
+
+
 func _now() -> float:
 	return Time.get_ticks_msec() / 1000.0
 
@@ -5047,8 +5205,9 @@ func _input(event: InputEvent) -> void:
 func _close_panels() -> bool:
 	if not (shop_panel.visible or inventory_panel.visible or skills_panel.visible or waypoint_panel.visible
 			or attributes_panel.visible or stash_panel.visible or artisan_panel.visible or follower_panel.visible
-			or paragon_panel.visible or cube_panel.visible or rift_window.visible or armory.visible):
+			or paragon_panel.visible or cube_panel.visible or rift_window.visible or armory.visible or achievements_window.visible):
 		return false
+	achievements_window.call("close")
 	paragon_panel.visible = false
 	cube_panel.visible = false
 	rift_window.call("close")
@@ -5731,8 +5890,12 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	SkillsLib.attacks_per_second = attacks_per_second()
 	_frees_hero(g, power)
 	_spend(cost, secondary)
+	achieve(AchievementsLib.POWER, sno_of_power(power))
+	if cost > 0.0:
+		achieve(AchievementsLib.SPEND_RESOURCE, resource2_kind if secondary else RESOURCE_NAMES.find(resource_kind), {}, int(cost))
 	if life_cost > 0.0:
 		life = maxf(1.0, life - life_cost)
+		achieve(AchievementsLib.SPEND_LIFE, -1, {}, int(life_cost))
 	_take_charges(g, power, powers)
 	last_cast = now
 	last_attack = now
@@ -6707,6 +6870,8 @@ func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0, by:
 		return
 	var until := _now() + got
 	_cc_build(state, row, cc_kind, until)
+	if by == null or by == walker:
+		achieve(AchievementsLib.CONTROLLED, -1, {"piece": piece})
 	if kind in ["stun", "freeze", "blind", "charm", "taunt", "fear"]:
 		_interrupt_swing(piece)  # (braki2 248)
 	match kind:
@@ -10504,6 +10669,10 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		_on_hit_gains(dealt, gear)
 		if power_scripts != null:  # the script buffs' OnHitEffect (the hero's) and OnGetHitEffect (the foe's)
 			power_scripts.call("dealt", piece, dealt, kind, crit, blow_skill)
+	if by_hero and dealt > 0.0 and before > 0.0:
+		achieve_sno(AchievementsLib.HURT, 1, String(piece.get_meta("actor", "")), {"piece": piece, "blow": blow_skill})
+	if life <= 0.0 and before > 0.0:
+		piece.set_meta("killed_by", {"hero": true, "power": blow_skill} if by_hero else blow_of)
 	if blow and life <= 0.0 and before > 0.0 and float(gear.get("life_per_kill", 0)) > 0.0:
 		heal_hero(float(gear["life_per_kill"]))  # Hitpoints_On_Kill_Total (no reduction kept: 0)
 	if life <= 0.0 and by_hero and -life >= top:  # overkill: beyond its life by its whole life (ours)
@@ -13605,6 +13774,7 @@ func _reward(g: Object, piece: Node3D) -> void:
 		_hero_progress(g, false)
 	if loot == null:
 		return
+	_achieve_kill(piece)
 	loot.call("note_kill")  # a kill that gives experience: the legendary pity time runs (loot.gd)
 	var rank := _rank(piece)
 	var xp := _kill_xp(piece, rank) if not hero_dead and not bool(piece.get_meta("grants_no_xp", false)) else 0  # a dead hero gets none (its loot still falls)
@@ -13827,6 +13997,7 @@ func _gain_xp(g: Object, amount: int) -> void:
 	if loot != null and hero_level >= top_level():  # past the top level: paragon levels (paragon.gd)
 		var up := int(paragon.gain(hero_hardcore(), amount))
 		if up > 0:
+			achieve(AchievementsLib.PARAGON, paragon.level(hero_hardcore()), {}, up)
 			if notices == null or not notices.add("altLevelUp_splash", UiDialogLib.text_of_key("H2OLayout:AltLevelUp").replace(
 					"{s1}", str(paragon.level(hero_hardcore())))):
 				_status("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
@@ -13841,6 +14012,8 @@ func _gain_xp(g: Object, amount: int) -> void:
 		hero_xp -= int(loot.call("level_xp", hero_level))
 		hero_level += 1
 		gained += 1
+		achieve(AchievementsLib.LEVEL, hero_level)
+		achieve(AchievementsLib.HAS_LEVEL, hero_level)
 	if hero_level >= top_level() and hero_xp > 0:  # the rest of the grant goes on into paragon levels
 		var rest := hero_xp
 		hero_xp = 0
@@ -14658,6 +14831,7 @@ func _take(piece: Node3D, auto := false) -> void:
 		_nephalem_glory()
 	elif d.has("globe"):
 		_globe_heal(d.get("item", {}))
+		achieve(AchievementsLib.HEALED, 3)  # by a globe
 		if effect_groups != null and piece.has_meta("globe_fx"):
 			effect_groups.call("remove", int(piece.get_meta("globe_fx")))
 	elif d.has("shards"):
@@ -14670,6 +14844,7 @@ func _take(piece: Node3D, auto := false) -> void:
 			_pickup_refused(piece, auto, _word("Gold"), gold, gold_cap())
 			return
 		gold += int(d["gold"])
+		achieve(AchievementsLib.GOLD, -1, {}, int(d["gold"]))
 		_gem("picked_gold", [], null)
 		if float(power_totals().get("gold_heals", 0.0)) > 0.0:  # a power: gold heals as much
 			heal_hero(float(d["gold"]))
@@ -14691,6 +14866,7 @@ func _take(piece: Node3D, auto := false) -> void:
 			piece.set_meta("pick_failed", true)
 			return
 		_status(String(piece.get_meta("loot_name", "")))
+		achieve(AchievementsLib.ACQUIRE, int(d["item"].get("gbid", -1)), {"item": d["item"]}, int(d.get("count", 1)))
 		if not auto:
 			_vacuum(d["item"], piece.position, piece)
 		var take_sound := _item_sound(d, TAG_INVENTORY_SOUND)
@@ -14981,6 +15157,7 @@ func _play_hero(hero: Dictionary) -> void:
 	var begin_at := -1  # the act's start entrance, when the game begins there
 	if new_game or game_chosen:
 		streaks.reset()
+		_achievements_new = true
 		if talk != null:
 			talk.call("new_game")
 		if weather != null:
@@ -16280,7 +16457,10 @@ func _check_area(delta: float) -> void:
 		scripting.call("entered_scene", hero_scene)
 	var area := _area_of(e, walker.position)
 	if not area.is_empty() and area != hero_area:
+		if not hero_area.is_empty():
+			achieve(AchievementsLib.AREA_LEFT, hero_area_sno())
 		hero_area = area
+		achieve(AchievementsLib.AREA, hero_area_sno())
 		scripting.call("entered_area", hero_area)
 
 
@@ -16316,12 +16496,14 @@ func _story_over(quest: String) -> void:
 	var story: Array = quests.get("story")
 	if story.is_empty() or quest != String(story[-1]) or current_hero.is_empty():
 		return
+	achieve(AchievementsLib.ACT, int((quests.get("act_of") as Dictionary).get(quest, 4)) * 100)
 	var town := String(_town_of_act(int((quests.get("act_of") as Dictionary).get(quest, _hero_act()))).get("world", ""))
 	if not town.is_empty() and town != String(current_hero.get("world", "")):
 		_take_way.call_deferred({"worlds": [town], "entrance": -1, "position": Vector3.ZERO})
 
 
 func _on_act_reached(act: int) -> void:
+	achieve(AchievementsLib.ACT, (act - 1) * 100)
 	if current_hero.is_empty() or act < 0 or act >= (quests.get("act_starts") as Array).size():
 		return
 	current_hero["act_change_due"] = act
@@ -19151,6 +19333,7 @@ func socket_into(item: Dictionary) -> bool:
 				e["item"] = made
 				break
 	_take_from_bag(gem, false)
+	achieve(AchievementsLib.SOCKET, AchievementsLib.gem_kind_of(gem), {"item": gem})
 	socket_gem = {}
 	_status("%s -> %s" % [_item_name(gem), _item_name(made)])
 	if worn:
@@ -20705,6 +20888,7 @@ func unlock_follower(name: String) -> void:
 		current_hero["followers"] = []
 	(current_hero["followers"] as Array).append(name)
 	_save_hero()
+	achieve(AchievementsLib.FOLLOWER, ["", "Templar", "Scoundrel", "Enchantress"].find(name))
 	if notices != null:
 		notices.add("newhireling", _follower_name(name))
 	if scripting != null:
@@ -20743,6 +20927,7 @@ func unlock_crafter(kind: int) -> void:
 		return
 	(current_hero["crafters"] as Array).append(kind)
 	_save_hero()
+	achieve(AchievementsLib.CRAFTER, kind)
 	show_workshops()
 	if scripting != null:
 		scripting.call("apply_ranges")
@@ -21010,6 +21195,10 @@ func _account_learn(key: String, gbids: Array) -> void:
 		if int(x) != -1 and not list.has(int(x)):
 			list.append(int(x))
 			added = true
+			if key == "recipes":
+				achieve(AchievementsLib.RECIPE, int(x), {"crafter": int(artisan_panel.call("recipe_crafter", int(x)))})
+			elif key == "pets":
+				achieve(AchievementsLib.PET, int(x))
 	c[key] = list
 	if added and key == "looks" and notices != null and gbids.size() == 1 and inventory_panel != null:
 		var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(gbids[0]), {})
@@ -21338,6 +21527,8 @@ func equip(item: Dictionary, want_slot := -1) -> void:
 		if not add_carried(old):
 			drop_item(old)
 	_equipment_changed()
+	if achievements != null:
+		achievements.worn_changed(item)
 
 
 func unequip(slot: int, x := -1, y := -1) -> void:
@@ -22214,6 +22405,8 @@ func _arrive_to_use() -> void:
 func _use_now(piece: Node3D) -> void:
 	var worn: bool = shrines != null and shrines.call("used_up", piece)
 	if shrines != null and shrines.call("use", piece):  # a shrine's buff, a health well
+		if not worn:
+			achieve(AchievementsLib.INTERACT, _gizmo_of(piece))
 		if not worn:  # (a used shrine, an empty well: nothing happens, and no script hears of it)
 			_tell_used(piece)
 		return
@@ -22230,7 +22423,7 @@ func _use_now(piece: Node3D) -> void:
 		_open_rift()  # the Nephalem obelisk: a rift
 		return
 	if KanaiCubeLib.is_altar(String(piece.get_meta("actor", ""))) and cube_panel != null \
-			and bool(cube_panel.call("give", hero_hardcore())):  # Kanai's Cube found: the account's from now on
+			and bool(cube_panel.call("give", hero_hardcore())):  # Kanai's Cube found (the crafter 3): the account's from now on
 		_status("%s!" % String(cube_panel.call("_cube_word", 0, "Kanai's Cube")))
 		_level_up_effect(false, false)  # (its look only)
 	if _talker(piece):
@@ -22767,6 +22960,7 @@ func _open_chest(piece: Node3D, opening: Dictionary) -> bool:
 	var g := _native_game()
 	if g == null or piece.get_meta("looted", false) or _gizmo_of(piece) != GIZMO_CHEST:
 		return false
+	achieve_sno(AchievementsLib.CHEST, 1, String(piece.get_meta("actor", "")))
 	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
 	var tags: Dictionary = info.get("tags", {})
 	var contact := 0.0
@@ -23074,6 +23268,7 @@ func learn_lore(name: String, voiced := false) -> void:
 	var title := String(journal.call("learn_lore", name))
 	if title.is_empty():
 		return
+	achieve_sno(AchievementsLib.LORE, 12, String(journal.call("lore_conversation", name)))
 	# its experience once per hero, Adventure Mode's own flags or not
 	var paid: Array = current_hero.get("lore_paid", [])
 	var known: Array = (current_hero.get("campaign", {}) as Dictionary).get("flags", [])
@@ -23374,6 +23569,7 @@ const STEP_SELECTABLE_FLAG := 64     # step flags bit 6
 
 
 func _quest_reward(quest: String, step: int) -> void:
+	achieve(AchievementsLib.QUEST_STEP, _sno_number(31, quest) << 8 | step & 0xFF)
 	var g := _native_game()
 	if g == null or loot == null:
 		return
@@ -23434,6 +23630,7 @@ func _quest_reward(quest: String, step: int) -> void:
 	if xp <= 0 and coins <= 0:
 		return
 	gold += coins
+	achieve(AchievementsLib.GOLD_REWARD, -1, {}, coins)
 	_gain_xp(g, xp)
 	var name := String(quest_tracker.call("_text", quest, "Name")) if quest_tracker != null else ""
 	var said := "%s: +%d %s, +%d %s" % [name if not name.is_empty() else quest.get_file().get_basename(), xp,
@@ -23463,6 +23660,8 @@ func _quest_difficulty_row(kind: int) -> Dictionary:
 
 ## A quest moved on: a main quest that began, or reached a selectable step, records the difficulty.
 func _quest_step_entered(quest: String, step: int, old: int) -> void:
+	if old < 0:
+		achieve(AchievementsLib.QUEST_STEP, _sno_number(31, quest) << 8 | 0xFF)  # its unassigned step: it began
 	var kind := int((quests.call("info", quest) as Dictionary).get("type", -1))
 	if old < 0 and step >= 0 and notices != null and QUEST_NEWS.has(kind):
 		var says := _quest_text(quest, "Step%dSplash" % step)
@@ -24921,7 +25120,9 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 					else _follower_hit() if piece == follower_piece and _follower_armed() \
 					else _weapon_hit() * _damage_scale() * share
 			if around != Vector3.INF and not foe.get_meta("dead", false):
+				blow_of = {"killer": _sno_number(1, String(piece.get_meta("actor", ""))), "follower": true}
 				_hurt_foe(foe, damage * float(_gem("pet_factor", [], 1.0)))  # a companion's blows kill, the kill counting as the hero's
+				blow_of = {}
 			else:
 				_wound_foe(foe, damage)
 	# its own powers (braki2 249, 356): a scripted friend's scripts are not run (its blows never kill)
@@ -27049,7 +27250,9 @@ func _lands_on_ally(piece: Node3D, who: Node3D, reach: float, power: String, sho
 	if _foe(who) and who != follower_piece and not pet:
 		var plain := _level_column(ML_DMG)
 		monster_on_monster = true  # (hurt_foe: the hero is not put on its list for it)
+		blow_of = {"killer": _sno_number(1, String(piece.get_meta("actor", ""))), "follower": piece == follower_piece}
 		hurt_foe(who, total * (_level_column(ML_HIRELING_DMG) / plain if plain > 0.0 else 1.0), false, kind)
+		blow_of = {}
 		monster_on_monster = false
 		return
 	hurt_ally(who, total)
@@ -27936,6 +28139,7 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 		dodge = minf(1.0, dodge + float(gear.get("dodge_additive", 0.0)))
 		if dodge > 0.0 and randf() < dodge:
 			float_number(walker, FLOAT_DODGE)
+			achieve(AchievementsLib.DODGED, -1, {"piece": piece})
 			if thorny:
 				_thorns(piece, 0.0, gear)
 			return
@@ -27994,9 +28198,16 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 	var block := minf(1.0, minf(1.0, float(gear.get("block_chance", 0.0))) + float(gear.get("block_uncapped", 0.0)))
 	if block > 0.0 and randf() < block:
 		float_number(walker, FLOAT_BLOCK)
+		achieve(AchievementsLib.BLOCKED, -1, {"piece": piece})
+		var unblocked := total
 		total = maxf(0.0, total - (float(gear.get("block_min", 0.0)) + randf() * float(gear.get("block_delta", 0.0)))
 				* (1.0 + float(gear.get("block_percent", 0.0))))
+		achieve(AchievementsLib.BLOCKED_DAMAGE, -1, {"piece": piece}, int(unblocked - total))
+	if not power.is_empty():
+		achieve(AchievementsLib.HIT_BY_POWER, sno_of_power(power), {"piece": piece})
 	if not harmless:
+		if total > 0.0:
+			achieve(AchievementsLib.HURT_BY_POWER, sno_of_power(power), {"piece": piece})
 		_hero_loses(total, kind, piece)
 	for k: String in dot_over:
 		_hero_add_dot(power, k, float((dot_over[k] as Array)[0]), float((dot_over[k] as Array)[1]))
@@ -28474,6 +28685,7 @@ func _is_primary(power: String) -> bool:
 func _hero_dies() -> void:
 	life = 0.0
 	hero_dead = true
+	achieve(AchievementsLib.DIED)
 	_boss_close()
 	if talk != null and bool(talk.call("pad_menu_open")):  # an open choice lies over the death's window
 		talk.call("pad_menu_back")
@@ -29840,7 +30052,7 @@ func _screen_open() -> bool:
 	if _boss_asking() or menus != null and bool(menus.call("is_open")):
 		return true
 	for p: Control in [inventory_panel, skills_panel, waypoint_panel, attributes_panel, stash_panel, shop_panel,
-			artisan_panel, follower_panel, paragon_panel, cube_panel, rift_window, armory, map_dialog, fast_equip]:
+			artisan_panel, follower_panel, paragon_panel, cube_panel, rift_window, armory, achievements_window, map_dialog, fast_equip]:
 		if p != null and p.visible:
 			return true
 	var lore: Control = journal.get("lore_dialog") if journal != null else null
@@ -30422,7 +30634,7 @@ func _pad_menu_roots() -> Array:
 	if map_dialog != null and map_dialog.visible:
 		return [map_dialog]
 	var out := []
-	for p: Control in [rift_window, armory, cube_panel, paragon_panel, artisan_panel, shop_panel, stash_panel, waypoint_panel, follower_panel,
+	for p: Control in [achievements_window, rift_window, armory, cube_panel, paragon_panel, artisan_panel, shop_panel, stash_panel, waypoint_panel, follower_panel,
 			attributes_panel, skills_panel, inventory_panel]:
 		if p != null and p.visible:
 			out.append(p)
@@ -33971,6 +34183,9 @@ func _build_ui() -> void:
 	menus.set("difficulty_names", DIFFICULTY_NAMES)  # for Select Hero's summary, before the levels are read
 	menus.main = self
 	menus.dev_tools_requested.connect(_toggle_dev_tools)
+	menus.achievements_requested.connect(func() -> void:
+		if achievements_window != null:
+			achievements_window.call("open"))
 	menus.films_requested.connect(func() -> void:
 		if cutscene != null:
 			var endings := []
@@ -34028,6 +34243,12 @@ func _build_ui() -> void:
 	paragon_panel = ParagonPanelLib.new()
 	paragon_panel.main = self
 	menu_layer.add_child(paragon_panel)
+	achievements = AchievementsLib.new()
+	achievements.main = self
+	menu_layer.add_child(achievements)
+	achievements_window = AchievementsWindowLib.new()
+	achievements_window.set("main", self)
+	menu_layer.add_child(achievements_window)
 	cube_panel = KanaiCubeLib.new()
 	cube_panel.main = self
 	menu_layer.add_child(cube_panel)

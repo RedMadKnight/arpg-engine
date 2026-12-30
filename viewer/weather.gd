@@ -138,6 +138,7 @@ func _show(g: Object, path: String) -> void:
 		main.grading.call("show_look", g, info.get("grading", []), starting)
 	if info.is_empty():
 		seen = {}
+		blend = 1.0
 		_fog(false, Color.BLACK, Vector2.ZERO)
 		_no_lights()
 		return
@@ -236,7 +237,7 @@ func _apply() -> void:
 	seen["span"] = span
 	seen["colour"] = colour
 	_fog(most > 0.001, colour, span, most)
-	_height_fog(fogged, colour, _band(dry), _band(wet), k, blend)
+	_height_fog(fogged, colour, _band(dry), _band(wet), k)
 	_lights(dry, wet, k)
 
 
@@ -245,11 +246,18 @@ func _apply() -> void:
 var height_fog_node: MeshInstance3D = null
 
 
-func _height_fog(on: bool, colour: Color, dry: Vector2, wet: Vector2, k: float, most := 1.0) -> void:
+func _height_fog(on: bool, colour: Color, dry: Vector2, wet: Vector2, k: float) -> void:
 	var has_dry := dry != Vector2.ZERO
 	var has_wet := wet != Vector2.ZERO
-	var share := lerpf(1.0 if has_dry else 0.0, 1.0 if has_wet else 0.0, k) * most
-	if not on or share <= 0.001:
+	var share := lerpf(1.0 if has_dry else 0.0, 1.0 if has_wet else 0.0, k) if on else 0.0
+	var band: Vector2 = dry.lerp(wet, k) if has_dry and has_wet else (dry if has_dry else wet)
+	if blend < 1.0 and float(left.get("height", 0.0)) > 0.001:  # the band of the weather before
+		band = (left["band"] as Vector2).lerp(band, blend) if share > 0.001 else left["band"]
+	if blend < 1.0:
+		share = lerpf(float(left.get("height", 0.0)), share, blend)
+	seen["height"] = share
+	seen["band"] = band
+	if share <= 0.001:
 		if height_fog_node != null and is_instance_valid(height_fog_node):
 			height_fog_node.visible = false
 		return
@@ -270,7 +278,6 @@ func _height_fog(on: bool, colour: Color, dry: Vector2, wet: Vector2, k: float, 
 		height_fog_node.material_override = mat
 		height_fog_node.position = Vector3(0, 0, -1)
 		cam.add_child(height_fog_node)
-	var band: Vector2 = dry.lerp(wet, k) if has_dry and has_wet else (dry if has_dry else wet)
 	var mat: ShaderMaterial = height_fog_node.material_override
 	mat.set_shader_parameter("fog_colour", colour)
 	mat.set_shader_parameter("top", maxf(band.x, band.y))

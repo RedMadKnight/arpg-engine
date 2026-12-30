@@ -1022,7 +1022,8 @@ func _native_game() -> Object:
 	player_actors = []
 	native_worlds = native.call("list", "*.wrl")
 	_free_world_pieces()
-	for read: Dictionary in [english_powers, skill_shares, skill_kinds, skill_controls, _skill_english]:
+	for read: Dictionary in [english_powers, skill_shares, skill_kinds, skill_controls, _skill_english,
+			item_flavours, corpseless]:
 		read.clear()  # another folder's texts and numbers
 	light_infos = {}
 	_open_helpers()
@@ -4320,6 +4321,8 @@ var loot: RefCounted = null   # loot.gd, per game folder
 var hero_level := 1:
 	set(v):
 		hero_level = v
+		if v != SkillsLib.hero_level:
+			BrainsLib.power_specs.clear()  # (read at the level the monsters had)
 		SkillsLib.hero_level = v  # the formulas' level of the one a power is on
 var hero_xp := 0              # towards the next level
 var gold := 0
@@ -19233,8 +19236,8 @@ func mystery_roll(ph: Dictionary) -> Dictionary:
 	if out.is_empty():
 		return {}
 	for k in range(1, out.size()):
-		if not add_carried(out[k]):
-			drop_item(out[k])
+		if not add_carried(out[k], int(got[k].get("count", 1))):
+			drop_item(out[k], int(got[k].get("count", 1)))
 	return out[0]
 
 
@@ -19984,12 +19987,19 @@ func _bag_place_clear(a: Dictionary, b: Dictionary) -> bool:
 
 
 ## Drops a carried item at the hero's feet.
-func drop_carried(item: Dictionary) -> void:
+## Drops a carried item, its whole stack; with `fresh`, that many of one that never came into the bag.
+func drop_carried(item: Dictionary, fresh := 0) -> void:
 	if loot != null and loot.call("is_quest", item):
 		_status("%s: %s" % [_item_name(item), _word("Quest Items")])  # kept: the quest needs it
 		return
-	_take_from_bag(item, true)
-	drop_item(item)
+	var many := maxi(fresh, 1)
+	if fresh == 0:
+		for e: Dictionary in carried:
+			if e["item"] == item:
+				many = int(e.get("count", 1))
+				break
+		_take_from_bag(item, true)
+	drop_item(item, many)
 
 
 ## A right click on a carried item: a gem picked up to be set in a socket (a second right click puts it
@@ -20283,10 +20293,10 @@ func give_to_stash(name: String, affix_names: Array) -> bool:
 
 
 ## An item put down from the bag: not taken again by walking over it (No_AutoPickup), only by hand.
-func drop_item(item: Dictionary) -> void:
+func drop_item(item: Dictionary, count := 1) -> void:
 	var g := _native_game()
 	if g != null and walker != null and is_instance_valid(walker):
-		_drop(g, {"item": item, "no_auto": true}, walker.position)
+		_drop(g, {"item": item, "no_auto": true, "count": count}, walker.position)
 
 
 ## The hero's look and numbers after its equipment changed: the weapons in its hands (the weapon
@@ -21965,19 +21975,19 @@ func _reward_treasure(g: Object, tc: String, level: int) -> void:
 				_drop_shards(g, int(d.get("count", 1)), walker.position)
 			continue
 		var item: Dictionary = loot.call("enchant", d["item"], level, int(d.get("quality_class", -1)))
-		_reward_item(item)
+		_reward_item(item, int(d.get("count", 1)))
 		if not adventure_mode:
 			return
 
 
-func _reward_item(item: Dictionary) -> void:
+func _reward_item(item: Dictionary, count := 1) -> void:
 	if item.is_empty():
 		return
 	if item.has("unidentified"):
 		item = item.duplicate()
 		item.erase("unidentified")
-	if not add_carried(item):
-		drop_carried(item)  # the bag full: at the hero's feet
+	if not add_carried(item, count):
+		drop_carried(item, count)  # the bag full: at the hero's feet
 	_status("%s: %s" % [_word("Reward"), _item_name(item)])
 
 
@@ -29462,6 +29472,7 @@ func _set_name_locale(code: String) -> void:
 		_show_progress()
 	name_lists.clear()  # read again in the new language
 	item_names = {}
+	item_flavours = {}
 	type_names = {}
 	names_from_affixes = null
 	skill_texts = {}

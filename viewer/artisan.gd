@@ -893,7 +893,7 @@ func salvage(item: Dictionary, show := true) -> bool:
 	for gem: Variant in item.get("gems", []):  # the gems come back
 		var gem_row: Dictionary = by.get(int(gem), {})
 		if not gem_row.is_empty() and not main.call("add_carried", gem_row):
-			main.call("drop_carried", gem_row)
+			main.call("drop_carried", gem_row, 1)
 	var got := {}
 	for i in rolls:
 		for d: Dictionary in _loot().call("roll", tc, int(main.get("hero_level"))):
@@ -902,10 +902,11 @@ func salvage(item: Dictionary, show := true) -> bool:
 				if made.has("unidentified"):
 					made = made.duplicate()
 					made.erase("unidentified")
-				if not main.call("add_carried", made):
-					main.call("drop_carried", made)
+				var many := int(d.get("count", 1))
+				if not main.call("add_carried", made, many):
+					main.call("drop_carried", made, many)
 				var name := String(main.call("_item_name", made))
-				got[name] = int(got.get(name, 0)) + 1
+				got[name] = int(got.get(name, 0)) + many
 	note.text = "%s: %s" % [_word("Salvage"), ", ".join(got.keys().map(func(n: String) -> String: return "%s x%d" % [n, int(got[n])]))]
 	if show:
 		_work(SOUND_SALVAGE)
@@ -1189,6 +1190,13 @@ func _inherent(item: Dictionary, gbid: int) -> bool:
 	if fam != -1 and fam != 0 and (fam == int(t.get("inherent_family", -1))
 			or (LootLib.is_legendary(item) and Array(item.get("legendary_families", [])).has(fam))):
 		return true
+	if LootLib.is_legendary(item):  # one its own turned into (loot.gd _converted)
+		for own: Variant in item.get("legendary_families", []):
+			for of: Variant in (loot.get("by_family") as Dictionary).get(int(own), []):
+				var from := int(of["gbid"]) if of is Dictionary else int(of)
+				var to := int(loot.call("_converted", from, item))
+				if to != from and (to == gbid or int(loot.call("uprank", to, int(item.get("ancient", 0)))) == gbid):
+					return true
 	return false
 
 
@@ -1242,8 +1250,10 @@ func enchant(item: Dictionary, i: int) -> bool:
 		return false
 	var old := int(affixes[i])
 	var families := {}
+	var others: Array = []
 	for j in affixes.size():
 		if j != i:
+			others.append(int(affixes[j]))
 			LootLib._take_families(by_affix.get(int(affixes[j]), {}), families)
 	var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(item.get("gbid", -1)), item)
 	var legendary := LootLib.is_legendary(row)
@@ -1255,11 +1265,11 @@ func enchant(item: Dictionary, i: int) -> bool:
 	var at_level := _enchant_level(item)
 	var rolled: Array = []
 	var first_families := families.duplicate()
-	var first: Array = loot.call("_draw_affixes", row, quality, majors, minors, randoms, at_level, first_families, 1)
+	var first: Array = loot.call("_draw_affixes", row, quality, majors, minors, randoms, at_level, first_families, 1, -2, others, true)
 	if not first.is_empty():
-		var second: Array = loot.call("_draw_affixes", row, quality, majors, minors, randoms, at_level, first_families.duplicate(), 1)
+		var second: Array = loot.call("_draw_affixes", row, quality, majors, minors, randoms, at_level, first_families.duplicate(), 1, -2, others, true)
 		if second.is_empty():  # no affix of another family: the whole pool, the first left out
-			second = loot.call("_draw_affixes", row, quality, majors, minors, randoms, at_level, families.duplicate(), 1)
+			second = loot.call("_draw_affixes", row, quality, majors, minors, randoms, at_level, families.duplicate(), 1, -2, others, true)
 			second = second.filter(func(x: int) -> bool: return x != int(first[0]))
 		rolled = first + second
 	if legendary:

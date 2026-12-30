@@ -1533,9 +1533,10 @@ func _random_affixes(row: Dictionary, count: int, families: Dictionary, with: Ar
 ## Affixes for an item of `quality`: `majors` major draws, then `minors` minor ones, then `randoms` of
 ## either group, at most `most` in all; each picked by its weight (affix_weight, with the class weights
 ## of `class_index`: -2 the looter's, -1 none) among those that qualify (the top of the file). The
-## families taken go into `families`.
+## families taken go into `families`. One that `with` (the item's others) excludes is left out, with none in
+## its place; with `redraw` it is not drawn at all (the Mystic's: ours).
 func _draw_affixes(row: Dictionary, quality: int, majors: int, minors: int, randoms: int, loot_level: int,
-		families: Dictionary, most := MAX_AFFIXES, class_index := -2, with: Array = []) -> Array:
+		families: Dictionary, most := MAX_AFFIXES, class_index := -2, with: Array = [], redraw := false) -> Array:
 	var draws: Array = []
 	for i in majors:
 		draws.append(GROUP_MAJOR)
@@ -1563,7 +1564,7 @@ func _draw_affixes(row: Dictionary, quality: int, majors: int, minors: int, rand
 		var second := picked.size() == 1 and quality > QUALITY_MAGIC_1 and quality < QUALITY_RARE_4
 		var fit := pool.filter(func(a: Dictionary) -> bool:
 			return (group < 0 or int(a["group"]) == group) and _fits(a, families) and not picked.has(int(a["gbid"])) \
-					and not (second and int(a["affix_type"]) == first_type))
+					and not (second and int(a["affix_type"]) == first_type) and not (redraw and _excluded(a, picked + with)))
 		if fit.is_empty():
 			continue
 		var total := 0

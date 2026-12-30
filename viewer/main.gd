@@ -17069,7 +17069,7 @@ func _keys_of(piece: Node3D) -> Array:
 
 
 func _item_locked(piece: Node3D) -> bool:
-	if piece.get_meta("opened", false) or piece.get_meta("looted", false) or (quests.flags as Dictionary).has(_unlocked_flag(piece)):
+	if piece.get_meta("opened", false) or piece.get_meta("looted", false) or used_things.has(_unlocked_key(piece)):
 		return false
 	if own_tag(piece, TAG_LOCKED) > 0.0:
 		return true
@@ -17086,15 +17086,15 @@ func _item_locked(piece: Node3D) -> bool:
 
 
 ## A lock once opened (by its key or a script) stays so, the thing shut again or the game loaded: kept with the
-## quests' flags.
-func _unlocked_flag(piece: Node3D) -> String:
-	return "unlocked:" + _thing_key(piece)
+## things used (put back with them when the story goes back, dropped with a world laid out anew).
+func _unlocked_key(piece: Node3D) -> String:
+	return _thing_key(piece) + "|unlocked"
 
 
 func _unlock(piece: Node3D) -> void:
 	if own_tag(piece, TAG_LOCKED) > 0.0 or int(own_tag(piece, TAG_KEY)) not in [0, -1]:
 		for one: Node3D in _twins(piece) + [piece]:
-			quests.flags[_unlocked_flag(one)] = true
+			used_things[_unlocked_key(one)] = "unlocked"
 
 
 func _say_locked(piece: Node3D) -> void:
@@ -17112,7 +17112,7 @@ func _say_locked(piece: Node3D) -> void:
 
 
 func _take_key(piece: Node3D) -> void:
-	if int(own_tag(piece, TAG_KEY)) in [0, -1] or piece.get_meta("opened", false) or (quests.flags as Dictionary).has(_unlocked_flag(piece)):
+	if int(own_tag(piece, TAG_KEY)) in [0, -1] or piece.get_meta("opened", false) or used_things.has(_unlocked_key(piece)):
 		return
 	_unlock(piece)
 	if own_tag(piece, TAG_KEY_TAKEN) == 0.0:

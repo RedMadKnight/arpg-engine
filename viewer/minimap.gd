@@ -399,6 +399,22 @@ func _icon_now(actor: String, piece: Variant) -> String:
 	return String(rules["open"]) if bool(main.adventure_mode) and not String(rules["open"]).is_empty() else _actor_icon(actor)
 
 
+## The icon shown for an actor `off` game units from the hero ("" none): a script's word first (meta map_on, its
+## icon map_icon), else the actor's rules; `ranged`: its marker's quest range holds.
+func _icon_shown(actor: String, piece: Variant, off: float, ranged := true) -> String:
+	var rules := _rules(actor)
+	var on: Variant = piece.get_meta("map_on") if piece != null and piece.has_meta("map_on") else null
+	if on == false or on == null and (rules.is_empty() or not ranged or not bool(rules["active"]) \
+			or not _range_holds({"quest_range": rules["range"]})):
+		return ""
+	if off < float(rules.get("min", 0.0)) or float(rules.get("max", 0.0)) > 0.0 and off > float(rules["max"]):
+		return ""
+	var name := String(piece.get_meta("map_icon")) if on == true and piece.has_meta("map_icon") else _icon_now(actor, piece)
+	if on == true and (name.is_empty() or name == NO_ICON) and not piece.has_meta("map_icon"):
+		name = DESTINATION
+	return "" if name == NO_ICON else name
+
+
 func _actor_icon(actor: String) -> String:
 	if not actor_icons.has(actor):
 		var name := ""
@@ -432,7 +448,7 @@ func _icon_entries() -> Array:
 		icon_list = all
 		icon_entries = all.filter(func(e: Dictionary) -> bool:
 			var piece: Variant = e.get("piece")
-			return (piece != null and is_instance_valid(piece) and (piece as Node3D).has_meta("map_icon")) \
+			return (piece != null and is_instance_valid(piece) and (piece as Node3D).has_meta("map_on")) \
 					or not _actor_icon(String((e["m"] as Dictionary).get("actor", ""))).is_empty() \
 					or not String(_rules(String((e["m"] as Dictionary).get("actor", ""))).get("open", "")).is_empty())
 	return icon_entries
@@ -488,17 +504,13 @@ func _draw() -> void:
 		var piece: Variant = e.get("piece")
 		if piece != null and (not is_instance_valid(piece) or not (piece as Node3D).visible):
 			continue
-		var mine: Variant = (piece as Node3D).get_meta("map_icon") if piece != null and (piece as Node3D).has_meta("map_icon") else null
-		if mine is bool and not mine:  # a script hid it
+		if piece != null and (piece as Node3D).get_meta("dead", false) and not (piece as Node3D).has_meta("map_on"):
 			continue
 		var rules := _rules(String(m.get("actor", "")))
-		var name := String(mine) if mine is String else _icon_now(String(m.get("actor", "")), piece)
-		if name.is_empty() or name == NO_ICON or (not mine is String and (not _range_holds(m) or not bool(rules.get("active", true)) \
-				or not _range_holds({"quest_range": rules.get("range", "")}))):
-			continue
 		var at: Vector3 = (piece as Node3D).position if piece != null else m["position"]
 		var off := Vector2(at.x, at.y).distance_to(hero)
-		if off < float(rules.get("min", 0.0)) or float(rules.get("max", 0.0)) > 0.0 and off > float(rules["max"]):
+		var name := _icon_shown(String(m.get("actor", "")), piece, off, _range_holds(m))
+		if name.is_empty():
 			continue
 		if float(rules.get("found", 0.0)) > 0.0 and off <= float(rules["found"]):
 			e["map_found"] = true
@@ -593,8 +605,8 @@ func _draw() -> void:
 		var p: Vector2 = to_map.call(Vector2(piece.position.x, piece.position.y))
 		if inside.call(p):
 			var actor := String(piece.get_meta("actor", ""))
-			var own := _icon_now(actor, null) if bool(_rules(actor).get("active", false)) else ""
-			if not own.is_empty() and own != NO_ICON:  # a treasure goblin, a boss: its own icon
+			var own := _icon_shown(actor, piece, Vector2(at.x, at.y).distance_to(hero))
+			if not own.is_empty():  # a treasure goblin, a boss: its own icon
 				_draw_icon(_icon(own), p)
 				continue
 			var rank := String(main.call("_rank", piece))

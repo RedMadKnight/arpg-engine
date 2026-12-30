@@ -6310,16 +6310,21 @@ func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> vo
 				to = from + way.normalized() * maxf(far - 1.0, 0.0)
 			to = walk_map.centre_of(walk_map.nearest_walkable(to, 10))
 		else:  # a charge stops at the edge
-			to = _walk_stop(from, to)
+			var stop := _walk_stop(from, to)
+			run["way"] = PackedVector3Array()
+			if stop.distance_to(to) > 2.0 and PowerRules.has(g, power, PowerRules.PATHS):  # round what is in its way
+				run["way"] = walk_map.way_round(from, to, WALK_REACH_MOST)
+			to = stop if (run["way"] as PackedVector3Array).is_empty() else (run["way"] as PackedVector3Array)[-1]
+	var round_way: PackedVector3Array = run.get("way", PackedVector3Array())
 	var speed := maxf(WALK_SPEED * movement_scalar() * maxf(SkillsLib.value_or(g, power, TAG_WALK_SPEED, 1.0), 0.1), 1.0)
-	var seconds := maxf(Vector2(to.x - from.x, to.y - from.y).length() / speed,
+	var seconds := maxf((Vector2(to.x - from.x, to.y - from.y).length() if round_way.is_empty() else walk_map.length_of(round_way)) / speed,
 			SkillsLib.value(g, power, TAG_WALK_DURATION_MIN, 1, []))
 	seconds = maxf(seconds, 0.05)
 	if not walk_run.is_empty() and power_scripts != null:  # a walk still going: this one takes over
 		power_scripts.call("interrupt", walk_run)
 	walk_run = run
 	walk_path = PackedVector3Array()
-	_face_toward(to)
+	_face_toward(to if round_way.is_empty() else round_way[1])
 	if not _power_flag(power, TAG_NEVER_UPDATES_FACING_STARTING):  # (ours: a walk goes the way it is faced)
 		_start_facing(walker, power)
 	var intro := _walk_phase(g, power, false, int(run.get("anim_tag", -1))) \
@@ -6360,6 +6365,11 @@ func _walk_move(g: Object, power: String, run: Dictionary, from: Vector3, to: Ve
 				and (walker_player.current_animation == &"idle" or walker_player.current_animation == &""):
 			_play_blended(walker_player, loop, ACT_BLEND)
 		var p := from.lerp(to, f)
+		var round_way: PackedVector3Array = run.get("way", PackedVector3Array())
+		if not round_way.is_empty():
+			var at: Array = walk_map.along(round_way, f)
+			p = at[0]
+			_turn_to(walker, at[1])
 		if height > 0.0:
 			p.z += height * 4.0 * f * (1.0 - f)  # its arc (ours: a parabola of that height)
 		walker.position = p
@@ -13755,7 +13765,8 @@ func _tilt_bodies(delta: float) -> void:
 		var front := walk_map.height_at(piece.position + ahead_of)
 		var back := walk_map.height_at(piece.position - ahead_of)
 		var want := 0.0
-		if not is_nan(front) and not is_nan(back) and not piece.get_meta("dead", false):
+		var level := walk_map.height_at(piece.position)
+		if not is_nan(front) and not is_nan(back) and not is_nan(level) and absf(front - level) <= reach and absf(back - level) <= reach:  # (no ledge)
 			want = clampf(atan2(front - back, 2.0 * reach), -TILT_MOST, TILT_MOST)
 		var pitch := lerpf(float(piece.get_meta("pitch", 0.0)), want, 1.0 - exp(-delta * TILT_RATE))
 		piece.set_meta("pitch", pitch)
@@ -23611,13 +23622,16 @@ func _step_particle(file: String, node: Node3D) -> void:
 ## framing (orbit_camera.gd).
 ## The play camera's Observers (braki 52): the console game plays with its "console default" Observer,
 ## consoleObserver.obs (35 degrees, the offset vector 80 units out at 38 degrees; consoleObserverRetro
-## in the Darkening of Tristram's worlds, ours: a world named "retro"), not the PC default observer.obs,
+## in the Darkening of Tristram's worlds: of a retro weather, or p43_AD_ by name, ours), not the PC default observer.obs,
 ## and blends toward its "console wide" one (console_wide.obs, console_wide_retro.obs). A viewer.cfg
 ## "camera_observer" of "pc" keeps the PC ones (read only, never written).
 var observer_world := ""  # the world whose play Observers are set (a script's camera reset goes back)
 func _play_observer(g: Object, world: String) -> void:
 	observer_world = world
-	var retro := world.containsn("retro")
+	var retro := world.get_file().begins_with("p43_AD_")
+	if g != null and not retro:
+		var sky := String(_world_layout(g, world).get("weather", ""))
+		retro = not sky.is_empty() and bool(g.call("has", sky)) and bool((g.call("weather_info", sky) as Dictionary).get("retro", false))
 	var pc := String(_setting("camera_observer", "console")) == "pc"
 	var play := ("observerRetro" if retro else "observer") if pc else ("consoleObserverRetro" if retro else "consoleObserver")
 	if not _use_observer(g, play) and not _use_observer(g, "observer"):

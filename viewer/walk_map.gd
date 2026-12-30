@@ -332,6 +332,41 @@ func cell_of(p: Vector3) -> Vector2i:
 	return Vector2i(floori(p.x / square), floori(p.y / square))
 
 
+## The way round to `to` for a charge that may path (CanPathDuringWalk): from `from`, cut at `most` units; empty when
+## there is none or the straight line is open.
+func way_round(from: Vector3, to: Vector3, most: float) -> PackedVector3Array:
+	var way := find_path(from, to)
+	if way.size() < 3:
+		return PackedVector3Array()
+	way[0] = from
+	var gone := 0.0
+	for i in range(1, way.size()):
+		var step := Vector2(way[i].x - way[i - 1].x, way[i].y - way[i - 1].y).length()
+		if gone + step >= most:
+			way[i] = way[i - 1].lerp(way[i], (most - gone) / maxf(step, 0.001))
+			return way.slice(0, i + 1)
+		gone += step
+	return way
+
+
+static func length_of(way: PackedVector3Array) -> float:
+	var sum := 0.0
+	for i in range(1, way.size()):
+		sum += Vector2(way[i].x - way[i - 1].x, way[i].y - way[i - 1].y).length()
+	return sum
+
+
+## The point at the share `f` of a way, and its heading there: [point, radians].
+static func along(way: PackedVector3Array, f: float) -> Array:
+	var left := length_of(way) * clampf(f, 0.0, 1.0)
+	for i in range(1, way.size()):
+		var d := Vector2(way[i].x - way[i - 1].x, way[i].y - way[i - 1].y)
+		if left <= d.length() or i == way.size() - 1:
+			return [way[i - 1].lerp(way[i], clampf(left / maxf(d.length(), 0.001), 0.0, 1.0)), d.angle()]
+		left -= d.length()
+	return [way[0] if not way.is_empty() else Vector3.ZERO, 0.0]
+
+
 ## The ground height at a point, or NAN where nothing is walkable.
 func height_at(p: Vector3) -> float:
 	var key := cell_of(p)

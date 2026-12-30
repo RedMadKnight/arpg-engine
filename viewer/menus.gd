@@ -1246,8 +1246,8 @@ func open_heroes() -> void:
 		b.custom_minimum_size = Vector2(0, 58)
 		b.text = "%s\n%s %d  %s" % [h.get("name", ""), tr_word("Level"), int(h.get("level", 1)), _class_word(String(h.get("actor", "")))]
 		if bool(h.get("hardcore", false)):  # the game's words: Hardcore, and Dead for a fallen one
-			b.text += "  " + (UiDialogLib.text_of_key("Bnet_HeroSelect:HardcoreDead") if bool(h.get("dead", false))
-					else UiDialogLib.text_of_key("Bnet_HeroSelect:HardcoreHero"))
+			b.text += "  " + UiDialogLib.TextMarks.resolve(UiDialogLib.text_of_key("Bnet_HeroSelect:HardcoreDead"
+					if bool(h.get("dead", false)) else "Bnet_HeroSelect:HardcoreHero", true), String(h.get("actor", "")).containsn("female"))
 			b.add_theme_color_override("font_color", Color(0.85, 0.2, 0.15))
 		b.set_meta("done", true)
 		b.button_pressed = h["id"] == chosen_hero.get("id")
@@ -2026,7 +2026,8 @@ func _offer_mode() -> void:
 ## The chosen hero's game, in the mode and at the difficulty set.
 func play_chosen() -> void:
 	if bool(chosen_hero.get("dead", false)):  # a fallen Hardcore hero plays no more
-		notice("%s: %s" % [String(chosen_hero.get("name", "")), UiDialogLib.text_of_key("Bnet_HeroSelect:HardcoreDead")])
+		notice("%s: %s" % [String(chosen_hero.get("name", "")), UiDialogLib.TextMarks.resolve(
+				UiDialogLib.text_of_key("Bnet_HeroSelect:HardcoreDead", true), String(chosen_hero.get("actor", "")).containsn("female"))])
 		return
 	if chosen_hero.is_empty():
 		return
@@ -2040,6 +2041,7 @@ func play_chosen() -> void:
 	next_difficulty = {}
 	if game_mode == "adventure":
 		chosen_hero["mode"] = "adventure"
+	UiDialogLib.TextMarks.female = String(chosen_hero.get("actor", "")).containsn("female")  # (the tip's words)
 	show_loading("", int(chosen_hero.get("act", 0)), int(chosen_hero.get("level", 1)))  # drawn before the world is built
 	await get_tree().process_frame
 	await get_tree().process_frame

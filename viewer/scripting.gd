@@ -4237,7 +4237,7 @@ func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Arra
 		return -1.0
 	if like != null:  # put out in a creature's place (the blacksmith's wife, a villager turned): it
 		var size := piece.transform.basis.get_scale().x  # faces as that one faced then
-		piece.transform = Transform3D(like.transform.basis.orthonormalized().scaled(Vector3.ONE * size), piece.position)
+		piece.transform = Transform3D(Basis(Vector3(0, 0, 1), atan2(like.basis.x.y, like.basis.x.x)).scaled(Vector3.ONE * size), piece.position)
 		piece.set_meta("in_place", true)  # its way in starts above ground (main play_scripted_once)
 		piece.visible = false  # and it fades in as the other fades out (deleted by the same scene)
 		main.call("fade_shown", piece, true)

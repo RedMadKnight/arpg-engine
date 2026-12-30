@@ -29,6 +29,7 @@ const CORPSES_BY_CURSOR := 0xAF401   # how far around the cursor its corpses are
 const CORPSES_BY_SELF := 0xAF402     # and around the hero
 const FAILS_WITHOUT_CORPSE := 0xAF403
 const MELEE := 10.0                  # ours: an Attack Radius up to this is a blow struck at arm's length
+const PATHS := 0x50250               # CanPathDuringWalk
 const STAYS := 0x50240               # DontWalkCloserIfOutOfRange
 const EXTENDS := 0xA7331             # Extends Target To Attack Radius
 const PATH_CLIP := 0xA7332           # Check Path Then Clip To Pathable Attack Radius

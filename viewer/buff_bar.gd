@@ -26,6 +26,7 @@ const MOST := 32
 var looks := {}   # "power|n" -> {"icon", "harmful", "timed", "button", "button_time", "text"} ({} not shown)
 var texts := {}   # BuffTooltips.stl
 var locale := ""
+var female := SkillsLib.TextMarks.female
 
 
 static func tag_of(base: int, n: int) -> int:
@@ -33,8 +34,9 @@ static func tag_of(base: int, n: int) -> int:
 
 
 func look(g: Object, power: String, n: int, shown_in: String, else_in: String) -> Dictionary:
-	if locale != shown_in:
+	if locale != shown_in or female != SkillsLib.TextMarks.female:  # (the words are the hero's own form)
 		locale = shown_in
+		female = SkillsLib.TextMarks.female
 		looks.clear()
 		var file := "StringList\\BuffTooltips.stl|"
 		texts = g.call("string_list", file + (shown_in if g.call("has", file + shown_in) else else_in))
@@ -116,7 +118,8 @@ func shown(g: Object, held: Array, now: float, shown_in: String, else_in: String
 			e["count"] = maxi(int(e["count"]), int(b["count"]))
 			e["harmful"] = bool(e["harmful"]) and bool(how["harmful"])
 			continue
-		by[key] = {"icon": how["icon"], "left": t, "count": int(b["count"]), "harmful": how["harmful"], "text": how["text"]}
+		by[key] = {"icon": how["icon"], "left": t, "count": int(b["count"]), "harmful": how["harmful"],
+				"text": how["text"] if other.is_empty() else other["text"]}  # (its own words are joined below)
 		order.append(by[key])
 	for m: Array in merged:
 		var e: Dictionary = by.get(m[0], {})

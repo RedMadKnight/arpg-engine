@@ -18,6 +18,8 @@ extends RefCounted
 const SkillsLib := preload("res://viewer/skills.gd")
 const Alive := preload("res://viewer/alive.gd")
 const BrainsLib := preload("res://viewer/brains.gd")
+const PowerRulesLib := preload("res://viewer/power_rules.gd")
+const CHARGE_MOST := 60.0  # units of way a charge that paths may go (a steered charge's limit)
 
 const SLOT_BEGIN := 0x50010
 const SLOT_CREATE := 0x50011
@@ -1028,18 +1030,21 @@ func _landing(piece: Node3D, power: String) -> Vector3:
 ## ground) to its landing over `seconds` (its animation; none: at LEAP_SPEED), and there its hit (its
 ## SpellFunc 1, else its SpellFunc 0 when that is one of ours, else the engine's blow within `reach`) and
 ## its End. Ours: its SpellFunc 0 lands at the landing too (the game's at the take-off), the flight is a
-## straight line over whatever lies between, and it cannot be cut short.
+## straight line over whatever lies between (a charge that may path goes round it), and it cannot be cut short.
 ## A scene's leap goes to the `place` its script names (the King of the Hill up to his next floor), over any
 ## wall (ours), and that is its home from then on. A new leap ends one still in the air.
 func leap(piece: Node3D, power: String, seconds: float, reach: float, place := Vector3.INF) -> void:
 	var told := place.is_finite()
+	var round_way := PackedVector3Array()  # round what is in a charge's way
 	var land := place if told else _landing(piece, power)
 	var wm: Variant = main.get("walk_map")
 	if not told and wm != null and not (wm as Object).call("is_empty"):  # cut at the first wall on the way
 		var whole := Vector2(land.x - piece.position.x, land.y - piece.position.y).length()
 		var gets := float((wm as Object).call("missile_reach", piece.position, land))
 		if whole > 0.01 and gets < whole:
-			land = piece.position.lerp(land, gets / whole)
+			var paths := PowerRulesLib.has(main.call("_native_game"), power, PowerRulesLib.PATHS)
+			round_way = (wm as Object).call("way_round", piece.position, _walkable(land, piece, told), CHARGE_MOST) if paths else round_way
+			land = piece.position.lerp(land, gets / whole) if round_way.is_empty() else round_way[-1]
 	land = _walkable(land, piece, told)
 	if piece.has_meta("leap_under_way"):
 		var before: Array = piece.get_meta("leap_under_way")
@@ -1048,7 +1053,7 @@ func leap(piece: Node3D, power: String, seconds: float, reach: float, place := V
 			end(piece, String(before[1]))
 	begin(piece, power)
 	var from := piece.position
-	var far := Vector2(land.x - from.x, land.y - from.y).length()
+	var far := Vector2(land.x - from.x, land.y - from.y).length() if round_way.is_empty() else float((wm as Object).call("length_of", round_way))
 	if seconds <= 0.0:
 		seconds = maxf(far / LEAP_SPEED, 0.2)
 	var charge := 0x54100 in funcs(power).values()
@@ -1058,6 +1063,11 @@ func leap(piece: Node3D, power: String, seconds: float, reach: float, place := V
 	piece.set_meta("acting", true)
 	var fly := func(t: float) -> void:
 		if _alive(piece):
+			if not round_way.is_empty():
+				var at: Array = (wm as Object).call("along", round_way, t)
+				piece.position = at[0]
+				main.call("_turn_to", piece, at[1])
+				return
 			piece.position = from.lerp(land, t) + Vector3(0.0, 0.0, high * 4.0 * t * (1.0 - t))
 	var tween := piece.create_tween()
 	piece.set_meta("leap_under_way", [tween, power])

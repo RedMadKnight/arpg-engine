@@ -247,11 +247,14 @@ static func damage_over(g: Object, power: String, texts: Dictionary) -> float:
 ## [the share, the seconds it is dealt over (0: at once)] from the description, or [] when it names
 ## no weapon damage.
 static func _damage_words(g: Object, power: String, texts: Dictionary) -> Array:
+	var shown_in := TextMarks.locale
+	TextMarks.locale = "enUS"  # (an English text, read for its numbers)
 	var plain := RegEx.create_from_string("\\[/?[a-z]+[^\\]]*\\]").sub(describe(g, power, texts), "", true)
+	TextMarks.locale = shown_in
 	var m := RegEx.create_from_string("([0-9?][0-9.,]*)%\\s+(?:of your\\s+)?weapon damage").search(plain)
 	if m == null:
 		return []
-	var over := RegEx.create_from_string("^[^.]{0,40}?over ([0-9.]+) seconds").search(plain.substr(m.get_end()))
+	var over := RegEx.create_from_string("^[^.]{0,40}?over ([0-9.]+) seconds?").search(plain.substr(m.get_end()))
 	return [m.get_string(1).replace(",", "").to_float() / 100.0,
 			over.get_string(1).to_float() if over != null else 0.0]
 

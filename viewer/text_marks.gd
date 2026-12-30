@@ -35,7 +35,9 @@ static func _chosen(text: String, mark: String, pick: Callable) -> String:
 		if forms.size() < 2:
 			at = text.find(mark, at + 2)
 			continue
-		var word := forms[clampi(int(pick.call(text.left(at), forms)), 0, forms.size() - 1)].lstrip(" ")
+		var word := forms[clampi(int(pick.call(text.left(at), forms)), 0, forms.size() - 1)]
+		if text.left(at).ends_with(" "):
+			word = word.lstrip(" ")
 		text = text.left(at) + word + text.substr(end + 1)
 		at = text.find(mark, at + word.length())
 	return text
@@ -48,7 +50,7 @@ static func _by_number(before: String, forms: int) -> int:
 		return forms - 1
 	var said := found.get_string(1).rstrip(".,")
 	if RegEx.create_from_string("[.,][0-9]{1,2}$").search(said) != null:
-		return 1  # a part of one: "1,5 sekundy"
+		return 0 if locale == "frFR" and said.to_int() < 2 else 1  # a part of one: "1,5 sekundy"
 	var n := int(RegEx.create_from_string("[^0-9]").sub(said, "", true).right(9))
 	return form_of(n, forms, locale)
 
@@ -68,7 +70,7 @@ static func form_of(n: int, forms: int, by: String) -> int:
 static func _declined(text: String) -> String:
 	if not text.contains("|3-"):
 		return text
-	if cases_of != locale:
+	if cases_of != locale and (game != null or cases_of.is_empty()):
 		cases_of = locale
 		cases = {}
 		var file := "Data_D3\\Locale\\%s\\declension.txt" % locale

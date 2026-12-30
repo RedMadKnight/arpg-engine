@@ -18,6 +18,7 @@ var wanted: Array = []
 var strength := 0.0
 const RETRO_LINES := 480.0
 var retro := false         # the wanted look's
+var shown_retro := false
 var game: Object = null
 
 
@@ -46,7 +47,7 @@ func show_look(g: Object, files: Array, now := false, dots := false) -> void:
 
 
 func _process(delta: float) -> void:
-	if shown != wanted:
+	if shown != wanted or shown_retro != retro:
 		strength = maxf(strength - delta / FADE, 0.0)
 		if strength <= 0.0:
 			_put_on()
@@ -64,6 +65,7 @@ func _apply() -> void:
 
 func _put_on() -> void:
 	shown = wanted
+	shown_retro = retro
 	if shown.is_empty() or game == null:
 		return
 	var mask := _mask(shown[0])

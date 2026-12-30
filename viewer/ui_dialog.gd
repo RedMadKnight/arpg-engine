@@ -713,6 +713,7 @@ func node(name: String) -> Control:
 
 
 func set_text(name: String, text: String) -> void:
+	text = TextMarks.resolve(text)  # (a number may have been filled in: its |4one:many;)
 	var n := node(name)
 	if n is Label:
 		(n as Label).text = text

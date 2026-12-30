@@ -126,7 +126,13 @@ func describe(handle: int, value: float, english := false) -> String:
 	var text := String(table.get(_key(power_name(handle)), ""))
 	if text.is_empty() and not english:
 		text = String(texts_en.get(_key(power_name(handle)), ""))
-	return fill(text, value)
+		english = true
+	var shown_in := TextMarks.locale
+	if english:
+		TextMarks.locale = "enUS"
+	var said := fill(text, value)
+	TextMarks.locale = shown_in
+	return said
 
 
 ## [ ... {VALUE1} ... ] -> the expression's number; {VALUE1} or {VALUE} alone -> the value; the

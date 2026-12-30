@@ -127,6 +127,10 @@ func _process(delta: float) -> void:
 		return
 	if following and is_instance_valid(follow) and follow.is_inside_tree():
 		if _game_camera():
+			if not turned_from.is_empty():
+				turned_for += delta
+				if turned_for >= float(observer.get("orbit_duration", 2.0)):
+					turned_from = {}
 			zoom_z = move_toward(zoom_z, clampf(zoom_goal, 0.0, 1.0), delta * maxf(0.0, float(observer.get("zoom_speed", 1.0))))
 			_spring(follow.global_position, delta)
 			target = anchor
@@ -238,12 +242,28 @@ static func _from_game(v: Vector3) -> Vector3:
 	return Vector3(v.x, v.z, -v.y)
 
 
+## The next Observer is turned to from the present view, over its flOrbitTransitionDuration, fast at first and slowly
+## home (its exponent, -7 in nearly all; that it is one of e is ours).
+var turned_from := {}
+var turned_for := 0.0
+const TURN_EXPONENT := -7.0
+
+
+func turn_on() -> void:
+	turned_from = {}
+	for key: String in ["camera_offset", "look_at_offset", "fov"]:
+		if observer.has(key):
+			turned_from[key] = _lens(key, observer[key])
+	turned_for = 0.0
+
+
 ## The blend of a play Observer field and the wide one's by zoom_z.
 func _lens(key: String, fallback: Variant) -> Variant:
 	var a: Variant = observer.get(key, fallback)
-	if wide.is_empty() or zoom_z <= 0.0:
-		return a
-	return lerp(a, wide.get(key, a), zoom_z)
+	if not wide.is_empty() and zoom_z > 0.0:
+		a = lerp(a, wide.get(key, a), zoom_z)
+	return lerp(turned_from[key], a, 1.0 - exp(TURN_EXPONENT * turned_for / maxf(float(observer.get("orbit_duration", 2.0)), 0.01))) \
+			if turned_from.has(key) else a
 
 
 ## Moves the target over the ground: x to the screen's right, y towards the screen's bottom.

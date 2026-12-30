@@ -3218,7 +3218,7 @@ func _hydra_rest() -> void:
 		var p := _piece(_arg(a, 0))
 		var to := _pos(_arg(a, 1))
 		if p != null and not is_nan(to.x) and _flat(p.position, to) > 0.01:
-			p.rotation.z = atan2(to.y - p.position.y, to.x - p.position.x)
+			p.basis = Basis(Vector3(0, 0, 1), atan2(to.y - p.position.y, to.x - p.position.x)).scaled(p.basis.get_scale())
 		return [])
 	_h("ActorSetCannotBeTargetedByAI", func(a: Array) -> Array:
 		var p := _piece(_arg(a, 0))
@@ -3447,7 +3447,8 @@ func _hydra_rest() -> void:
 		var p := _piece(_arg(a, 0))
 		var c := _cursor(_arg(a, 1))
 		if p != null and not c.is_empty() and _flat(p.position, c["at"]) > 0.01:
-			p.rotation.z = atan2((c["at"] as Vector3).y - p.position.y, (c["at"] as Vector3).x - p.position.x)
+			p.basis = Basis(Vector3(0, 0, 1), atan2((c["at"] as Vector3).y - p.position.y, (c["at"] as Vector3).x - p.position.x)) \
+					.scaled(p.basis.get_scale())
 		return [])
 	_h("PowerActorIsFacingCursor", func(a: Array) -> Array:  # (cursor, actor, degrees: half the cone)
 		var c := _cursor(_arg(a, 0))

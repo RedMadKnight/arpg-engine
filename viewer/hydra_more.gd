@@ -499,7 +499,6 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 					quests.call("happened", "item", x)
 					break
 			return [])
-	h.set_value("GetMarkerTagGenericScriptPower", same)  # a power: ours are not cast by scripts
 	for ref in ["ReferenceWorld", "ReferenceRope", "ReferenceConversationList", "ReferenceTreasureClass",
 			"ReferenceQuestRange", "ReferenceConductor", "PowerSNOFromName"]:
 		h.set_value(ref, same)

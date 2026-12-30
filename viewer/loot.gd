@@ -329,7 +329,7 @@ var monster_xp := PackedFloat32Array()
 var gear_xp := PackedFloat32Array()  # per hero level from 1: the experience table's GearXPScalar
 var treasures := {}             # path -> treasure_class_info
 var by_label := {}              # label -> items
-var conditions := {}            # path -> condition_info
+var conditions := {}            # path -> its tests (conditions.gd read)
 var affixes: Array = []         # the affixes that may roll (read on first use)
 var affix_by_gbid := {}         # affix gbid -> its row
 var by_family := {}             # affix family gbid -> its affixes
@@ -440,33 +440,25 @@ func _list_by_label() -> void:
 				label += 1
 
 
-## Whether `player` meets a condition file ("" for none): d3sno evaluate_condition's tests (gender,
-## class, player level), story mode (ours: always) and not adventure mode, the maximum level tests
-## (the experience table's last level), and a normal monster's rank; a condition that sets any other
-## test (lore, quest, item, act, world, flags...) is not met (ours: those are not evaluated).
+## Whether a condition file ("" for none) holds (conditions.gd) in the situation main.gd gives (`situation`), with the
+## player and the level the class is rolled at; the lootee's own rank and actor only while its treasure is rolled (`lootee`).
+const Conditions := preload("res://viewer/conditions.gd")
+var situation: Callable
+var lootee := {}   # "lootee_rank", "lootee_actor", "lootee_level"
+var facts := {}    # the situation of the roll going on
+
+
 func passes(condition: String) -> bool:
 	if condition.is_empty():
 		return true
 	if not conditions.has(condition):
-		conditions[condition] = g.call("condition_info", condition) if g.call("has", condition) else {}
-	var c: Dictionary = conditions[condition]
-	if c.is_empty() or not (c["others"] as PackedStringArray).is_empty() or bool(c["adventure"]):
-		return false
-	var female := bool(player["female"])
-	if (bool(c["male"]) and female) or (bool(c["female"]) and not female):
-		return false
-	var classes: Array = c["classes"]
-	var index := int(player["class"])
-	if classes.any(func(b: bool) -> bool: return b) and not (index >= 0 and index < classes.size() and classes[index]):
-		return false
-	var level := int(player["level"])
-	if (int(c["level_min"]) > 0 and level < int(c["level_min"])) or (int(c["level_max"]) > 0 and level > int(c["level_max"])):
-		return false
-	var top := mini(experience.size() + 1, TOP_LEVEL)
-	if (bool(c["at_max_level"]) and level < top) or (bool(c["below_max_level"]) and level >= top):
-		return false
-	var ranks: Array = c["ranks"]
-	return not ranks.any(func(b: bool) -> bool: return b) or bool(ranks[0])
+		conditions[condition] = Conditions.read(g.call("read", condition), func(group: int, handle: int) -> String:
+				return String(g.call("sno_name", group, handle))) if g.call("has", condition) else {}
+	var s := facts.duplicate()
+	s.merge({"class": int(player["class"]), "female": bool(player["female"]), "level": int(player["level"]),
+			"top": mini(experience.size() + 1, TOP_LEVEL)}, true)
+	s.merge(lootee, true)
+	return Conditions.holds(conditions[condition], s)
 
 
 ## The drops of a treasure class for a monster of `level`: [{"gold": amount} or {"item": row,
@@ -476,6 +468,8 @@ func passes(condition: String) -> bool:
 func roll(treasure: String, level: int, gold_find := 0.0, no_drop_scale := 1.0) -> Array:
 	var out: Array = []
 	no_drop_power = no_drop_scale if no_drop_scale > 0.0 else 1.0
+	facts = situation.call() if situation.is_valid() else {}
+	facts["lootee_level"] = level
 	_roll(treasure, level, gold_find, out, 0)
 	no_drop_power = 1.0
 	return out
@@ -547,7 +541,7 @@ func _modifier(m: Dictionary, level: int, gold_find: float, out: Array, depth: i
 		KIND_ITEM:
 			var it: Dictionary = by_gbid.get(int(m["item"]), {})
 			if not it.is_empty() and count > 0:
-				out.append({"item": it, "quality_class": quality})
+				out.append({"item": it, "quality_class": quality, "count": count})
 		KIND_LEGENDARY, KIND_CLASS_LEGENDARY:
 			for i in count:
 				var leg := legendary_drop(m, level)

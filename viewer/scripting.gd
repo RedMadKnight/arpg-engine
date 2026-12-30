@@ -52,7 +52,7 @@ const FILTER_INTERVAL := 16
 const FILTER_STRING_HASH := 7
 const FILTER_VARIABLE := 21  # a conductor's message: the actor its proxy links by that name (our reading)
 const FILTER_CONVERSATION := 11
-const SCRIPT_TAGS := [0x80208, 0x85000, 0x85001, 0x85002, 0x85003, 0x85004]
+const SCRIPT_TAGS := [0x80208, 0x85000, 0x85001, 0x85002, 0x85003, 0x85004, 0x85005, 0x85006, 0x85007, 0x85008]
 const TAG_ACTOR_SCRIPT := 0x10173  # actor tag Script: one every actor of its kind runs, placed or put out
 const TAG_CONVERSATION_LIST := 0x80700
 const TAG_GENERIC_CONVERSATION := 0x80f00
@@ -65,6 +65,8 @@ const TAG_BOX_Y := 0x80005
 const TAG_DETECTOR := 0x81005         # marker: Proximity Detector Type (0 a sphere, 1 a box), -1 its actor's
 const ACTOR_TAG_DETECTOR := 0x1014C   # actor: the same
 const TAG_AI_DISABLED := 0x80209  # AI Disabled (d3sno)
+const TAG_DAMAGE_DISABLED := 0x8020a
+const TAG_MONSTER_RARITY := 0x8020b
 const TAG_START_DISABLED := 0x80801  # Start Disabled (d3sno)
 const TAG_PORTAL_DEST := 0x80a02  # a portal's destination world (d3sno)
 const TAG_PRIMARY_GROUP := 0x8020e
@@ -1088,6 +1090,11 @@ func world_ready(entries: Array) -> void:
 				and not (_wave_on(id) and _monster_here(id)):
 			actors[id]["hidden"] = true
 			actors[id]["left_out"] = (_monster_here(id) or _is_spawner(String(actors[id]["name"]))) and _wave_gone(id)
+		if piece != null and not came:
+			if int(tags.get(TAG_MONSTER_RARITY, 0)) > 0:
+				main.call("make_rarity", g, piece, {}, int(tags[TAG_MONSTER_RARITY]))
+			if int(tags.get(TAG_DAMAGE_DISABLED, 0)) != 0 and not piece.has_meta("invulnerable") and not main.call("_monster_kind", piece):
+				piece.set_meta("invulnerable", true)  # (a monster of the kind is left: ours, till what the tag does to one is known)
 		if _is_spawner(String(actors[id]["name"])):
 			spawners.append(id)
 			if actors[id].get("hidden", false):
@@ -1096,10 +1103,11 @@ func world_ready(entries: Array) -> void:
 					actors[id]["called"] = _starts_at_once(id)
 				else:
 					actors[id]["disabled"] = true
-			if not tags.has(TAG_MAX_GENERATED) and g != null and g.call("has", String(actors[id]["actor"])):
+			if g != null and g.call("has", String(actors[id]["actor"])):
 				var marker: Dictionary = (actors[id]["marker"] as Dictionary).duplicate()
-				marker["tags"] = _with_own(tags, (g.call("actor_info", String(actors[id]["actor"])) as Dictionary).get("tags", {}))
+				marker["tags"] = _with_own(tags, _own_tags(String(actors[id]["actor"])))
 				actors[id]["marker"] = marker
+				actors[id]["limitless"] = _limitless(marker["tags"])
 			# AI Disabled on a spawner: it waits for a script's ActorEnableAI (the gate's waves 2 and 3)
 			actors[id]["dormant"] = int(tags.get(TAG_AI_DISABLED, 0)) != 0
 		elif piece != null and not came and int(tags.get(TAG_AI_DISABLED, 0)) != 0 and not (_wave_on(id) and _monster_here(id)):
@@ -1187,7 +1195,7 @@ func _earlier_wave_left(id: float) -> bool:
 		for put: float in other.get("put_out", []):
 			if actors[put]["alive"]:
 				return true
-		if int(spawned_count.get(sid, 0)) < _most(sid) and (other.get("called", false) or _position(sid).distance_to(hero_at) <= SPAWN_REACH) \
+		if int(spawned_count.get(sid, 0)) < _most(sid) and not other.get("limitless", false) and (other.get("called", false) or _position(sid).distance_to(hero_at) <= SPAWN_REACH) \
 				and not other.get("dormant", false) and not other.get("disabled", false) and other["alive"]:
 			return true  # (a dormant one waits for a script: a later wave, Cain's third)
 	return false
@@ -3013,8 +3021,9 @@ func _leaves_groups(a: Dictionary, at: Vector3, by: float, thing := false, again
 				left = true
 			elif thing and (_thing_left(other) or taken and actors[other]["alive"] and _active(other) and not _ran_out(other)):
 				left = true  # (`taken` by a script: a disabled thing is there too, the next Cain of the bridge)
-			elif spawners.has(other) and actors[other]["alive"] and int(spawned_count.get(other, 0)) < _most(other) \
+			elif spawners.has(other) and actors[other]["alive"] and not actors[other].get("limitless", false) and int(spawned_count.get(other, 0)) < _most(other) \
 					and (_active(other) or _position(other).distance_to(at) <= WAVE_REACH):
+				# (ours: one that never ends holds no group back, its living creatures do)
 				left = true  # a spawner of the group still has monsters to put out (an idle one too, near
 				# the kill: the gate's waves start a moment after its first crawlers, which may die before)
 		if not left and (again or not groups_told.has(gh)):
@@ -3859,7 +3868,7 @@ func _spawn_ready() -> void:
 		var most := _most(id)
 		if int(spawned_count.get(id, 0)) >= most:
 			continue
-		if a.has("batch") and float(a["near"]) > 0.0:  # one a script put out: started once, the hero may leave then
+		if a.has("near") and float(a["near"]) > 0.0:  # one a script put out: started once, the hero may leave then
 			if _position(id).distance_to(hero_at) > float(a["near"]):
 				continue
 			a["near"] = 0.0
@@ -3870,31 +3879,36 @@ func _spawn_ready() -> void:
 		if _earlier_wave_left(id):
 			a["spawn_at"] = Time.get_ticks_msec() + _ticks(tags, TAG_FIRST_SPAWN_MIN, TAG_FIRST_SPAWN_DELTA)
 			continue
-		var living := 0
-		for put: float in a.get("put_out", []):
-			if actors[put]["alive"]:
-				living += 1
-		var at_once := int(tags.get(TAG_MAX_CONCURRENT, 0))
-		if a.has("batch") and at_once <= 0:
-			at_once = 1 << 30  # (none named: no limit)
-		if living >= maxi(at_once, 1):
-			continue
-		if a.has("batch"):  # so many at a time
-			if int(a["batch"]) <= 0:
-				a["batch"] = randi_range(int(tags[ACTOR_TAG_QUANTITY_MIN]), int(tags[ACTOR_TAG_QUANTITY_MIN]) + int(tags[ACTOR_TAG_QUANTITY_DELTA]))
-			a["batch"] = int(a["batch"]) - 1
-			if int(a["batch"]) < 0:  # none this time
+		if int(a.get("batch", 0)) <= 0:  # so many at a time
+			var living := _places_taken(a)
+			var at_once := int(tags.get(TAG_MAX_CONCURRENT, 0))
+			if at_once <= 0:  # (none named: no limit; ours: of one that never ends, CROWD)
+				at_once = CROWD if most >= NO_LIMIT else NO_LIMIT
+			var size := _batch_size(tags, most, int(spawned_count.get(id, 0)), at_once, living, randf())
+			if size < 0:  # no room for one
+				if int(tags.get(TAG_TIME_IS_DELAY, 0)) != 0:  # its time starts anew when a place is free
+					a["was_full"] = true
+				continue
+			if a.get("was_full", false):
+				a.erase("was_full")
 				a["spawn_at"] = Time.get_ticks_msec() + maxi(_ticks(tags, TAG_NEXT_SPAWN_MIN, TAG_NEXT_SPAWN_DELTA), 250)
 				continue
+			if size == 0:  # none this time
+				a["spawn_at"] = Time.get_ticks_msec() + maxi(_ticks(tags, TAG_NEXT_SPAWN_MIN, TAG_NEXT_SPAWN_DELTA), 250)
+				continue
+			a["batch"] = size
+			if not a.has("pack") or int(tags.get(ACTOR_TAG_ONE_BY_ONE, 0)) == 0:  # (its elites come one at a time: one pack)
+				a["pack"] = {}
+		a["batch"] = int(a["batch"]) - 1
 		var monster := _spawner_creature(a, tags)
 		if not g.call("has", monster):
 			spawned_count[id] = most
 			_note("%s: no %s to put out" % [a["name"], monster.get_file()])
-			if a.has("batch"):
+			if a.has("near"):
 				_spawner_gone(id)
 			_last_put_out(id)
 			continue
-		var at: Vector3 = a["marker"]["position"] + Vector3(randf_range(-2.0, 2.0), randf_range(-2.0, 2.0), 0.0)
+		var at := _put_out_place(id, tags)
 		spawned_count[id] = int(spawned_count.get(id, 0)) + 1
 		a["spawn_at"] = Time.get_ticks_msec() + (0 if int(a.get("batch", 0)) > 0 \
 				else maxi(_ticks(tags, TAG_NEXT_SPAWN_MIN, TAG_NEXT_SPAWN_DELTA), 250))
@@ -3903,9 +3917,15 @@ func _spawn_ready() -> void:
 			if not a.has("put_out"):
 				a["put_out"] = []
 			a["put_out"].append(nid)
+			var piece := _piece(nid)
+			if piece != null:
+				main.call("spawner_gives", piece, a["pack"], int(tags.get(TAG_SPAWN_RARITY, 0)),
+						int(tags.get(TAG_GIVE_LOOT, 0)) != 0, int(tags.get(TAG_GIVE_XP, 0)) != 0,
+						int(tags.get(ACTOR_TAG_SAFE_RISE, 0)) != 0, int(tags.get(TAG_SPAWN_EFFECT, -1)))
+		if int(a["batch"]) <= 0 and not _room_for_more(tags, most, int(spawned_count[id])):
+			spawned_count[id] = most
 		_last_put_out(id)
-		if a.has("batch") and (int(spawned_count[id]) >= most or int(a["batch"]) <= 0 \
-				and int(spawned_count[id]) + int(tags[ACTOR_TAG_QUANTITY_MIN]) > most):  # no room for a batch more
+		if a.has("near") and int(spawned_count[id]) >= most:
 			_spawner_gone(id)
 
 
@@ -3924,7 +3944,7 @@ func _spawner_death(id: float) -> void:
 func _last_put_out(id: float) -> void:
 	var tags: Dictionary = (actors[id]["marker"] as Dictionary).get("tags", {})
 	var limit := int(tags.get(TAG_MAX_GENERATED, 0))
-	if limit > 0 and int(spawned_count.get(id, 0)) >= limit and not actors[id].has("batch"):
+	if limit > 0 and int(spawned_count.get(id, 0)) >= limit and not actors[id].has("near"):
 		actors[id]["ends_at"] = Time.get_ticks_msec() + int(tags.get(TAG_DEATH_DELAY, 0)) * 1000 / 60
 
 
@@ -3954,40 +3974,123 @@ const ACTOR_TAG_TRIGGER_TYPE := 0x1003d
 const TAG_TRIGGER_TYPE := 0x82028  # the marker's
 const ACTOR_TAG_MAX_GENERATED := 0x1003e
 const ACTOR_TAG_DETECTOR_RADIUS := 0x10119
-## A marker's tags with the spawner's numbers it does not name taken from the actor's own `own` (braki2
-## _opis_spawner_lifetime 3), where that one has a limit. A batch comes all at once here.
+## A spawner's other tags (d3sno's names): the marker's, then the actor's.
+const TAG_QUANTITY_MIN := 0x82006
+const TAG_QUANTITY_DELTA := 0x82007
+const TAG_TIME_IS_DELAY := 0x82009
+const TAG_EXACT_PLACE := 0x82011
+const TAG_SPAWN_RARITY := 0x82018
+const TAG_GIVE_LOOT := 0x82020
+const TAG_GIVE_XP := 0x82021
+const TAG_SPAWN_EFFECT := 0x82022
+const TAG_LINKED_PLACES := 0x82036
+const ACTOR_TAG_SAFE_RISE := 0x1ff36  # Invulnerable While Summoned
+const ACTOR_TAG_OFFSET := 0x1ff50     # Spawn Desired Offset, game units
+const ACTOR_TAG_ARC := 0x1ff60        # Spawn Arc, radians
+const ACTOR_TAG_ONE_BY_ONE := 0x1ffe5  # Spawn Generate Elites Incrementally
+const SPAWNER_NUMBERS := [[TAG_MAX_GENERATED, ACTOR_TAG_MAX_GENERATED, 0], [TAG_MAX_CONCURRENT, ACTOR_TAG_MAX_CONCURRENT, 0],
+		[TAG_FIRST_SPAWN_MIN, ACTOR_TAG_INITIAL_MIN, 0], [TAG_FIRST_SPAWN_DELTA, ACTOR_TAG_INITIAL_DELTA, 0],
+		[TAG_NEXT_SPAWN_MIN, ACTOR_TAG_TIME_MIN, 1200], [TAG_NEXT_SPAWN_DELTA, ACTOR_TAG_TIME_DELTA, 300],
+		[TAG_QUANTITY_MIN, ACTOR_TAG_QUANTITY_MIN, 1], [TAG_QUANTITY_DELTA, ACTOR_TAG_QUANTITY_DELTA, 0],
+		[TAG_TIME_IS_DELAY, 0x1003f, 0], [TAG_DEATH_DELAY, 0x1ff80, 0], [TAG_TRIGGER_TYPE, ACTOR_TAG_TRIGGER_TYPE, 0],
+		[TAG_DETECTOR, ACTOR_TAG_DETECTOR, -1], [TAG_EXACT_PLACE, 0x1ff31, 0], [TAG_SPAWN_RARITY, 0x1ff39, 0],
+		[TAG_GIVE_LOOT, 0x1ff40, 0], [TAG_GIVE_XP, 0x1ff41, 0], [TAG_SPAWN_EFFECT, 0x1ff45, -1], [TAG_LINKED_PLACES, 0x1ff4d, 0]]
+const NO_LIMIT := 1 << 30
+const CROWD := 10  # ours: the most at once of a spawner that names neither a limit nor how many at once
+const CORPSE_MS := 1500  # a creature frees its place when it is gone, not as it dies (ours: so long after)
+
+
+## A marker's tags with the spawner's numbers it does not name taken from the actor's own `own`, else that
+## tag's default (braki2 _opis_spawner_lifetime 3), and the ones only the actor has.
 static func _with_own(tags: Dictionary, own: Dictionary) -> Dictionary:
 	var out := tags.duplicate()
-	if int(own.get(ACTOR_TAG_MAX_GENERATED, 0)) <= 0:
-		return out
-	for n: Array in [[TAG_MAX_GENERATED, ACTOR_TAG_MAX_GENERATED, 0], [TAG_MAX_CONCURRENT, ACTOR_TAG_MAX_CONCURRENT, 0],
-			[TAG_FIRST_SPAWN_MIN, ACTOR_TAG_INITIAL_MIN, 0], [TAG_FIRST_SPAWN_DELTA, ACTOR_TAG_INITIAL_DELTA, 0],
-			[TAG_NEXT_SPAWN_MIN, ACTOR_TAG_TIME_MIN, 1200], [TAG_NEXT_SPAWN_DELTA, ACTOR_TAG_TIME_DELTA, 300]]:
+	for n: Array in SPAWNER_NUMBERS:
 		if not out.has(n[0]):
 			out[n[0]] = int(own.get(n[1], n[2]))
-	if int(out[TAG_MAX_CONCURRENT]) <= 0:  # none named: as many at once as it may
-		out[TAG_MAX_CONCURRENT] = out[TAG_MAX_GENERATED]
-	if int(own.get(ACTOR_TAG_QUANTITY_MIN, 1)) > 1:
-		out[TAG_NEXT_SPAWN_MIN] = 0
-		out[TAG_NEXT_SPAWN_DELTA] = 0
+	for t: int in [ACTOR_TAG_SAFE_RISE, ACTOR_TAG_OFFSET, ACTOR_TAG_ARC, ACTOR_TAG_ONE_BY_ONE]:
+		if own.has(t):
+			out[t] = own[t]
 	return out
+
+
+## An actor's own tags, the ones that name a file with them.
+func _own_tags(actor: String) -> Dictionary:
+	var info: Dictionary = g.call("actor_info", actor)
+	return (info.get("tags", {}) as Dictionary).merged(info.get("sno_tags", {}))
+
+
+## Whether a spawner of these tags (_with_own) goes on for ever: no Max Generated, and something that starts it
+## (one waiting for a hero within a shape it has not never does in the game; ours: it puts out one).
+static func _limitless(tags: Dictionary) -> bool:
+	return int(tags.get(TAG_MAX_GENERATED, 0)) <= 0 \
+			and not (int(tags.get(TAG_TRIGGER_TYPE, 0)) == 0 and int(tags.get(TAG_DETECTOR, -1)) < 0)
+
+
+## How many a spawner puts out together now (braki2 _opis_spawner_lifetime 3): Spawn Quantity Min and a random part of
+## Delta (`roll` 0 to 1), that part cut to the room its `most` and `at_once` leave; -1 while there is no room for the
+## least (ours: a least above what it may ever have at once is cut to that). A champion's or a rare's spawner puts out all
+## its most together.
+static func _batch_size(tags: Dictionary, most: int, put: int, at_once: int, living: int, roll: float) -> int:
+	var room := mini(most - put, at_once - living)
+	var least := mini(maxi(int(tags.get(TAG_QUANTITY_MIN, 1)), 0), mini(most, at_once))
+	if room <= 0 or room < least:
+		return -1
+	if int(tags.get(TAG_SPAWN_RARITY, 0)) > 0 and most < NO_LIMIT and int(tags.get(ACTOR_TAG_ONE_BY_ONE, 0)) == 0:
+		return most - put
+	var delta := maxi(int(tags.get(TAG_QUANTITY_DELTA, 0)), 0)
+	return mini(least + mini(int(roll * (delta + 1)), delta), room)
+
+
+## Whether a spawner of these tags has a batch left after `put`: one its least would take over its most is done.
+static func _room_for_more(tags: Dictionary, most: int, put: int) -> bool:
+	return put < most and put + mini(maxi(int(tags.get(TAG_QUANTITY_MIN, 1)), 0), most) <= most
+
+
+## How many of a spawner's creatures still hold a place: the living and those not long dead; the others leave its list.
+func _places_taken(a: Dictionary) -> int:
+	var now := Time.get_ticks_msec()
+	var freed: Dictionary = a.get_or_add("freed", {})
+	var kept := []
+	for put: float in a.get("put_out", []):
+		if not actors.has(put):
+			continue
+		if not actors[put]["alive"] and now >= int(freed.get_or_add(put, now + CORPSE_MS)):
+			freed.erase(put)
+			continue
+		kept.append(put)
+	a["put_out"] = kept
+	return kept.size()
+
+
+## Where a spawner's next creature comes: exactly there (Spawn At Exact Location), at one of the markers it links
+## to (Use Linked Markers), its Desired Offset away within its Spawn Arc (ours: about its facing), else beside it (ours: 2).
+func _put_out_place(id: float, tags: Dictionary) -> Vector3:
+	var at: Vector3 = actors[id]["marker"]["position"]
+	if int(tags.get(TAG_LINKED_PLACES, 0)) != 0:
+		var places := _linked(id, "")
+		if not places.is_empty():
+			return _position(places.pick_random())
+	if int(tags.get(TAG_EXACT_PLACE, 0)) != 0:
+		return at
+	var off := float(tags.get(ACTOR_TAG_OFFSET, 0.0))
+	if off <= 0.0:
+		return at + Vector3(randf_range(-2.0, 2.0), randf_range(-2.0, 2.0), 0.0)
+	var marker: Dictionary = actors[id]["marker"]
+	var way: float = main.call("_basis_of", marker["rotation"]).get_euler().z if marker.has("rotation") else 0.0
+	way += (randf() - 0.5) * clampf(float(tags.get(ACTOR_TAG_ARC, 0.0)), 0.0, TAU)
+	var step := Vector3(cos(way), sin(way), 0.0) * off
+	return main.walk_map.beside(at, step) if main.walk_map != null and not main.walk_map.is_empty() else at + step
 
 
 const SPAWNER_RADIUS := 15.0  # the default of its proximity and awareness radius
 func _spawner_put_out(id: float) -> void:
 	var a: Dictionary = actors[id]
-	var own: Dictionary = (g.call("actor_info", String(a["actor"])) as Dictionary).get("tags", {})
+	var own := _own_tags(String(a["actor"]))
 	var trigger := int(own.get(ACTOR_TAG_TRIGGER_TYPE, 0))
 	if trigger < 0 or trigger > 2 or trigger == 0 and int(own.get(ACTOR_TAG_DETECTOR, -1)) < 0:
 		return
-	var most := int(own.get(ACTOR_TAG_MAX_GENERATED, 0))
-	a["marker"] = {"position": a["marker"]["position"], "tags": {
-		TAG_FIRST_SPAWN_MIN: int(own.get(ACTOR_TAG_INITIAL_MIN, 0)), TAG_FIRST_SPAWN_DELTA: int(own.get(ACTOR_TAG_INITIAL_DELTA, 0)),
-		TAG_NEXT_SPAWN_MIN: int(own.get(ACTOR_TAG_TIME_MIN, 1200)), TAG_NEXT_SPAWN_DELTA: int(own.get(ACTOR_TAG_TIME_DELTA, 300)),
-		TAG_MAX_CONCURRENT: int(own.get(ACTOR_TAG_MAX_CONCURRENT, 0)), TAG_MAX_GENERATED: most if most > 0 else 1 << 30,
-		ACTOR_TAG_QUANTITY_MIN: int(own.get(ACTOR_TAG_QUANTITY_MIN, 1)), ACTOR_TAG_QUANTITY_DELTA: int(own.get(ACTOR_TAG_QUANTITY_DELTA, 0))}}
-	a["marker"]["position"] = _position(id)
-	a["batch"] = 0
+	a["marker"] = {"position": _position(id), "tags": _with_own({}, own)}
+	a["limitless"] = int(own.get(ACTOR_TAG_MAX_GENERATED, 0)) <= 0
 	a["near"] = 0.0 if trigger == 2 else float(own.get(ACTOR_TAG_DETECTOR_RADIUS, SPAWNER_RADIUS)) if trigger == 0 else SPAWNER_RADIUS
 	spawners.append(id)
 
@@ -4184,8 +4287,11 @@ static func _ticks(tags: Dictionary, min_tag: int, delta_tag: int) -> int:
 
 
 func _most(id: float) -> int:
+	if actors[id].get("limitless", false):
+		return NO_LIMIT
 	var tags: Dictionary = actors[id]["marker"].get("tags", {})
-	return maxi(int(tags.get(TAG_MAX_GENERATED, tags.get(TAG_MAX_CONCURRENT, 1))), 1)
+	var most := int(tags.get(TAG_MAX_GENERATED, 0))
+	return maxi(most if most > 0 else int(tags.get(TAG_MAX_CONCURRENT, 1)), 1)  # (none named: as many as at once, ours)
 
 
 ## A group as a script is told it: by its name where a script running here writes that name (it compares
@@ -4437,6 +4543,10 @@ func _build_hydra() -> void:
 		return [_marker_sno(Lua._arg(a, 0), TAG_GENERIC_CONVERSATION_LIST, 13)])
 	h.set_value("GetMarkerTagGenericScriptMusic", func(a: Array) -> Array:
 		return [_marker_sno(Lua._arg(a, 0), TAG_GENERIC_MUSIC, 62)])
+	h.set_value("GetMarkerTagGenericScriptPower", func(a: Array) -> Array:
+		return [_marker_sno(Lua._arg(a, 0), 0x80f06, 29)])
+	h.set_value("GetMarkerTagGenericScriptActor", func(a: Array) -> Array:
+		return [_marker_sno(Lua._arg(a, 0), 0x80f07, 1)])
 	h.set_value("GetMarkerTagGenericScriptConductor", func(a: Array) -> Array:
 		return [_marker_sno(Lua._arg(a, 0), TAG_GENERIC_CONDUCTOR, 54)])
 	h.set_value("ReferenceConversation", func(a: Array) -> Array: return [Lua._arg(a, 0)])
@@ -4470,7 +4580,7 @@ func _build_hydra() -> void:
 					return [put]
 		var nid := _spawn_actor(monster, _spawn_place(at_id, a), _unnamed(marker, at_id), [], _creature_at(at_id), at_id)
 		_note("%s put out at %s" % [what, _shown(at_id)])
-		if nid >= 0.0 and spawners.has(at_id):  # counted as the spawner's own: it puts out no other
+		if nid >= 0.0 and spawners.has(at_id):  # counted as the spawner's own: one with a limit puts out one fewer
 			spawned_count[at_id] = int(spawned_count.get(at_id, 0)) + 1
 			_last_put_out(at_id)
 			actors[at_id]["script_put"] = int(actors[at_id].get("script_put", 0)) + 1

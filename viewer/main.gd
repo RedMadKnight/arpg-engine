@@ -547,6 +547,7 @@ func _process(_delta: float) -> void:
 	_recall_tick()
 	_boss_tick(_delta)
 	_massacre_tick()
+	_marker_effects_tick()
 	drop_layout_left -= _delta
 	if drop_layout_left <= 0.0:
 		drop_layout_left = DROP_NAME_EVERY
@@ -1430,6 +1431,7 @@ func _show_native_world(name: String) -> void:
 	var built := 0
 	area_boxes.clear()
 	spawn_circles.clear()
+	marker_effects.clear()
 	hero_area = ""
 	if quests != null:
 		quests.set("area", "")  # (the next one the hero stands in is told to the quests)
@@ -1499,11 +1501,18 @@ func _show_native_world(name: String) -> void:
 	var symbols := 0
 	var actor_apps := {}
 	var marks: Array = _campaign_marks(_resolve_encounters(g, name,
-			_resolve_gizmo_locations(g, name, scenes, w.get("markers", []))))
+			_resolve_adventures(g, name, _resolve_gizmo_locations(g, name, scenes, w.get("markers", [])))))
 	_find_waypoints(g, name, scenes, marks)
 	var marked := 0
 	for m: Dictionary in marks:
 		marked += 1
+		var clear := float((m.get("tags", {}) as Dictionary).get(TAG_MARKER_NO_SPAWN, 0.0))
+		if clear > 0.0:
+			spawn_circles.append(Vector3(m["position"].x, m["position"].y, clear))
+		if int(m.get("type", -1)) == MARKER_EFFECT_GROUP and effect_groups != null:
+			var file := String(g.call("sno_name", 14, int(m.get("handle", -1))))
+			if not file.is_empty():
+				marker_effects.append([file, m["position"], String(m.get("quest_range", ""))])
 		if int(m.get("label", -1)) != -1 and not m.get("conditional", false):
 			(label_spots.get_or_add(int(m["label"]), []) as Array).append(m["position"])
 		_loading_tick(0.45 + 0.45 * marked / maxf(marks.size(), 1.0))
@@ -2600,6 +2609,29 @@ func _encounter_options(g: Object, handle: int) -> Array:
 	return out
 
 
+## The world's adventure markers (type 14: an adventure named straight, not chosen at a gizmo location: the
+## rolling log traps, the chest ambushes) as what their marker sets hold, and the turn of each the
+## same for a hero each time (as _resolve_encounters).
+const MARKER_ADVENTURE := 14
+func _resolve_adventures(g: Object, world: String, marks: Array) -> Array:
+	var out: Array = []
+	var base := hash(String(current_hero.get("id", "")) + world) ^ int((current_hero.get("dungeons", {}) as Dictionary).get(world, 0))
+	for m: Dictionary in marks:
+		if int(m.get("type", -1)) != MARKER_ADVENTURE or int(m.get("group", -1)) != LevelAreas.GROUP_ADVENTURE \
+				or m.has("adventure"):  # (one within an adventure, as gizmo locations take them: left)
+			out.append(m)
+			continue
+		var rng := RandomNumberGenerator.new()
+		rng.seed = base ^ int(m.get("hash", 0)) * 2654435761
+		for p: Dictionary in _adventure_markers(g, int(m.get("handle", -1)), m, rng):
+			if String(p.get("quest_range", "")).is_empty():  # there only when the adventure is
+				p["quest_range"] = String(m.get("quest_range", ""))
+			p["label"] = int(m.get("label", -1))
+			p["conditional"] = bool(m.get("conditional", false))
+			out.append(p)
+	return out
+
+
 ## The world's encounter markers (type 10) as the actors they roll (by their weights; "nothing" may
 ## win): the same for a hero each time (seeded by the hero, the world and the marker). The roll per
 ## marker and its seed are ours.
@@ -3449,8 +3481,8 @@ func _open_treasure_bag(item: Dictionary) -> void:
 		_status("%s: %s" % [_item_name(item), _word("Cannot use this item")])
 		return
 	_take_from_bag(item, false)
-	_drop_treasure(g, of[0], walker.position + walker.basis.x.normalized() * 4.0)
-	_drop_shards(g, CACHE_SHARDS.x + randi() % (CACHE_SHARDS.y - CACHE_SHARDS.x + 1), walker.position + walker.basis.x.normalized() * 4.0)
+	if not _drop_treasure(g, of[0], walker.position + walker.basis.x.normalized() * 4.0):
+		_drop_shards(g, CACHE_SHARDS.x + randi() % (CACHE_SHARDS.y - CACHE_SHARDS.x + 1), walker.position + walker.basis.x.normalized() * 4.0)
 	_status(_item_name(item))
 
 
@@ -3610,12 +3642,6 @@ func _rift_kill(piece: Node3D) -> void:
 		_portal_piece_at(g, piece.position, 0.0, "out", true)
 		var said := "%s: ✔" % rift_word(0)
 		var tier := int(rift.get("tier", 0))
-		var shards := RIFT_SHARDS.x + randi() % (RIFT_SHARDS.y - RIFT_SHARDS.x + 1)
-		if tier > 0:  # a greater rift's: by its tier's Blood Shard bonus
-			shards = roundi(GREATER_RIFT_SHARDS * float((rift_tiers[tier - 1] as Dictionary).get("blood_shard_bonus", 1.0)))
-		_drop_shards(g, shards, piece.position)
-		if tier == 0:  # a Nephalem Rift's guardian: a Greater Rift Keystone
-			_drop_named(g, KEYSTONE, piece.position)
 		if tier > 0:
 			var took := _rift_seconds()
 			said = "%s: %d:%02d" % [rift_word(tier), int(took) / 60, int(took) % 60]
@@ -8598,7 +8624,7 @@ func _arm_hero(g: Object, piece: Node3D, app: String) -> int:
 	var held: Array = [["hp_rightweapon", hands[0]], ["hp_leftweapon", hands[1]]]
 	var weapon_trails: Array = []  # [[mesh, trail file, hardpoint hash, hardpoint hash, its hardpoints]]
 	for gear: Array in _hero_gear():
-		held.append([gear[0], "" if String(gear[1]).is_empty() else "Actor" + char(92) + String(gear[1]) + ".acr"])
+		held.append(gear)
 	for hand: Array in held:
 		var hp := points.find(hand[0])
 		if String(hand[1]).is_empty() or hp.is_empty():
@@ -8736,7 +8762,7 @@ func _swing_trails(fast := 1.0) -> void:
 				lay_trail(t[1], mesh, t[4], t[2], t[3], (float(stroke[1]) - float(stroke[0])) / fast)))
 
 
-## The hero's armour: a component for every body slot (Outfit.COMPONENT_NAMES: 0 naked to 6 heavy B;
+## The viewer's armour pick: a component for every body slot (Outfit.COMPONENT_NAMES: 0 naked to 6 heavy B;
 ## each slot takes the highest it has up to this), and from light B up a helmet and shoulder pads of
 ## the class, `<Helm|shoulderPad>_<class><M|F>_norm_base_0<n>` (n = 2 to 6 by the component; the
 ## pairing of component and number is our own).
@@ -8744,66 +8770,101 @@ var armour_choice := 0
 const HERO_GEAR_CODES := {"barbarian": "barb", "demonhunter": "DH", "witchdoctor": "WD", "wizard": "wiz", "monk": "monk"}
 
 
-## [[hardpoint, actor name], ...] of the helmet and shoulder pads the hero wears, or []. A hero of a
-## game (gear_from_items): the ones of the items in its Head (1) and Shoulders (8) slots, each item's
-## worn model by its name (the item's actor Helm_norm_base_02 is worn as Helm_<class>_norm_base_02,
-## shoulderPads_norm_base_03 as shoulderPad_<class>_norm_base_03_L and _R, a wizard's hat
-## wizardHat_norm_base_01 as wizardHat_<class>_norm_base_01; our reading of the names), nothing in a
-## slot left empty. Otherwise (the viewer's armour pick) the ones that go with the armour.
+## [[hardpoint, actor path], ...] of the helmet and shoulder pads the hero wears, or []. A hero of a game
+## (gear_from_items): the worn models the items in its Head (1) and Shoulders (8) slots name for the class and
+## gender (worn_model), nothing in a slot left empty. Otherwise (the viewer's armour pick) the ones that go with
+## the armour, by their names.
 var gear_from_items := false
 
 
 func _hero_gear() -> Array:
+	var g := _native_game()
 	var base := player_choice.get_file().get_basename()
-	var parts := base.split("_")
-	if parts.size() < 2:
+	if g == null or base.split("_").size() < 2:
 		return []
-	var code := String(HERO_GEAR_CODES.get(parts[0].to_lower(), ""))
-	if code.is_empty():
-		return []
-	code += "M" if parts[1].to_lower() == "male" else "F"
-	if gear_from_items:
-		return _worn_gear(code)
-	if armour_choice < 2:
-		return []
-	var n := "norm_base_%02d" % clampi(armour_choice, 2, 6)
-	var gear: Array = [["hp_helm", "Helm_%s_%s" % [code, n]],
-			["hp_left_shoulderpad", "shoulderPad_%s_%s_L" % [code, n]],
-			["hp_right_shoulderpad", "shoulderPad_%s_%s_R" % [code, n]]]
-	var g := _native_game()
-	var known: Array = []
-	for item: Array in gear:
-		if g != null and not (g.call("actor_info", "Actor" + char(92) + item[1] + ".acr") as Dictionary).is_empty():
-			known.append(item)
-	return known
-
-
-func _worn_gear(code: String) -> Array:
-	var g := _native_game()
 	var out: Array = []
-	for slot: int in [1, 8]:
-		if not equipped.has(slot) or g == null:
-			continue
-		var stem := String(look_of(equipped[slot]).get("actor", "")).get_file().get_basename()
-		var cut := stem.split("_", true, 1)
-		if cut.size() < 2:
-			continue
-		var kind := String(cut[0])
-		var names: Array = []
-		if kind.to_lower() == "shoulderpads":
-			names = [["hp_left_shoulderpad", "shoulderPad_%s_%s_L" % [code, cut[1]]],
-					["hp_right_shoulderpad", "shoulderPad_%s_%s_R" % [code, cut[1]]]]
-		else:
-			names = [["hp_helm", "%s_%s_%s" % [kind, code, cut[1]]]]
-		for n: Array in names:
-			if not (g.call("actor_info", "Actor" + char(92) + String(n[1]) + ".acr") as Dictionary).is_empty():
-				out.append(n)
+	if gear_from_items:
+		for e: Array in [[1, "hp_helm", false], [8, "hp_left_shoulderpad", false], [8, "hp_right_shoulderpad", true]]:
+			if equipped.has(e[0]):
+				var worn := _worn_model(g, String(look_of(equipped[e[0]]).get("actor", "")), base, e[2])
+				if not worn.is_empty():
+					out.append([e[1], worn])
+		return out
+	var code := String(HERO_GEAR_CODES.get(base.get_slice("_", 0).to_lower(), ""))
+	if code.is_empty() or armour_choice < 2:
+		return []
+	code += "M" if base.get_slice("_", 1).to_lower() == "male" else "F"
+	var n := "norm_base_%02d" % clampi(armour_choice, 2, 6)
+	for e: Array in [["hp_helm", "Helm_%s_%s" % [code, n]], ["hp_left_shoulderpad", "shoulderPad_%s_%s_L" % [code, n]],
+			["hp_right_shoulderpad", "shoulderPad_%s_%s_R" % [code, n]]]:
+		var path := "Actor" + char(92) + String(e[1]) + ".acr"
+		if g.call("has", path):
+			out.append([e[0], path])
 	return out
 
 
-## Whether the gear puts a helmet on (the hair is then the style cut under one).
-static func _has_helm(gear: Array) -> bool:
-	return gear.any(func(e: Array) -> bool: return String(e[0]) == "hp_helm")
+## The model an item's actor (`actor`) shows on a hero (`hero`: its actor's name): the actor its Visual Inventory
+## tags name for the class and gender (0x17000 + the class's place, + 1 for a woman), or `second` its other one
+## (0x17200 ...: the right shoulder, a weapon in the left hand). "" when it names none: a helm or shoulder pad not
+## made for the class shows nothing (the game's switch, tag 0x17020, is set on all that name some).
+const TAG_WORN := 0x17000
+const TAG_WORN_SECOND := 0x17200
+const WORN_CLASSES := ["barbarian", "wizard", "witchdoctor", "monk", "demonhunter", "crusader", "necro"]
+
+
+func _worn_model(g: Object, actor: String, hero: String, second := false) -> String:
+	var index := worn_index(hero)
+	if index < 0 or actor.is_empty() or not g.call("has", actor):
+		return ""
+	var sno := int(((g.call("actor_info", actor) as Dictionary).get("sno_tags", {}) as Dictionary).get(
+			(TAG_WORN_SECOND if second else TAG_WORN) + index, -1))
+	var path := "Actor" + char(92) + String(g.call("sno_name", 1, sno)) + ".acr" if sno > 0 else ""
+	return path if not path.is_empty() and g.call("has", path) else ""
+
+
+## A hero's place among the Visual Inventory tags, by its actor's name (X1_Crusader_Male: 10); -1 for none.
+static func worn_index(hero: String) -> int:
+	var name := hero.to_lower()
+	for i in WORN_CLASSES.size():
+		if name.contains(WORN_CLASSES[i]):
+			return 2 * i + (1 if name.contains("female") else 0)
+	return -1
+
+
+## The hair style under the worn helm (its own model's Forces Helmet Hair, 1 or 2), -1 the hero's own hair.
+const TAG_HELMET_HAIR := 0x10404
+
+
+func _hair_under(g: Object, gear: Array) -> int:
+	for e: Array in gear:
+		if String(e[0]) == "hp_helm":
+			if not gear_from_items:
+				return 1
+			var style := int(((g.call("actor_info", String(e[1])) as Dictionary).get("tags", {}) as Dictionary).get(TAG_HELMET_HAIR, 0))
+			return style if style > 0 else -1
+	return -1
+
+
+## What the hero's body slots show: the viewer's armour pick (a component for all), or for a hero of a game
+## {body slot: [component, look hash]} from the item worn in each (Component Style and Component Look of its actor;
+## a slot left empty: the bare body).
+const TAG_COMPONENT_STYLE := 0x10400
+const TAG_COMPONENT_LOOK := 0x10401
+const DRESSED_SLOTS := [2, 5, 7, 9]  # chest, gloves, boots, legs (Outfit.SLOT_NAMES; the equipment's numbers too)
+
+
+func _hero_dress(g: Object) -> Variant:
+	if not gear_from_items:
+		return armour_choice
+	var out := {}
+	for slot: int in DRESSED_SLOTS:
+		var actor := String(look_of(equipped.get(slot, {})).get("actor", ""))
+		if actor.is_empty() or not g.call("has", actor):
+			out[slot] = [0, 0]
+			continue
+		var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {})
+		out[slot] = [int(tags.get(TAG_COMPONENT_STYLE, 0)), Outfit.stored_look(int(tags.get(TAG_COMPONENT_LOOK, 0)))]
+	return out
 
 
 ## The anim set's animation for `tag`: from the default map, else from the first weapon map that has
@@ -8844,9 +8905,9 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 	var idle := _hero_animation(info, TAG_NEUTRAL, weapon_choice)
 	var run := _hero_animation(info, TAG_RUN, weapon_choice)
 	var gear := _hero_gear()
-	var hair := 1 if _has_helm(gear) else -1  # the hair as cut under a helmet
-	var piece := _world_piece(g, app, info.get("looks", []), "%s|%d|%d" % [player_choice, armour_choice, hair],
-			armour_choice, hair)
+	var hair := _hair_under(g, gear)
+	var dress: Variant = _hero_dress(g)
+	var piece := _world_piece(g, app, info.get("looks", []), "%s|%s|%d" % [player_choice, dress, hair], dress, hair)
 	if piece == null or idle.is_empty():
 		return false
 	piece.name = "Walker"
@@ -10112,7 +10173,8 @@ func _invulnerable(piece: Node3D) -> bool:
 
 ## Whether no one's blow does anything to it now.
 func _untouchable(piece: Node3D) -> bool:
-	return _invulnerable(piece) or SpellEffectsLib.invulnerable(piece) or float(piece.get_meta("tether_evade", -INF)) > _now()
+	return _invulnerable(piece) or SpellEffectsLib.invulnerable(piece) or float(piece.get_meta("tether_evade", -INF)) > _now() \
+			or float(piece.get_meta("safe_until", -INF)) > _now()
 
 
 ## Whether its actor is a creature never a target: the tag Untargetable (0x100A0: helpers the scripts place, as
@@ -10624,9 +10686,64 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 		else:
 			_fights_rooted(piece)
 	for tag: int in SPAWN_TAGS if rise else []:  # it comes out of the ground (or climbs out) once, then stands
-		if _act_once(g, piece, tag, false, 0.05, false) > 0.0:
+		var length := _act_once(g, piece, tag, false, 0.05, false)
+		if length > 0.0:
+			piece.set_meta("rise_time", length)
 			break
 	return piece
+
+
+## What a spawner's tags give a creature it put out (scripting.gd _spawn_ready; braki2 _opis_spawner_lifetime 4):
+## no experience and no loot unless it says so, nothing hurts it while it rises (Invulnerable While Summoned),
+## its Spawn Effect Group on it, its rarity (1 champion, 2 rare, 4 unique). `pack`: kept from one of a
+## batch to the next: champions share their affixes, of rares only the first is one, the others its minions (ours).
+## One whose monster file makes it a unique or a boss stays that.
+func spawner_gives(piece: Node3D, pack: Dictionary, rarity: int, gives_loot: bool, gives_xp: bool, safe: bool, effect: int) -> void:
+	if not gives_loot:
+		piece.set_meta("drops_no_loot", true)
+	if not gives_xp:
+		piece.set_meta("grants_no_xp", true)
+	if safe and piece.has_meta("rise_time"):
+		piece.set_meta("safe_until", _now() + float(piece.get_meta("rise_time")))
+	var g := _native_game()
+	if g == null:
+		return
+	if effect > 0 and effect_groups != null:
+		var file := String(g.call("sno_name", 14, effect))
+		if not file.is_empty():
+			effect_groups.call("play", file, piece, piece.position)
+	make_rarity(g, piece, pack, rarity)
+
+
+func make_rarity(g: Object, piece: Node3D, pack: Dictionary, rarity: int) -> void:
+	if rarity <= 0 or not _monster_kind(piece) or not _rank(piece).is_empty():
+		return
+	if elites == null:
+		elites = ElitesLib.new(g, name_locale)
+	var actor := String(piece.get_meta("actor", ""))
+	var rng := RandomNumberGenerator.new()
+	if pack.is_empty():
+		pack_count += 1
+		pack["pack"] = pack_count
+	piece.set_meta("spawn_group", int(pack["pack"]))
+	match rarity:
+		LevelAreas.RARITY_CHAMPION:
+			if not pack.has("affixes"):
+				pack["affixes"] = _elite_roll(g, rng, ElitesLib.CHAMPION, actor)
+			_make_elite(piece, ElitesLib.CHAMPION, pack["affixes"])
+			piece.set_meta("pack", int(pack["pack"]))
+		LevelAreas.RARITY_RARE:
+			if not pack.has("affixes"):
+				var rolled: Array = _elite_roll(g, rng, ElitesLib.RARE, actor)
+				pack["affixes"] = ElitesLib.for_minions(rolled, _monster_spawns(g, actor).get("affixes", []))
+				var female := (int(monster_specs[actor][4]) & ElitesLib.FLAG_FEMALE) != 0
+				_make_elite(piece, ElitesLib.RARE, rolled, String(elites.call("rare_name", rng, rolled, female)))
+			else:
+				_make_elite(piece, ElitesLib.MINION, _elite_roll(g, rng, ElitesLib.MINION, actor, pack["affixes"]))
+			piece.set_meta("pack", int(pack["pack"]))
+		LevelAreas.RARITY_UNIQUE:
+			piece.set_meta("rank", ElitesLib.UNIQUE)
+			_give_affixes(g, rng, piece, ElitesLib.UNIQUE, actor)
 
 
 ## A rare's affix On Death Power (MonsterAffixes +0x220; braki2 243): cast only when it is one of the six
@@ -12313,6 +12430,7 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 func _read_loot(g: Object) -> void:
 	if loot == null or loot.get("g") != g:
 		loot = LootLib.new(g)
+		loot.set("situation", _situation)
 		loot.set("difficulty", difficulty)
 
 
@@ -12432,11 +12550,15 @@ func _reward(g: Object, piece: Node3D) -> void:
 		audio.call("play_sound", ELITE_KILLED)  # the game's sound for an elite killed
 	if treasure.size() <= which or String(treasure[which]).is_empty():
 		which = 1
-	if treasure.size() < 2 or String(treasure[which]).is_empty():
+	var gives := String(treasure[which]) if treasure.size() >= 2 else ""
+	if in_greater_rift() and piece.get_meta("rift_guardian", false) and g.call("has", GREATER_GUARDIAN_TREASURE):
+		gives = GREATER_GUARDIAN_TREASURE
+	if gives.is_empty():
 		return
 	var no_drop := float(_monster_spawns(g, String(piece.get_meta("actor", ""))).get("no_drop_scale", 1.0))
-	var rolled := _drop_treasure.bind(g, String(treasure[which]), piece.position, no_drop,
-			not (rank in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.UNIQUE, ElitesLib.BOSS]))
+	var rolled := _drop_treasure.bind(g, gives, piece.position, no_drop,
+			not (rank in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.UNIQUE, ElitesLib.BOSS]),
+			{"lootee_rank": rank, "lootee_actor": String(piece.get_meta("actor", "")).get_file().get_basename()})
 	if live_reader.open():  # rolled a moment after the blow (up to 20 ms), long before it falls (DROP_DELAY)
 		get_tree().create_timer(ROLL_AFTER).timeout.connect(rolled)
 	else:
@@ -12631,7 +12753,8 @@ func _magic_find_total(hard: Dictionary) -> float:
 ## `no_drop`: the monster file's no-drop scale (loot.gd roll); `trash`: a kill that is no elite, unique
 ## or boss, whose white, blue and yellow wearables may turn to gold (_trash_gold). Every gold pile is
 ## then times the globals' gold reduction scalar (when below 1), one of 0 left out.
-func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash := false) -> void:
+## True when Blood Shards are among it.
+func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash := false, of := {}) -> bool:
 	var hard := _difficulty_row()
 	loot.set("magic_find", _magic_find_total(hard))
 	# the legendary entries' factors: x2 in any rift; a greater rift's tier bonus (loot.gd legendary_scale)
@@ -12643,11 +12766,20 @@ func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash :=
 	var own_find := float(gear_stats().get("gold_find", 0.0)) + (float(shrines.call("gold_find")) if shrines != null else 0.0)
 	var find: float = own_find + float(hard.get("gold_find", 0.0)) if in_greater_rift() \
 			else (1.0 + own_find) * (1.0 + float(hard.get("gold_find", 0.0))) - 1.0
+	loot.set("lootee", of)
 	var found: Array = loot.call("roll", tc, monster_level(), find, no_drop)
+	loot.set("lootee", {})
+	found = found.filter(func(d: Dictionary) -> bool:  # a greater rift's gem is _drop_legendary_gem's, one not had yet
+			return tc != GREATER_GUARDIAN_TREASURE or not LegendaryGemsLib.is_legendary_gem(d.get("item", {})))
+	for d: Dictionary in found:  # Blood Shards are a count, not an item
+		if String((d.get("item", {}) as Dictionary).get("name", "")) == SHARD_ITEM:
+			d["shards"] = int(d.get("count", 1))
+			if tc == GREATER_GUARDIAN_TREASURE:
+				d["shards"] = roundi(int(d["shards"]) * float(_difficulty_row().get("blood_shard_bonus", 1.0)))
 	if not current_hero.is_empty() and int(loot.get("targeted_legendary")) >= 0:  # smart loot's chance, saved
 		current_hero["targeted_legendary"] = int(loot.get("targeted_legendary"))
 	for d: Dictionary in found:  # a wearable item's quality and affixes rolled (loot.gd enchant)
-		if d.has("item"):
+		if d.has("item") and not d.has("shards"):
 			d["item"] = loot.call("enchant", d["item"], monster_level(), int(d.get("quality_class", -1)))
 			if int(d["item"].get("quality", 0)) == 3:  # a legendary falls unidentified
 				d["item"] = (d["item"] as Dictionary).duplicate()
@@ -12673,6 +12805,7 @@ func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash :=
 				get_tree().create_timer(DROP_NEXT * i).timeout.connect(_drop.bind(g, d, at)))
 	for d: Dictionary in found:  # (asked for already while the drop waits)
 		live_reader.postpone("actor", String((d.get("item", {}) as Dictionary).get("actor", "")))
+	return found.any(func(d: Dictionary) -> bool: return d.has("shards"))
 
 
 ## Trash to gold: a white, magic or rare wearable from a kill that is no elite (not legendary, not
@@ -13612,6 +13745,7 @@ func _dress_menus() -> void:
 		menus.call("set_hero_classes", _hero_classes(native))
 	if loot == null:  # after the art above: the indexer reads the balance tables meanwhile
 		loot = LootLib.new(native, _read_balances())
+		loot.set("situation", _situation)
 		loot.set("difficulty", difficulty)
 	HeroesLib.use_game(native, loot.get("heroes"), Callable(loot, "level_xp"))  # heroes in the game's records
 	_menus_stage()
@@ -14718,6 +14852,7 @@ func _save_point_cleared(quest: String) -> void:
 ## --- Waypoints (waypoints.gd): reached by walking up to them, used to travel to any reached one ---
 
 const WaypointsLib := preload("res://viewer/waypoints.gd")
+const ConditionsLib := preload("res://viewer/conditions.gd")
 var waypoint_panel: PanelContainer = null
 var reached_waypoints: Array = []   # the level areas whose waypoint the hero has reached (saved)
 var here_waypoints := {}            # level area -> the place of its waypoint in the world shown
@@ -14787,6 +14922,21 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 ## bounds overlap). A change is said to the story (objectives 4 and 5) and the scripts (Player Entered
 ## Level Area), a few times a second.
 var area_boxes: Array = []  # [AABB, level area path, scene path, music, ambience, level areas by slot, nodes by slot, XP density, no distribution, no LOS] of the world shown
+var marker_effects: Array = []  # [effect group, place, quest range]: the world's effect markers not played yet
+const MARKER_EFFECT_REACH := 80.0  # (ours)
+
+
+## The effect groups the world's markers name (type 31), each once, when the hero is near and its quest range holds.
+func _marker_effects_tick() -> void:
+	if marker_effects.is_empty() or effect_groups == null or walker == null or not is_instance_valid(walker):
+		return
+	for i in range(marker_effects.size() - 1, -1, -1):
+		var e: Array = marker_effects[i]
+		if (e[1] as Vector3).distance_to(walker.position) < MARKER_EFFECT_REACH and (String(e[2]).is_empty() or _range_holds(e[2])):
+			marker_effects.remove_at(i)
+			effect_groups.call("play", e[0], null, e[1])
+
+
 var spawn_circles: Array = []  # Vector3(x, y, radius): the world's no-spawn circles (_populate; braki2 129)
 var hero_area := ""
 var hero_scene := ""
@@ -16267,36 +16417,45 @@ func _pack_spot(rng: RandomNumberGenerator, scene: Dictionary, used: Dictionary)
 	return Vector3.INF
 
 
-## Whether a level area's spawn condition (Condition .cnd; 0 or -1: none) holds: the game is in story
-## mode, so its act range must hold the hero's act (0, 100 ... 400), and the game flags it needs must be
-## set (quests.gd flags) and its quests must stand as it says (a bounty's own portal only while the game
-## has that bounty); any other test it sets (lore, item ...: loot.gd's list) is not met (ours: not evaluated).
+## Whether a level area's or an encounter's spawn condition (Condition .cnd; 0 or -1: none) holds: all its tests
+## (conditions.gd) in the situation now (_situation; ours: the spawns' own level is the monsters').
 var spawn_conditions := {}
 func _spawn_condition_met(g: Object, handle: int) -> bool:
 	if handle <= 0:
 		return true
 	if not spawn_conditions.has(handle):
 		var path := "Condition\\" + String(g.call("sno_name", 51, handle)) + ".cnd"
-		var c: Dictionary = LevelAreas.spawn_condition(g.call("read", path)) if g.call("has", path) else {}
-		if not c.is_empty():
-			var info: Dictionary = g.call("condition_info", path)
-			c["others"] = Array(info.get("others", PackedStringArray())).filter(func(o: String) -> bool:
-					return o not in ["act", "game_flag", "quest"])
-			for t: Dictionary in c["quests"]:
-				t["quest"] = "Quest\\" + String(g.call("sno_name", 31, int(t["quest"]))) + ".qst"
-			c["adventure"] = bool(info.get("adventure", false))
-		spawn_conditions[handle] = c
-	var c: Dictionary = spawn_conditions[handle]
-	if c.is_empty() or (bool(c["adventure"]) and not adventure_mode) or not (c["others"] as Array).is_empty():
-		return false
-	var acts: Array = c["acts"]
-	var act := OPEN_WORLD_ACT if adventure_mode else _hero_act() * 100
-	if not acts.is_empty() and (act < int(acts[0]) or act > int(acts[1])):
-		return false
-	if not (c["quests"] as Array).all(func(t: Dictionary) -> bool:
-			return quests != null and bool(quests.call("condition_met", String(t["quest"]), t))):
-		return false
-	return (c["game_flags"] as Array).all(func(f: String) -> bool: return quests != null and quests.flags.has(f))
+		spawn_conditions[handle] = ConditionsLib.read(g.call("read", path), func(group: int, sno: int) -> String:
+				return String(g.call("sno_name", group, sno))) if g.call("has", path) else {}
+	var s := _situation()
+	s["lootee_level"] = monster_level()
+	return ConditionsLib.holds(spawn_conditions[handle], s)
+
+
+## The situation conditions are tested in (conditions.gd holds): the hero, the game and what they keep.
+func _situation() -> Dictionary:
+	var player: Dictionary = loot.get("player") if loot != null else {}
+	var world := String(current_hero.get("world", ""))
+	var in_rift := not rift.is_empty() and world == String(rift.get("world", ""))
+	return {"class": int(player.get("class", -1)), "female": bool(player.get("female", false)), "level": hero_level,
+			"story": not adventure_mode, "act": OPEN_WORLD_ACT if adventure_mode else _hero_act() * 100,
+			"difficulty": difficulty, "tier": int(rift.get("tier", 0)) if in_rift else 0, "in_rift": in_rift,
+			"world": world.get_file().get_basename(), "area": hero_area.get_file().get_basename(),
+			"lore": func(name: String) -> bool:
+				return quests != null and (quests.flags.has("lore:" + name) or _read_lore("Conversation\\" + name + ".cnv")),
+			"quest": func(t: Dictionary) -> bool: return quests != null and bool(quests.call("condition_met", String(t["quest"]), t)),
+			"range": func(name: String) -> bool: return _range_holds("QuestRange\\" + name + ".qsr"),
+			"item": func(gbid: int) -> int:
+				var held := 0
+				for e: Dictionary in carried:
+					if int(e["item"].get("gbid", 0)) & 0xFFFFFFFF == gbid:
+						held += maxi(1, int(e.get("count", 1)))
+				return held,
+			"flag": func(name: String) -> bool:
+				if name == "LootRunIsNotTieredRift":  # (the rift's script sets it: ours, by the rift)
+					return in_rift and int(rift.get("tier", 0)) == 0
+				return quests != null and quests.flags.has(name),
+			"player_flag": func(name: String) -> bool: return quests != null and quests.flags.has("player:" + name)}
 
 
 ## The random shrines (shrines.gd) only where the level areas place none at their gizmo locations.
@@ -16322,6 +16481,8 @@ func _spawn_item_actor(g: Object, rng: RandomNumberGenerator, item: Dictionary) 
 	return actor if int((g.call("actor_info", actor) as Dictionary).get("type", 0)) == ACTOR_MONSTER else ""
 
 
+const TAG_MARKER_NO_SPAWN := 0x84000  # the same on a marker
+const MARKER_EFFECT_GROUP := 31
 const TAG_NO_SPAWN_RADIUS := 0x40000  # actor tag, float: no population within it of the actor (braki2 129)
 ## The world's gizmo location markers (types 50 to 101: locations 0 to 51) made what their scene's level
 ## area spawns there (its gizmo spawns, or another area's it names): each entry of a location takes a
@@ -17006,6 +17167,7 @@ func _preview_hero(actor: String, hero: Dictionary) -> void:
 		return
 	if loot == null:
 		loot = LootLib.new(g)
+		loot.set("situation", _situation)
 		loot.set("difficulty", difficulty)
 	var kept := [player_choice, equipped, weapon_choice, armour_choice, walker]
 	player_choice = actor
@@ -17022,9 +17184,9 @@ func _preview_hero(actor: String, hero: Dictionary) -> void:
 	var app := String(info.get("appearance", ""))
 	var idle := _hero_animation(info, TAG_NEUTRAL, weapon_choice)
 	var gear := _hero_gear()
-	var hair := 1 if _has_helm(gear) else -1
-	var piece := _world_piece(g, app, info.get("looks", []), "%s|%d|%d" % [actor, armour_choice, hair], armour_choice,
-			hair)
+	var hair := _hair_under(g, gear)
+	var dress: Variant = _hero_dress(g)
+	var piece := _world_piece(g, app, info.get("looks", []), "%s|%s|%d" % [actor, dress, hair], dress, hair)
 	if piece != null:
 		preview_stage.add_child(piece)
 		piece.rotation = Vector3(0, 0, PREVIEW_TURN)
@@ -18278,8 +18440,8 @@ func _open_shop(piece: Node3D) -> bool:
 
 ## --- Blood Shards, Kadala and the keystones ---
 ## Blood Shards (the HoradricRelic item, kept as a count: the hero's "blood_shards") fall from a rift's
-## guardian (RIFT_SHARDS; a greater rift's GREATER_RIFT_SHARDS times its tier's Blood Shard bonus,
-## x1_TieredLootRunLevels.gam) and from a Horadric Cache (CACHE_SHARDS); the hero holds at most its
+## guardian (its treasure class, by level and difficulty; a greater rift's GREATER_GUARDIAN_TREASURE's times its
+## tier's Blood Shard bonus, x1_TieredLootRunLevels.gam) and from a Horadric Cache (CACHE_SHARDS); the hero holds at most its
 ## stack's size (500) plus SHARD_CAP_PER_TIER for each tier of the account's Highest_Solo_Rift_Level
 ## (account_rift_best; the game's words: "Increase your maximum Blood Shard count by successfully
 ## completing solo Greater Rifts"). A currency pile (Blood Shards, gold: the Gold1 row's maximum stack,
@@ -18290,12 +18452,12 @@ func _open_shop(piece: Node3D) -> bool:
 ## has none, ours): bought, it is its RandomItemTreasureClass rolled at max(hero level, its required
 ## level), with Magic Find and the pity bonus suppressed and the crafter's ancient chance; the Blood
 ## Shards are taken only when the roll gave an item. She buys nothing. A Nephalem Rift's guardian drops
-## a Greater Rift Keystone (GreaterLootRunKey); opening a greater rift takes one. The counts are ours.
+## a Greater Rift Keystone (GreaterLootRunKey) when hero and monsters are at the top level (its treasure class's
+## condition); opening a greater rift takes one. The cache's count is ours.
 const KADALA := "X1_RandomItemNPC"
 const KEYSTONE := "GreaterLootRunKey"
 const SHARD_ITEM := "HoradricRelic"
-const RIFT_SHARDS := Vector2i(5, 10)
-const GREATER_RIFT_SHARDS := 10.0
+const GREATER_GUARDIAN_TREASURE := "TreasureClass\\X1_TieredRiftEndBoss.trs"  # (which class it is: ours, by its name)
 const CACHE_SHARDS := Vector2i(10, 20)
 const SHARD_CAP_PER_TIER := 10
 ## Kadala's mystery items: [item, its item type, the tab, the price in Blood Shards (ours: used only
@@ -19029,7 +19191,7 @@ func _roll_stock(tc: String, level: int, special: bool) -> Array:
 			continue
 		var goods: Array = []
 		for d: Dictionary in loot.call("roll", sub, maxi(1, level)):
-			if d.has("item"):
+			if d.has("item") and String((d["item"] as Dictionary).get("name", "")) != SHARD_ITEM:
 				goods.append(d["item"])
 		if goods.is_empty():
 			continue
@@ -19609,10 +19771,8 @@ func _equipment_changed() -> void:
 	_hero_progress(_native_game(), false)  # the worn items' attributes added, the taken off ones gone
 
 
-## The look the equipped items give: the weapon class the hands hold (its animations when the hero
-## has them) and the armour set worn, from the chest item's required level (our rule: below 10 Light
-## A, then a set every ten levels up to Heavy B; nothing on the chest: none; the helm and shoulders
-## come with the sets from Light B up, Outfit.COMPONENT_NAMES).
+## The look the equipped items give: the weapon class the hands hold (its animations when the hero has them); the
+## rest is each item's own (_hero_dress, _hero_gear).
 func _equipment_look(g: Object) -> void:
 	var cls := 0
 	if equipped.has(3):
@@ -19625,8 +19785,6 @@ func _equipment_look(g: Object) -> void:
 		cls = 1 if _has_weapon_map(g, 1) and cls != 0 else 0
 	weapon_choice = cls
 	gear_from_items = true
-	var chest: Dictionary = look_of(equipped.get(2, {}))
-	armour_choice = 0 if chest.is_empty() else clampi(1 + int(chest.get("required_level", 0)) / 10, 1, 6)
 
 
 func _has_weapon_map(g: Object, cls: int) -> bool:
@@ -19651,6 +19809,12 @@ func _equipped_hands() -> Array:
 			right = String(look_of(equipped[3]).get("actor", ""))
 	if equipped.has(4):
 		left = String(look_of(equipped[4]).get("actor", ""))
+	var g := _native_game()
+	if g != null:  # a weapon with its own model for the class and the hand (a fist weapon's left claw)
+		var hero := player_choice.get_file().get_basename()
+		var mine := [_worn_model(g, right, hero), _worn_model(g, left, hero, true)]
+		right = right if String(mine[0]).is_empty() else String(mine[0])
+		left = left if String(mine[1]).is_empty() else String(mine[1])
 	return [right, left]
 
 
@@ -21250,6 +21414,10 @@ func _reward_treasure(g: Object, tc: String, level: int) -> void:
 	var found: Array = loot.call("roll", tc, level, 0.0)
 	for d: Dictionary in found:
 		if not d.has("item"):
+			continue
+		if String((d["item"] as Dictionary).get("name", "")) == SHARD_ITEM:  # (a count, not an item)
+			if walker != null and is_instance_valid(walker):
+				_drop_shards(g, int(d.get("count", 1)), walker.position)
 			continue
 		var item: Dictionary = loot.call("enchant", d["item"], level, int(d.get("quality_class", -1)))
 		_reward_item(item)
@@ -29643,7 +29811,7 @@ func _filled_later(g: Object, actor: String, a: Array, m: Dictionary) -> bool:
 			or not (a[8] as Array).is_empty() or not (a[9] as Array).is_empty() or not (a[6] as Array).is_empty():
 		return false
 	var tags: Dictionary = m.get("tags", {})
-	for t: int in [0x80208, 0x85000, 0x85001, 0x85002, 0x85003, 0x85004, 0x80f04, 0x8020e, 0x8020f]:
+	for t: int in ScriptingLib.SCRIPT_TAGS + [0x80f04, 0x8020e, 0x8020f]:
 		if tags.has(t):  # its scripts, its scene (a conductor's), its groups (d3sno's tag names)
 			return false
 	var name := actor.get_file().to_lower()
@@ -29833,7 +30001,7 @@ static func _held_elsewhere(m: ShaderMaterial) -> bool:
 
 ## A copy of the dressed mesh of an appearance (`key`: the actor, so each actor keeps its look), read
 ## once per world session; null when there is none or it cannot be read.
-func _world_piece(g: Object, app: String, looks: Array, key := "", armour := -1, hair := -1) -> Node3D:
+func _world_piece(g: Object, app: String, looks: Array, key := "", armour: Variant = -1, hair := -1) -> Node3D:
 	if app.is_empty():
 		return null
 	key = app if key.is_empty() else key
@@ -29858,7 +30026,7 @@ func _world_piece(g: Object, app: String, looks: Array, key := "", armour := -1,
 
 ## The kept model _world_piece copies (`key`: app when empty), made when first asked; null when unreadable.
 const TAG_RENDER_ONLY_IN_EDIT := 0x10072  # 65650
-func _piece_template(g: Object, app: String, looks: Array, key := "", armour := -1, hair := -1) -> Node3D:
+func _piece_template(g: Object, app: String, looks: Array, key := "", armour: Variant = -1, hair := -1) -> Node3D:
 	key = app if key.is_empty() else key
 	piece_serials[key] = world_serial
 	if not world_pieces.has(key):
@@ -29920,7 +30088,8 @@ func _fx_layers_part(g: Object, mi: MeshInstance3D, part: Dictionary, look: int,
 ## module; a part whose material is not drawn in that look is hidden. Returns the parts textured.
 ## `alpha`: a texture with transparent pixels is drawn blended (the overlays of a location's ground).
 func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = null, alpha := false,
-		depth_pre_pass := false, only_bare := false) -> int:
+		depth_pre_pass := false, only_bare := false, slot_looks := {}) -> int:
+	var whole := look
 	var by_node := {}
 	for part: Dictionary in info.get("parts", []):
 		by_node[ModelLoader.joint_key(part["node"])] = part
@@ -29931,6 +30100,8 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		if mi == null:
 			continue
 		var part: Dictionary = by_node.get(ModelLoader.joint_key(String(mi.name)), {})
+		var body: Dictionary = part.get("part", {})
+		look = int(slot_looks.get(int(body.get("slot", 0)), whole)) if body.get("is_slot", false) else whole
 		if not String(part.get("surface", "")).is_empty():
 			mi.set_meta("surface", part["surface"])  # what is walked on it (surface_at)
 		var diffuse: PackedStringArray = part.get("diffuse", PackedStringArray())
@@ -30801,7 +30972,7 @@ var ahead_kept := {}   # the helpers' keys the main thread keeps for the whole w
 var ahead_uses := {}   # appearance -> the world's actors that wear it, as the helpers find (under ahead_lock)
 
 
-func _native_dressed(g: Object, app: String, looks: Array, alpha := false, armour := -1, hair := -1) -> Node3D:
+func _native_dressed(g: Object, app: String, looks: Array, alpha := false, armour: Variant = -1, hair := -1) -> Node3D:
 	var bare: Array = bare_models.get(app, [])  # read already for another actor of this world
 	var scene: Node3D = null
 	var info := {}
@@ -30842,7 +31013,10 @@ func _native_dressed(g: Object, app: String, looks: Array, alpha := false, armou
 		if i >= 0 and int(l.get("weight", 0)) > best_weight:
 			look.look_choice = i
 			best_weight = int(l.get("weight", 0))
-	if armour >= 0:  # each body slot in the highest component up to `armour` it has
+	if armour is Dictionary:  # {body slot: [component, look hash]}
+		for slot: int in armour:
+			look.wear(slot, int(armour[slot][0]), int(armour[slot][1]))
+	elif int(armour) >= 0:  # each body slot in the highest component up to `armour` it has
 		for slot: int in look.slots:
 			for c: int in look.slots[slot]:
 				if c <= armour:
@@ -30856,7 +31030,7 @@ func _native_dressed(g: Object, app: String, looks: Array, alpha := false, armou
 		var mi: MeshInstance3D = by_name.get(look.parts[i]["name"])
 		if mi != null:
 			mi.visible = look.is_drawn(i)
-	_texture_native_parts(g, info, look.look_choice, scene, alpha, skinned)
+	_texture_native_parts(g, info, look.look_choice, scene, alpha, skinned, false, look.slot_look)
 	return scene
 
 

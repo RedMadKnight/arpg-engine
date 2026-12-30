@@ -1036,20 +1036,44 @@ func _level_area_checks() -> void:
 	tme.resize(32)
 	tme.encode_s32(16 + 0x0C, 10800)
 	check(is_equal_approx(LA.timed_seconds(tme), 180.0), "a timed event: 10800 ticks are 180 s")
-	var cnd := PackedByteArray()
-	cnd.resize(16 + 0x4D8)
-	cnd.encode_s32(16 + 0xE8, 0)
-	cnd.encode_s32(16 + 0xEC, 400)
-	for k in 4:
-		cnd[16 + 0x1A8 + k] = "Flag".unicode_at(k)
-	var c := LA.spawn_condition(cnd)
-	check(c["acts"] == [0, 400] and c["game_flags"] == ["Flag"], "a spawn condition: its act range and game flag")
-	cnd.encode_s32(16 + 0x58, 77)
-	cnd.encode_s32(16 + 0x5C, -2)
-	cnd.encode_s32(16 + 0x60, -1)
-	cnd.encode_s32(16 + 0x64, -1)
-	check(c["quests"].is_empty() and LA.spawn_condition(cnd)["quests"] == [{"quest": 77, "step": -2, "completed": -1, "assigned": -1}],
-			"... and the quest it asks for")
+	var CN := preload("res://viewer/conditions.gd")
+	var none := func() -> PackedByteArray:  # a condition that sets no test (its unset bounds are -1)
+		var c := PackedByteArray()
+		c.resize(16 + CN.SIZE)
+		for at: int in [0x44, 0x4C, 0x54, 0x88, 0xD4, 0xD8, 0xDC, 0xE0, 0xE8, 0xEC, 0x108]:
+			c.encode_s32(16 + at, -1)
+		return c
+	var set_at := func(values: Dictionary) -> Dictionary:
+		var c: PackedByteArray = none.call()
+		for at: int in values:
+			if values[at] is String:
+				for k in (values[at] as String).length():
+					c[16 + at + k] = (values[at] as String).unicode_at(k)
+			else:
+				c.encode_s32(16 + at, values[at])
+		return CN.read(c, func(group: int, handle: int) -> String: return "n%d_%d" % [group, handle])
+	check(CN.holds(set_at.call({}), {}) and not CN.holds(CN.read(PackedByteArray([1]), Callable()), {}), "a condition with no test holds, an unread one not")
+	var c: Dictionary = set_at.call({0xE8: 0, 0xEC: 400, 0x1A8: "Flag"})
+	var flagged := func(n: String) -> bool: return n == "Flag"
+	check(CN.holds(c, {"act": 400, "flag": flagged}) and not CN.holds(c, {"act": 3000, "flag": flagged}) and not CN.holds(c, {"act": 0}),
+			"a condition's act range and game flag, both")
+	c = set_at.call({0xCC: 7, 0xD0: 73, 0x18: 1})
+	check(CN.holds(c, {"lootee_level": 7, "class": 1}) and not CN.holds(c, {"lootee_level": 6, "class": 1}) and not CN.holds(c, {"lootee_level": 9, "class": 0}),
+			"... the lootee's level and the hero's class")
+	c = set_at.call({0xD4: 4, 0xD8: 100})
+	check(CN.holds(c, {"difficulty": 4}) and not CN.holds(c, {"difficulty": 3}) and not CN.holds(c, {}), "... a least difficulty")
+	c = set_at.call({0x14C: 1, 0x150: 1})
+	check(CN.holds(c, {"lootee_rank": "rare"}) and not CN.holds(c, {"lootee_rank": ""}) and not CN.holds(c, {}), "... the ranks it is for")
+	c = set_at.call({0xDC: 10, 0xE0: 1000})
+	check(CN.holds(c, {"tier": 10}) and not CN.holds(c, {"tier": 9}) and not CN.holds(c, {}), "... a greater rift's tier")
+	c = set_at.call({0x328: "Told"})
+	check(CN.holds(c, {"player_flag": func(n: String) -> bool: return n == "Told"}) and not CN.holds(c, {"flag": func(_n: String) -> bool: return true}),
+			"... a player's flag is not the game's")
+	c = set_at.call({0x58: 77, 0x5C: -2, 0x60: -1, 0x64: -1, 0x40: 5, 0x44: 0})
+	var asked: Array = []
+	check(CN.holds(c, {"quest": func(q: Dictionary) -> bool: asked.append(q); return true, "lore": func(n: String) -> bool: return n != "n59_5"})
+			and asked == [{"quest": "Quest\\n31_77.qst", "step": -2, "completed": -1, "assigned": -1}], "... a quest's standing and a lore page not read")
+	check(not CN.holds(set_at.call({0x15C: 1}), {}) and not CN.holds(set_at.call({0x34: 1}), {"story": true}), "... no online test holds, nor Adventure Mode in the story")
 	var GL := preload("res://viewer/globals.gd")
 	var glo := PackedByteArray()
 	glo.resize(16 + 1016 + GL.SERVER_SIZE)
@@ -1535,6 +1559,14 @@ func _outfit_checks() -> void:
 	check(o.diffuse(0) == ["tex", 5], "the look's diffuse texture")
 	check(o.look_index(98) == 1 and o.look_index(1) == -1, "look by hash")
 	check(Outfit.name_hash("A") == 97 and Outfit.look_name(98) == "B", "look names by hash")
+	o.look_choice = 0
+	o.wear(2, 8, Outfit.stored_look(66))
+	o.wear(9, 3, 12345)
+	check(o.slot_choice == {2: 0, 9: 3} and o.slot_look == {2: 1, 9: 0} and Outfit.stored_look(65) == 97
+			and Outfit.stored_look(-2104614629) == 180927803, "a worn item's component and look in its slot (got %s, %s)" % [o.slot_choice, o.slot_look])
+	var MainGd := load("res://viewer/main.gd")
+	check(MainGd.worn_index("X1_Crusader_Male") == 10 and MainGd.worn_index("p6_Necro_Female") == 13 and MainGd.worn_index("Monk_Male") == 6
+			and MainGd.worn_index("Zombie") == -1, "a hero's place among the worn models' tags")
 	var old := Outfit.new()
 	old.setup([{"name": "x"}], null)
 	check(not old.has_choices() and old.is_drawn(0), "an older export: no choices, every part drawn")
@@ -2151,7 +2183,18 @@ func _event_checks() -> void:
 	s.actors[201.0].erase("script_put")
 	s.actors[201.0]["marker"]["tags"] = {}
 	var batch: Dictionary = s._with_own({}, {s.ACTOR_TAG_MAX_GENERATED: 4, s.ACTOR_TAG_QUANTITY_MIN: 4, s.ACTOR_TAG_TIME_MIN: 1200})
-	check(batch[s.TAG_MAX_CONCURRENT] == 4 and batch[s.TAG_NEXT_SPAWN_MIN] == 0, "... a batch of four comes together (%s)" % [batch])
+	check(s._batch_size(batch, 4, 0, s.NO_LIMIT, 0, 0.0) == 4 and batch[s.TAG_NEXT_SPAWN_MIN] == 1200, "... a batch of four comes together (%s)" % [batch])
+	var some := {s.TAG_QUANTITY_MIN: 2, s.TAG_QUANTITY_DELTA: 3}
+	check([s._batch_size(some, 9, 0, 9, 0, 0.0), s._batch_size(some, 9, 0, 9, 0, 0.999), s._batch_size(some, 9, 0, 4, 1, 0.999),
+			s._batch_size(some, 9, 0, 4, 3, 0.0), s._batch_size(some, 9, 8, 9, 0, 0.0)] == [2, 5, 3, -1, -1],
+			"a batch is its least and a part more, cut to the room there is, and none below the least")
+	check(s._batch_size({s.TAG_QUANTITY_MIN: 3}, 2, 0, 2, 0, 0.0) == 2 and s._batch_size({s.TAG_SPAWN_RARITY: 1}, 3, 0, 1, 0, 0.0) == 3,
+			"... a least it may never have at once is cut, a champion spawner's pack comes whole")
+	check(s._room_for_more({s.TAG_QUANTITY_MIN: 2}, 5, 2) and not s._room_for_more({s.TAG_QUANTITY_MIN: 2}, 5, 4)
+			and not s._room_for_more({}, 3, 3), "... and one its least would take over its most is done")
+	check(s._limitless(s._with_own({s.TAG_MAX_GENERATED: 0}, {s.ACTOR_TAG_TRIGGER_TYPE: 2, s.ACTOR_TAG_MAX_GENERATED: 5}))
+			and not s._limitless(s._with_own({}, {})) and not s._limitless(s._with_own({}, {s.ACTOR_TAG_TRIGGER_TYPE: 2, s.ACTOR_TAG_MAX_GENERATED: 5})),
+			"a spawner whose marker says 0 has no limit, one nothing can start is none")
 	var own_tags: Dictionary = s._with_own({s.TAG_NEXT_SPAWN_MIN: 7}, {s.ACTOR_TAG_MAX_GENERATED: 3, s.ACTOR_TAG_MAX_CONCURRENT: 2})
 	check(own_tags[s.TAG_MAX_GENERATED] == 3 and own_tags[s.TAG_MAX_CONCURRENT] == 2 and own_tags[s.TAG_NEXT_SPAWN_MIN] == 7,
 			"... its actor's own numbers serve where the marker has none (%s)" % [own_tags])

@@ -27,6 +27,7 @@ var hair_styles: Array = []    # sorted
 var slot_choice: Dictionary = {}  # slot -> component
 var hair_choice := -1
 var look_choice := 0
+var slot_look: Dictionary = {}    # slot -> look index, where the worn item has its own (wear)
 
 
 ## `nodes`: the glb JSON's nodes with a mesh, in file order. `app_json`: the appearance JSON, or null.
@@ -66,10 +67,37 @@ func setup(nodes: Array, app_json: Variant) -> void:
 ## lowest component), the lowest hair style, and the given look (index into `looks`).
 func reset(look := 0) -> void:
 	slot_choice.clear()
+	slot_look.clear()
 	for slot: int in slots:
 		slot_choice[slot] = 0 if 0 in slots[slot] else slots[slot][0]
 	hair_choice = hair_styles[0] if not hair_styles.is_empty() else -1
 	look_choice = clampi(look, 0, maxi(looks.size() - 1, 0))
+
+
+## A body slot dressed in an item's component and look (their hashes as the look table's). A component the model lacks
+## (an item made for another class: 4 and 8 are other cuts of 3, a cloak 10) becomes the nearest plain one below;
+## a look it lacks, the model's first (ours, both).
+func wear(slot: int, component: int, hash: int) -> void:
+	if not slots.has(slot):
+		return
+	var has: Array = slots[slot]
+	if not component in has:
+		var plain := 3 if component > 5 else component
+		var below: Array = has.filter(func(c: int) -> bool: return c <= plain)
+		component = below.max() if not below.is_empty() else has[0]
+	slot_choice[slot] = component
+	var i := look_index(hash)
+	slot_look[slot] = i if i >= 0 else look_choice
+
+
+## The look table's hash of an item's Component Look, which is kept as the hash of the name as written ("A", 65;
+## "Unique25"): the lower-case one's. A name is one letter or a word with one capital and seven letters more (ours, by
+## the values: every one the items hold but one is then in the heroes' tables).
+static func stored_look(value: int) -> int:
+	value &= 0xFFFFFFFF
+	if value >= 65 and value <= 90:
+		return value + 32
+	return (value + 2285542432) & 0xFFFFFFFF if value > 255 else value  # 32 x 33^7
 
 
 ## The index of the look with this hash, or -1.
@@ -92,8 +120,9 @@ func is_drawn(i: int) -> bool:
 	if part.get("hair", false) and int(part.get("hair_style", 0)) != hair_choice:
 		return false
 	var per_look: Array = materials.get(p["material_hash"], [])
-	if look_choice < per_look.size():
-		return bool(per_look[look_choice].get("visible", true))
+	var look := int(slot_look.get(int(part.get("slot", 0)), look_choice)) if part.get("is_slot", false) else look_choice
+	if look < per_look.size():
+		return bool(per_look[look].get("visible", true))
 	return true
 
 
@@ -101,9 +130,11 @@ func is_drawn(i: int) -> bool:
 ## or [] when the export does not say.
 func diffuse(i: int) -> Array:
 	var per_look: Array = materials.get(parts[i]["material_hash"], [])
-	if look_choice >= per_look.size():
+	var part: Dictionary = parts[i]["part"]
+	var look := int(slot_look.get(int(part.get("slot", 0)), look_choice)) if part.get("is_slot", false) else look_choice
+	if look >= per_look.size():
 		return []
-	for t: Dictionary in per_look[look_choice].get("textures", []):
+	for t: Dictionary in per_look[look].get("textures", []):
 		if int(t.get("type", -1)) == 1:
 			return ExportIndex.link(t.get("texture"))
 	return []

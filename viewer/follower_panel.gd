@@ -8,6 +8,8 @@
 ## Templar, 15 Scoundrel, 16 Enchantress); a weapon goes in the weapon place, a shield in the off hand
 ## (ours: which place takes which), and an item above the follower's level (the hero's) is refused. A
 ## button sends the follower away.
+## With the game open it is the game's own window (Hireling.ui): the gear's places, the attributes, and the skills,
+## two to choose from at each of four levels (main.gd follower_kit); its Details button sends the follower away (ours).
 ## Each follower's gear is kept with the hero (main.gd follower_gear, saved as the stash's entries).
 extends PanelContainer
 
@@ -27,6 +29,13 @@ var grid: GridContainer
 var dismiss_button: Button
 var close_button: Button
 var cells := {}  # place -> its cell (Panel)
+var dialog: Control = null  # Hireling.ui
+var made: Array = []        # ours on its canvas for the state shown
+const UiDialogLib := preload("res://viewer/ui_dialog.gd")
+const SLOTS := {"weapon": "mainhand", "off_hand": "offhand", "ring_left": "left_finger", "ring_right": "right_finger",
+		"amulet": "neck", "special": "special"}
+const GOLD := Color(0.906, 0.906, 0.62)
+const GREY := Color(0.588, 0.588, 0.588)
 
 
 func _ready() -> void:
@@ -68,6 +77,7 @@ func _word(english: String) -> String:
 func open_follower(piece: Node3D, follower: String) -> void:
 	who = piece
 	kind = follower
+	_use_dialog()
 	title.text = _word(follower)
 	dismiss_button.text = _word("Dismiss")
 	close_button.text = _word("Close")
@@ -78,6 +88,119 @@ func open_follower(piece: Node3D, follower: String) -> void:
 func close_follower() -> void:
 	visible = false
 	who = null
+
+
+func _use_dialog() -> void:
+	if dialog != null or UiDialogLib.game == null:
+		return
+	dialog = UiDialogLib.build("Hireling")
+	if dialog == null:
+		return
+	add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	(title.get_parent() as Control).visible = false
+	add_child(dialog)
+	var base: Control = dialog.node("hireling_dialog_mainpage")
+	if base != null:
+		base.mouse_filter = Control.MOUSE_FILTER_STOP  # clicks on the window stay off the world
+	for n: String in ["row", "skill", "hireling_dropregion", "followercomparetooltipanchor"]:
+		dialog.show_node("hireling_dialog_mainpage." + n, false)
+	for r in 4:  # its places without a picture: a third column the skill kits have no skills for
+		for c in 3:
+			dialog.show_node("hireling_skill_%d_%d" % [c, r], false)
+	dialog.set_text("details", _word("Dismiss Follower"))
+	dialog.on("details", func() -> void: dismiss_button.pressed.emit())
+	dialog.on("hireling_button_exit", close_follower)
+
+
+## Whether the viewport point is on the window.
+func covers(at: Vector2) -> bool:
+	if not is_visible_in_tree():
+		return false
+	var c: Control = dialog.node("hireling_dialog_mainpage") if dialog != null else self
+	return c != null and c.get_global_transform_with_canvas().affine_inverse() * at == (c.get_global_transform_with_canvas().affine_inverse() * at).clamp(Vector2.ZERO, c.size)
+
+
+func _put(c: Control, rect: Rect2) -> void:
+	dialog.place(c, rect)
+	made.append(c)
+
+
+func _refresh_dialog() -> void:
+	for c: Control in made:
+		if is_instance_valid(c):
+			c.queue_free()
+	made.clear()
+	var inv: Object = main.get("inventory_panel")
+	var level := int(main.get("hero_level"))
+	var worn := gear()
+	dialog.set_text("hireling_name", _word(kind))
+	dialog.set_text("hireling_level_value", UiDialogLib.text_of_key("H2OLayout:LevelUp").replace("{s1}", str(level)))
+	for p: String in PLACES:
+		var name := "hireling_slot_" + String(SLOTS[p])
+		var used := p != "off_hand" or kind == "Templar"
+		dialog.show_node(name, used)
+		if p == "special":
+			dialog.show_node(name + "_padlock", false)
+		if not used:
+			continue
+		var at: Rect2 = dialog.canvas_rect(name)
+		var cell: Panel = inv.call("_cell", Vector2.ZERO, at.size + Vector2(2, 2), true)
+		_put(cell, at)
+		cells[p] = cell
+		cell.tooltip_text = _word(PLACE_WORDS[p])
+		if worn.has(p):
+			inv.call("_fill", cell, worn[p])
+			cell.gui_input.connect(func(ev: InputEvent) -> void:
+				var mb := ev as InputEventMouseButton
+				if mb != null and mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+					take_off(p)
+					accept_event())
+	var stats: Dictionary = main.call("follower_stats")
+	for k: String in ["strength", "dexterity", "intelligence", "vitality"]:
+		dialog.set_text(k + ".val", str(roundi(float(stats.get(k, 0.0)))))
+	dialog.set_text("damage.val", str(roundi(float(stats.get("damage", 0.0)))))
+	dialog.set_text("survivability.val", str(roundi(float(stats.get("life", 0.0)))))
+	var rows := {}
+	for s: Dictionary in main.call("follower_kit", kind):
+		if not rows.has(int(s["unlock_level"])):
+			rows[int(s["unlock_level"])] = []
+		(rows[int(s["unlock_level"])] as Array).append(s)
+	var levels: Array = rows.keys()
+	levels.sort()
+	var known: Array = main.call("follower_skills", kind)
+	for r in 4:
+		var open := r < levels.size() and int(levels[r]) <= level
+		dialog.show_node("hireling_skill_padlock_%d" % r, r < levels.size() and not open)
+		dialog.show_node("hireling_skill_level_%d" % r, r < levels.size() and not open)
+		if r >= levels.size():
+			continue
+		dialog.set_text("hireling_skill_level_%d" % r, str(levels[r]))
+		dialog.set_text("hireling_skill_text_%d" % r, "" if not open else UiDialogLib.text_of_key("H2OLayout:LevelUp").replace("{s1}", str(levels[r])))
+		var picked := ""
+		for c in mini((rows[levels[r]] as Array).size(), 2):
+			var s: Dictionary = rows[levels[r]][c]
+			var power := String(s["power"])
+			var b := TextureButton.new()
+			b.texture_normal = main.call("skill_icon", power)
+			b.ignore_texture_size = true
+			b.stretch_mode = TextureButton.STRETCH_SCALE
+			b.disabled = not open
+			b.modulate = Color.WHITE if known.has(power) else Color(0.45, 0.45, 0.45) if open else Color(0.2, 0.2, 0.2)
+			b.tooltip_text = "%s\n%s" % [s["name"], _plain(String(main.call("skill_text", power)))]
+			b.pressed.connect(func() -> void:
+				main.call("choose_follower_skill", kind, power)
+				refresh())
+			_put(b, Rect2(dialog.canvas_rect("hireling_skill_%d_%d" % [c, r]).position, Vector2(36, 36)))
+			if known.has(power):
+				picked = String(s["name"])
+		dialog.set_text("hireling_skill_name_%d" % r, picked)
+
+
+static func _plain(text: String) -> String:
+	var tags := RegEx.create_from_string("\\[/?[a-z]+[^\\]]*\\]")
+	return tags.sub(text, "", true)
 
 
 func _process(_delta: float) -> void:
@@ -181,6 +304,10 @@ func place_for(item: Dictionary) -> String:
 
 func refresh() -> void:
 	if not visible:
+		return
+	if dialog != null:
+		cells.clear()
+		_refresh_dialog()
 		return
 	for c in grid.get_children():
 		c.queue_free()

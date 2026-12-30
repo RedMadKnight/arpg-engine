@@ -86,6 +86,40 @@ static func all_shaders() -> Array[Shader]:
 	return out
 
 
+## A dye (1 .. DYE_VANISHING - 1, an item's Dye_Type) on a part with a tint map: its material's copy that mixes the
+## dye's row of the one ramp picture into the texture (the clean-room description of the "herotint" programs).
+const TINT_SLOT := 54
+const DYE_RAMP := "Textures\\dye_ramp.tex"
+const DYE_ROWS := 21.0
+const DYE_VANISHING := 21  # the piece is not shown at all
+static func dye(mi: MeshInstance3D, slots: Dictionary, which: int, read: Callable) -> void:
+	if which <= 0 or not slots.has(TINT_SLOT) or mi.mesh == null or mi.mesh.get_surface_count() == 0:
+		return
+	var old := mi.get_surface_override_material(0)
+	var m: ShaderMaterial = null
+	if old is ShaderMaterial and old.shader != null and old.shader.code.contains("//DYE"):
+		m = old.duplicate()
+	elif old is StandardMaterial3D:
+		var see_through: bool = old.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED
+		m = body(old.albedo_texture, "cloth_" if old.cull_mode == BaseMaterial3D.CULL_DISABLED else "", {}, {}, see_through,
+				not old.disable_receive_shadows, read)
+	var tint: Texture2D = read.call(String(slots[TINT_SLOT]))
+	var ramp: Texture2D = read.call(DYE_RAMP)
+	if m == null or tint == null or ramp == null:
+		return
+	var key := "dye|%d" % m.shader.get_instance_id()
+	if not shaders.has(key):
+		var made := Shader.new()
+		made.code = m.shader.code.replace("//DYE ", "")
+		shaders[key] = made
+	m.shader = shaders[key]
+	m.set_shader_parameter("tint_tex", tint)
+	m.set_shader_parameter("ramp_tex", ramp)
+	m.set_shader_parameter("dye_row", (which - 0.5) / DYE_ROWS)
+	for s in mi.mesh.get_surface_count():
+		mi.set_surface_override_material(s, m)
+
+
 ## `look`: the material's "specular", "emissive" (Color) and "power"; `read`: a texture by its file name.
 static func body(texture: Texture2D, shader: String, slots: Dictionary, look: Dictionary, see_through: bool,
 		shadowed: bool, read: Callable) -> ShaderMaterial:

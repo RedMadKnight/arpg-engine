@@ -1381,6 +1381,26 @@ func world_changed() -> void:
 ## when that cooldown ends (ours: the game does so for a cooldown added with "reapply passives when
 ## finished"; which cooldowns have it is not listed, so every skipped power's counts). Answers the
 ## powers that run here.
+## A follower's passive skill begun on it (its script's OnStart, its buffs without end); {} when it runs none.
+## passive_end takes it off again, with every buff it gave (the hero's too).
+func passive_by(power: String, owner: Node3D) -> Dictionary:
+	if owner == null or not is_instance_valid(owner) or not runs(power):
+		return {}
+	var inst := _instance(power, _id(owner), _id(owner), owner.position)
+	inst["passive"] = true
+	inst["side"] = true
+	_begin(inst)
+	return inst
+
+
+func passive_end(inst: Dictionary) -> void:
+	for k: String in live.keys():
+		for r: Dictionary in (live.get(k, []) as Array).duplicate():
+			if is_same(r["inst"], inst):
+				_remove_record(r, REASON_RESPECCED, true)
+	interrupt(inst)
+
+
 func apply_passives(list: Array, force := false) -> Array:
 	var key := str(list)
 	if key == passive_key and not force:

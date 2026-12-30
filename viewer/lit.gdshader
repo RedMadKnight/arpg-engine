@@ -3,7 +3,9 @@
 // its glow map times the texture, which no light touches; the material's specular colour gives a highlight on
 // top (the clean-room description of the lit gloss programs). The game adds these up on the stored values: here
 // the sum's gain over the lit colour is turned into light, the lit colour taken as half the texture (ours).
-// viewer/lit_materials.gd makes the variants (see-through, no shadow received, with a highlight).
+// A dyed one (the lines after //DYE): its tint map's red is the place along the dye's row of the ramp, its blue how
+// much of the colour is the dye's.
+// viewer/lit_materials.gd makes the variants (see-through, no shadow received, with a highlight, dyed).
 shader_type spatial;
 render_mode cull_back;
 
@@ -14,6 +16,9 @@ uniform sampler2D glow_tex : filter_linear_mipmap, repeat_enable, hint_default_b
 uniform vec3 emissive = vec3(0.0); // the material's emissive colour: light of its own on the texture
 uniform vec3 specular = vec3(0.0);
 uniform float power = 1.0;
+//DYE uniform sampler2D tint_tex : filter_linear_mipmap, repeat_enable, hint_default_black;
+//DYE uniform sampler2D ramp_tex : filter_linear, repeat_disable;
+//DYE uniform float dye_row = 0.0;
 
 varying vec3 shine;
 
@@ -23,6 +28,8 @@ vec3 stored(vec3 c) {
 
 void fragment() {
 	vec4 t = texture(albedo_tex, UV);
+	//DYE vec3 mask = texture(tint_tex, UV).rgb;
+	//DYE t.rgb = pow(mix(stored(t.rgb), texture(ramp_tex, vec2(mask.r, dye_row)).rgb, mask.b), vec3(2.2));
 	ALBEDO = t.rgb;
 	//ALPHA *= t.a;
 	ROUGHNESS = 1.0;

@@ -337,10 +337,10 @@ func put(item: Dictionary, c := Vector2i(-1, -1)) -> bool:
 		return false
 	var count := 1
 	var tall: bool = main.get("inventory_panel").call("is_tall", item)
-	for e: Dictionary in main.get("carried"):
-		if e["item"] == item:
-			count = int(e.get("count", 1))
-			tall = bool(e["tall"])
+	var held: Dictionary = main.call("carried_entry", item)
+	if not held.is_empty():
+		count = int(held.get("count", 1))
+		tall = bool(held["tall"])
 	if not _fits(c, tall) or not _in_way(c, tall, {}).is_empty():
 		c = _first_free(tall, true)
 	if c.x < 0:
@@ -400,10 +400,12 @@ func move(entry: Dictionary, c: Vector2i) -> bool:
 ## Takes a stash entry into the backpack (at a backpack cell when `at` is one): false when the
 ## backpack has no room.
 func take(entry: Dictionary, at := Vector2i(-1, -1)) -> bool:
+	if not (tabs[tab] as Array).any(func(e: Dictionary) -> bool: return is_same(e, entry)):
+		return false  # taken already (the armoury's set)
 	if not main.call("add_carried", entry["item"], int(entry.get("count", 1))):
 		note.text = _word("Not enough Inventory space to complete this operation.")
 		return false
-	(tabs[tab] as Array).erase(entry)
+	tabs[tab] = (tabs[tab] as Array).filter(func(e: Dictionary) -> bool: return not is_same(e, entry))
 	if at.x >= 0:
 		main.call("move_carried", entry["item"], at.x, at.y)
 	save_stash()

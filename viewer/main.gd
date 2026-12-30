@@ -642,6 +642,7 @@ func _process(_delta: float) -> void:
 		fade_left = FADE_EVERY
 		_fade_between()
 		_keep_follower()
+		_keep_pet()
 		_pets_arrive()
 	loading_input_off = false  # a frame of the main loop: the build is over
 	if worker != null:
@@ -3805,6 +3806,8 @@ func _open_treasure_bag(item: Dictionary) -> void:
 ## naming it is not read; GREATER_RIFT_TIME without one), the closing and one tier unlocked per clear.
 const RiftsLib := preload("res://viewer/rifts.gd")
 const RiftWindowLib := preload("res://viewer/rift_window.gd")
+const ArmoryLib := preload("res://viewer/armory.gd")
+var armory: Control = null  # the armoury's sets (armory.gd)
 const RIFT_OBELISK_WORD := "lootrunobelisk"
 const RIFT_POPULATION_AREA := "X1_LR_DungeonFinder"
 const RIFT_BOSS_REACH := 316.0  # game units: a boss location this near the filling kill (distance squared under 100000)
@@ -5026,11 +5029,12 @@ func _input(event: InputEvent) -> void:
 func _close_panels() -> bool:
 	if not (shop_panel.visible or inventory_panel.visible or skills_panel.visible or waypoint_panel.visible
 			or attributes_panel.visible or stash_panel.visible or artisan_panel.visible or follower_panel.visible
-			or paragon_panel.visible or cube_panel.visible or rift_window.visible):
+			or paragon_panel.visible or cube_panel.visible or rift_window.visible or armory.visible):
 		return false
 	paragon_panel.visible = false
 	cube_panel.visible = false
 	rift_window.call("close")
+	armory.call("close")
 	follower_panel.call("close_follower")
 	shop_panel.call("close_shop")
 	artisan_panel.call("close_artisan")
@@ -9509,6 +9513,9 @@ func _arm_hero(g: Object, piece: Node3D, app: String) -> int:
 		skeleton_node.add_child(follow)
 		mesh.transform = Attachments.offset(skeleton_node, hp)
 		follow.add_child(mesh)
+		if hand.size() > 2 and int(hand[2]) > 0:  # a dyed helm or shoulder pad
+			for mi: MeshInstance3D in ModelLoader.find_all(mesh, "MeshInstance3D"):
+				LitMaterials.dye(mi, mi.get_meta("slots", {}), int(hand[2]), func(file: String) -> Texture2D: return _cached_texture(g, file))
 		placed += 1
 		if not hand[0].ends_with("weapon"):
 			continue
@@ -9658,8 +9665,8 @@ func _hero_gear() -> Array:
 		for e: Array in [[1, "hp_helm", false], [8, "hp_left_shoulderpad", false], [8, "hp_right_shoulderpad", true]]:
 			if equipped.has(e[0]):
 				var worn := _worn_model(g, String(look_of(equipped[e[0]]).get("actor", "")), base, e[2])
-				if not worn.is_empty():
-					out.append([e[1], worn])
+				if not worn.is_empty() and int(equipped[e[0]].get("dye", 0)) != LitMaterials.DYE_VANISHING:
+					out.append([e[1], worn, int(equipped[e[0]].get("dye", 0))])
 		return out
 	var code := String(HERO_GEAR_CODES.get(base.get_slice("_", 0).to_lower(), ""))
 	if code.is_empty() or armour_choice < 2:
@@ -9717,7 +9724,7 @@ func _hair_under(g: Object, gear: Array) -> int:
 
 
 ## What the hero's body slots show: the viewer's armour pick (a component for all), or for a hero of a game
-## {body slot: [component, look hash]} from the item worn in each (Component Style and Component Look of its actor;
+## {body slot: [component, look hash, dye]} from the item worn in each (Component Style and Component Look of its actor;
 ## a slot left empty: the bare body).
 const TAG_COMPONENT_STYLE := 0x10400
 const TAG_COMPONENT_LOOK := 0x10401
@@ -9730,11 +9737,12 @@ func _hero_dress(g: Object) -> Variant:
 	var out := {}
 	for slot: int in DRESSED_SLOTS:
 		var actor := String(look_of(equipped.get(slot, {})).get("actor", ""))
-		if actor.is_empty() or not g.call("has", actor):
+		var colour := int((equipped.get(slot, {}) as Dictionary).get("dye", 0))
+		if colour == LitMaterials.DYE_VANISHING or actor.is_empty() or not g.call("has", actor):
 			out[slot] = [0, 0]
 			continue
 		var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {})
-		out[slot] = [int(tags.get(TAG_COMPONENT_STYLE, 0)), Outfit.stored_look(int(tags.get(TAG_COMPONENT_LOOK, 0)))]
+		out[slot] = [int(tags.get(TAG_COMPONENT_STYLE, 0)), Outfit.stored_look(int(tags.get(TAG_COMPONENT_LOOK, 0))), colour]
 	return out
 
 
@@ -14981,6 +14989,7 @@ func _play_hero(hero: Dictionary) -> void:
 			var it := _saved_item(hero["follower_gear"][kind][place])
 			if not it.is_empty():
 				follower_gear[kind][place] = it
+	_end_follower_passives()
 	if is_instance_valid(follower_piece):
 		follower_piece.queue_free()
 	follower_piece = null
@@ -19105,6 +19114,16 @@ func socket_into(item: Dictionary) -> bool:
 ## A saved item (a gbid, or {"gbid", "affixes", "seed"}) as its row, with its affixes rolled again
 ## from its seed (loot.gd restore); {} for an unknown gbid.
 func _saved_item(saved: Variant) -> Dictionary:
+	var it := _item_of_save(saved)
+	var gbid := int(it.get("gbid", 0))
+	if not it.is_empty() and is_same(it, (loot.get("by_gbid") as Dictionary).get(gbid)):
+		it = it.duplicate()  # each its own: two alike are told apart by it (carried_entry, loadout_items)
+	if saved is Dictionary and int(saved.get("seed", 0)) != 0 and not it.is_empty() and not it.has("seed"):
+		it["seed"] = int(saved["seed"])
+	return it
+
+
+func _item_of_save(saved: Variant) -> Dictionary:
 	var gbid := int(saved.get("gbid", 0)) if saved is Dictionary else int(saved)
 	var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(gbid, {})
 	if row.is_empty() or not saved is Dictionary:
@@ -19260,6 +19279,80 @@ var follower_kind := ""         # the FOLLOWERS key hired, "" for none (saved: h
 var follower_piece: Node3D = null
 
 
+## A follower's skills (braki 50): its skill kit's active entries, a row for each required level (the follower's level
+## is the hero's), at most one of a row known. What is chosen is kept with the hero ("follower_skills": follower ->
+## [power]). Its brain's file names them all; only the known ones are used (follower_knows), and the passive ones run
+## from the time it stands by the hero.
+var follower_kits := {}        # follower -> [{"power", "name", "unlock_level"}], by level
+var follower_passives: Array = []  # the running ones' instances (power_scripts.gd passive_by)
+
+
+func follower_kit(kind: String) -> Array:
+	var g := _native_game()
+	if not follower_kits.has(kind) and g != null:
+		var kit := "SkillKit" + char(92) + kind + ".skl"
+		follower_kits[kind] = SkillsLib.actives(g, kit, _skill_texts(g)) if g.call("has", kit) else []
+	return follower_kits.get(kind, [])
+
+
+func follower_skills(kind: String) -> Array:
+	return (current_hero.get("follower_skills", {}) as Dictionary).get(kind, [])
+
+
+## Whether the follower may use `power`: one of its kit only when chosen and its level reached.
+func follower_knows(kind: String, power: String) -> bool:
+	for s: Dictionary in follower_kit(kind):
+		if String(s["power"]) == power:
+			return follower_skills(kind).has(power) and int(s["unlock_level"]) <= hero_level
+	return true
+
+
+## Chooses `power` for the follower; the other one of its row is forgotten. False when its level is not reached.
+func choose_follower_skill(kind: String, power: String) -> bool:
+	var level := -1
+	for s: Dictionary in follower_kit(kind):
+		if String(s["power"]) == power:
+			level = int(s["unlock_level"])
+	if level < 0 or level > hero_level:
+		return false
+	var row: Array = follower_kit(kind).filter(func(s: Dictionary) -> bool: return int(s["unlock_level"]) == level)
+	var known: Array = follower_skills(kind).filter(func(p: String) -> bool:
+			return not row.any(func(s: Dictionary) -> bool: return String(s["power"]) == p))
+	known.append(power)
+	var all: Dictionary = (current_hero.get("follower_skills", {}) as Dictionary).duplicate()
+	all[kind] = known
+	current_hero["follower_skills"] = all
+	_save_hero()
+	if is_instance_valid(follower_piece) and follower_kind == kind:
+		_follower_learns()
+	return true
+
+
+func _end_follower_passives() -> void:
+	if power_scripts != null:
+		for inst: Dictionary in follower_passives:
+			power_scripts.call("passive_end", inst)
+	follower_passives.clear()
+
+
+## The follower's brain read again with what it knows now, its passive skills begun anew.
+func _follower_learns() -> void:
+	_end_follower_passives()
+	if not is_instance_valid(follower_piece):
+		return
+	if follower_piece.has_meta("ally_brain"):
+		follower_piece.remove_meta("ally_brain")
+	var g := _native_game()
+	for power: String in follower_skills(follower_kind):
+		if g != null and power_scripts != null and follower_knows(follower_kind, power) and SkillsLib.int_tag(g, power, TAG_PASSIVE, 0) == 1:
+			var inst: Dictionary = power_scripts.call("passive_by", power, follower_piece)
+			if not inst.is_empty():
+				follower_passives.append(inst)
+
+
+const TAG_PASSIVE := 0x50390  # Is Passive
+
+
 func _hire_by(piece: Node3D) -> bool:
 	var who := String(piece.get_meta("actor", "")).get_file().get_basename()
 	if piece == follower_piece and follower_panel != null and not follower_panel.visible:
@@ -19294,14 +19387,30 @@ func _follower_armed() -> bool:
 	return float((follower_gear.get(follower_kind, {}) as Dictionary).get("weapon", {}).get("damage_min", 0.0)) > 0.0
 
 
-func _follower_hit() -> float:
-	var g: Dictionary = follower_gear.get(follower_kind, {})
-	var w: Dictionary = g.get("weapon", {})
+func _follower_gear_stats() -> Dictionary:
 	var stats := {}
-	for it: Dictionary in g.values():
+	for it: Dictionary in (follower_gear.get(follower_kind, {}) as Dictionary).values():
 		var s: Dictionary = loot.call("item_stats", it) if loot != null else {}
 		for k: String in s:
 			stats[k] = LootLib.add_stat(stats, k, float(s[k]))
+	return stats
+
+
+## What the follower's window shows: its attributes, its blow in the middle of its range, its life.
+func follower_stats() -> Dictionary:
+	var stats := _follower_gear_stats()
+	var out := _follower_attributes(stats)
+	var r := weapon_range((follower_gear.get(follower_kind, {}) as Dictionary).get("weapon", {}), stats)
+	out["damage"] = ((r.x + r.y) / 2.0 + float(stats.get("damage_bonus", 0.0))) * (1.0 + float(out.get(String(out.get("primary", "")), 0.0)) / 100.0) \
+			if _follower_armed() else _weapon_hit() * _damage_scale() * COMPANION_SHARE
+	out["life"] = _ally_life_top(follower_piece) if is_instance_valid(follower_piece) else 0.0
+	return out
+
+
+func _follower_hit() -> float:
+	var g: Dictionary = follower_gear.get(follower_kind, {})
+	var w: Dictionary = g.get("weapon", {})
+	var stats := _follower_gear_stats()
 	var own := _follower_attributes(stats)
 	var main_stat := float(own.get(String(own.get("primary", "")), 0.0))
 	var r := weapon_range(w, stats)
@@ -19350,6 +19459,7 @@ func _follower_name(kind: String) -> String:
 
 
 func _gone_follower() -> void:
+	_end_follower_passives()
 	_take_out_piece(follower_piece)
 	follower_piece = null
 
@@ -19402,8 +19512,185 @@ func _keep_follower() -> void:
 		follower_piece.set_meta("follow", true)
 		follower_piece.set_meta("hireling", follower_kind)
 		_dress_follower()
+		_follower_learns()
 	else:
 		follower_kind = ""  # its actor is missing: no follower
+
+
+## --- The pet that only follows (a CosmeticPet item's attribute COSMETIC_PET_ACTOR): the account learns it from its
+## item (a right click), the mystic's page calls it (artisan.gd _show_pets) and it goes with the hero, takes the gold
+## lying near him (its monster file is Companion_Pickup) and fights nobody. Ours: how far it goes for gold.
+const PET_ACTOR_ATTRIBUTE := 1427
+const PET_GOLD_REACH := 30.0
+const PET_TAKES := 4.0
+var vanity_pet: Node3D = null
+var vanity_missing := -1  # one that could not be made
+
+
+static func pet_actor_of(row: Dictionary) -> int:
+	for a: Dictionary in row.get("attributes", []):
+		if int(a["attribute"]) == PET_ACTOR_ATTRIBUTE:
+			return int(a["param"])
+	return -1
+
+
+## The pet of an item (gbid) with the hero from now on, -1 none.
+func call_pet(gbid: int) -> void:
+	current_hero["pet"] = gbid
+	vanity_missing = -1
+	if is_instance_valid(vanity_pet):
+		_take_out_piece(vanity_pet)
+	vanity_pet = null
+	_keep_pet()
+	_save_hero()
+
+
+func _keep_pet() -> void:
+	var gbid := int(current_hero.get("pet", -1))
+	if gbid == -1 or gbid == vanity_missing or loot == null or is_instance_valid(vanity_pet) or walker == null \
+			or not is_instance_valid(walker) or walk_map == null or walk_map.is_empty() or hero_dead:
+		return
+	var name := String(_native_game().call("sno_name", 1, pet_actor_of((loot.get("by_gbid") as Dictionary).get(gbid, {}))))
+	vanity_pet = spawn_monster("Actor\\%s.acr" % name, walk_map.centre_of(walk_map.nearest_walkable(
+			walker.position + Vector3(0, FOLLOW_GAP, 0), 20)), false) if not name.is_empty() else null
+	if vanity_pet == null:
+		vanity_missing = gbid
+		return
+	vanity_pet.set_meta("creature", false)  # nobody's foe, nothing to talk to
+	vanity_pet.set_meta("team", TEAM_PLAYERS)
+	vanity_pet.set_meta("team_override", TEAM_PLAYERS)
+	world_actors.erase(vanity_pet)
+
+
+func _step_pet(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
+	var gold_at: Node3D = null
+	for d: Node3D in drops:
+		if is_instance_valid(d) and (d.get_meta("loot", {}) as Dictionary).has("gold") \
+				and (gold_cap() <= 0 or gold + int(d.get_meta("loot")["gold"]) <= gold_cap()) \
+				and _flat_distance(d.position, walker.position) < PET_GOLD_REACH \
+				and (gold_at == null or _flat_distance(d.position, piece.position) < _flat_distance(gold_at.position, piece.position)):
+			gold_at = d
+	if gold_at != null and _flat_distance(gold_at.position, piece.position) < PET_TAKES:
+		_take(gold_at, true)
+		gold_at = null
+	if gold_at != null:
+		piece.set_meta("go_to", gold_at.position)
+		piece.set_meta("go_speed", WALK_SPEED)
+	elif piece.has_meta("go_to"):
+		piece.remove_meta("go_to")
+		w["replan"] = 0.0  # (the way to the hero from here, or its rest: _step_follower)
+	_step_follower(w, piece, player, delta)
+
+
+## --- The armoury's sets (armory.gd), kept with the hero ("loadouts": five of {} or {"equipped": {slot: "gbid|seed"},
+## "skills", "runes", "passives", "cube"}). An item is known again by its row and its seed.
+const ARMORY_ACTOR := "EquipmentManagerTest"
+
+
+func _open_armory(piece: Node3D) -> bool:
+	if armory == null or String(piece.get_meta("actor", "")).get_file().get_basename() != ARMORY_ACTOR:
+		return false
+	return bool(armory.call("open_armory", piece))
+
+
+func loadout(i: int) -> Dictionary:
+	var all: Array = current_hero.get("loadouts", [])
+	return all[i] if i < all.size() else {}
+
+
+static func _loadout_key(item: Dictionary) -> String:
+	return "%d|%d" % [int(item.get("gbid", -1)), int(item.get("seed", 0))]
+
+
+func loadout_saved(i: int) -> void:
+	var worn := {}
+	for slot: int in equipped:
+		worn[str(slot)] = _loadout_key(equipped[slot])
+	var runes := {}
+	for power: String in own_skills():
+		if not power.is_empty():
+			runes[power] = int(skill_runes.get(power, -1))
+	var all: Array = (current_hero.get("loadouts", []) as Array).duplicate()
+	while all.size() <= i:
+		all.append({})
+	all[i] = {"equipped": worn, "skills": own_skills().duplicate(), "runes": runes, "passives": passive_slots.duplicate(),
+			"cube": (current_hero.get("cube_slots", [-1, -1, -1]) as Array).duplicate()}
+	current_hero["loadouts"] = all
+	_save_hero()
+
+
+## The row of a set's item that is no longer the hero's.
+func loadout_row(i: int, slot: int) -> Dictionary:
+	var key := String((loadout(i).get("equipped", {}) as Dictionary).get(str(slot), ""))
+	return (loot.get("by_gbid") as Dictionary).get(int(key.get_slice("|", 0)), {}) if loot != null else {}
+
+
+## A set's items the hero still has (worn, carried, in the stash), by body slot; each item once.
+func loadout_items(i: int) -> Dictionary:
+	stash_panel.call("load_stash")
+	stash_panel.call("use_mode", hero_hardcore())
+	var pool: Array = equipped.values() + carried.map(func(e: Dictionary) -> Dictionary: return e["item"])
+	for page: Array in stash_panel.get("tabs"):
+		pool.append_array(page.map(func(e: Dictionary) -> Dictionary: return e["item"]))
+	var out := {}
+	var wanted: Dictionary = loadout(i).get("equipped", {})
+	for slot: String in wanted:
+		for it: Dictionary in pool:
+			if _loadout_key(it) == String(wanted[slot]) and not out.values().any(func(o: Dictionary) -> bool: return is_same(o, it)):
+				out[int(slot)] = it
+				break
+	return out
+
+
+## Puts a set on: its items from the backpack and the stash, the worn ones not in it back (the backpack, else the
+## stash, else the ground), its skills, runes, passives and cube powers. False while a skill of the hero cools down.
+func loadout_worn(i: int) -> bool:
+	var kept := loadout(i)
+	if kept.is_empty() or hero_dead or not form_bar.is_empty():
+		return false
+	for power: String in own_skills() + passive_slots:
+		if not power.is_empty() and float(skill_ready.get(power, 0.0)) > _now():
+			_status("%s: %s" % [_skill_name(power), _word("This skill is not ready.")])
+			return false
+	var items := loadout_items(i)
+	var back: Array = equipped.values().filter(func(o: Dictionary) -> bool:
+			return not items.values().any(func(it: Dictionary) -> bool: return is_same(it, o)))
+	if equipped.has(4) and not is_same(equipped[4], items.get(4)):
+		_off_hand_weapon_gone(equipped[4])
+	for it: Dictionary in items.values():
+		carried = carried.filter(func(e: Dictionary) -> bool: return not is_same(e["item"], it))
+		for page: Array in stash_panel.get("tabs"):
+			for e: Dictionary in page.duplicate():
+				if is_same(e["item"], it):
+					page.erase(e)
+	equipped.clear()
+	equipped.merge(items)
+	stash_panel.call("save_stash")
+	for old: Dictionary in back:
+		if not add_carried(old) and not bool(stash_panel.call("give", old)):
+			drop_item(old)
+	var skills: Array = kept["skills"]
+	for k in skill_slots.size():
+		var power := String(skills[k]) if k < skills.size() else ""
+		if not power.is_empty() and not skill_unlocked(power):
+			power = ""
+		if not power.is_empty() and not skill_slots.has(power):
+			_new_on_bar(k, power)
+		skill_slots[k] = power
+	for power: String in kept["runes"]:
+		set_skill_rune(power, int(kept["runes"][power]))
+	for k in passive_slots.size():
+		passive_slots[k] = String(kept["passives"][k]) if k < (kept["passives"] as Array).size() else ""
+	current_hero["passives"] = passive_slots.duplicate()
+	current_hero["cube_slots"] = (kept["cube"] as Array).map(func(v: Variant) -> int: return int(v))
+	_show_slots(_native_game())
+	_equipment_changed()
+	_apply_passives()
+	_save_hero()
+	if inventory_panel != null:
+		inventory_panel.call("refresh")
+	stash_panel.call("refresh")
+	return true
 
 
 ## --- The hero's pets (braki2 184). One way in, spawn_hero_pet(owner, actor, power, kind, ...), for the
@@ -20408,10 +20695,9 @@ func replace_item(item: Dictionary, made: Dictionary) -> void:
 			equipped[slot] = made
 			_hero_progress(_native_game(), false)
 			return
-	for e: Dictionary in carried:
-		if e["item"] == item:
-			e["item"] = made
-			return
+	var entry := carried_entry(item)
+	if not entry.is_empty():
+		entry["item"] = made
 
 
 ## --- Durability, plans and looks (the artisans' side of the items) ---
@@ -20430,9 +20716,9 @@ func replace_item(item: Dictionary, made: Dictionary) -> void:
 ## item ("look": a gbid) another unlocked look of the same kind (not one flagged CannotBeTransmogged,
 ## bit 12), for its TransmogCost.
 const ITEM_STATE_KEYS := ["rare_first", "rare_list", "rare_affix", "rare_item", "enchants", "enchanted_slot", "worn", "look", "unidentified", "no_level", "ancient",
-		"augment", "augment_stat", "item_level", "vendor_bought", "crafted"]  # no_level, augment: Kanai's Cube;
+		"augment", "augment_stat", "item_level", "vendor_bought", "crafted", "dye"]  # no_level, augment: Kanai's Cube;
 		# ancient: 1 ancient, 2 primal; item_level: a legendary's legendary item level (loot.gd restore);
-		# vendor_bought: Is_Vendor_Bought (never salvaged); crafted: made by an artisan
+		# dye: its Dye_Type (artisan.gd dye); vendor_bought: Is_Vendor_Bought (never salvaged); crafted: made by an artisan
 const DEATH_WEAR := 0.1
 const REPAIR_BLEND_FROM := 50     # the high-level repair scalar blends in from this item level ...
 const REPAIR_BLEND_LEVELS := 8.0  # ... over these levels (complete at 58)
@@ -20570,7 +20856,7 @@ func account_crafters() -> Dictionary:
 		return {"levels": current_hero.get("artisans", {}), "recipes": current_hero.get("recipes", []),
 				"looks": current_hero.get("looks", [])}
 	var c: Dictionary = stash_panel.call("partition", hero_hardcore())["crafters"]
-	for k: String in ["recipes", "looks", "merged"]:
+	for k: String in ["recipes", "looks", "pets", "merged"]:
 		if not c.get(k) is Array:
 			c[k] = []
 		c[k] = (c[k] as Array).map(func(x: Variant) -> Variant: return String(x) if k == "merged" else int(x))
@@ -20815,6 +21101,8 @@ func add_carried(item: Dictionary, count := 1) -> bool:
 		for y in InventoryLib.ROWS - (1 if tall else 0):
 			if _bag_free(x, y) and (not tall or _bag_free(x, y + 1)):
 				fill.call()
+				if loot != null and is_same(item, (loot.get("by_gbid") as Dictionary).get(int(item.get("gbid", 0)))):
+					item = item.duplicate()  # (each place its own: carried_entry)
 				carried.append({"item": item, "x": x, "y": y, "tall": tall, "count": count})
 				if inventory_panel != null:
 					inventory_panel.call("refresh")
@@ -20829,10 +21117,22 @@ func _bag_free(x: int, y: int) -> bool:
 	return true
 
 
+## The backpack's place of an item: the very one, else the first alike; {} for none.
+func carried_entry(item: Dictionary) -> Dictionary:
+	for e: Dictionary in carried:
+		if is_same(e["item"], item):
+			return e
+	for e: Dictionary in carried:
+		if e["item"] == item:
+			return e
+	return {}
+
+
 ## Takes an item out of the backpack: one of a stack, or (`whole`) the whole place.
 func _take_from_bag(item: Dictionary, whole := true) -> void:
+	var entry := carried_entry(item)
 	for i in carried.size():
-		if carried[i]["item"] == item:
+		if is_same(carried[i], entry):
 			if not whole and int(carried[i].get("count", 1)) > 1:
 				carried[i]["count"] = int(carried[i]["count"]) - 1
 			else:
@@ -20855,6 +21155,22 @@ func identify(item: Dictionary) -> void:
 			_status("%s: %s" % [_word("Identify"), _item_name(made)])
 			_save_hero()
 			return
+
+
+## Cain's book in town: every carried item made known at once.
+func identify_all() -> void:
+	var found := 0
+	for e: Dictionary in carried:
+		if int(e["item"].get("unidentified", 0)) == 1:
+			e["item"] = (e["item"] as Dictionary).duplicate()
+			(e["item"] as Dictionary).erase("unidentified")
+			found += 1
+	if found == 0:
+		return
+	_status("%s: %d" % [_word("Identify"), found])
+	if inventory_panel != null:
+		inventory_panel.call("refresh")
+	_save_hero()
 
 
 func equip(item: Dictionary, want_slot := -1) -> void:
@@ -20916,13 +21232,25 @@ func unequip(slot: int, x := -1, y := -1) -> void:
 	_equipment_changed()
 
 
+## Takes `count` of a carried stack apart into a place of its own (Shift and a click, inventory.gd).
+func split_carried(entry: Dictionary, count: int) -> bool:
+	if count < 1 or count >= int(entry.get("count", 1)) or not carried.any(func(e: Dictionary) -> bool: return is_same(e, entry)):
+		return false
+	for x in InventoryLib.COLUMNS:
+		for y in InventoryLib.ROWS:
+			if _bag_free(x, y):
+				entry["count"] = int(entry["count"]) - count
+				carried.append({"item": (entry["item"] as Dictionary).duplicate(), "x": x, "y": y, "tall": false, "count": count})
+				_save_hero()
+				return true
+	_status(_word("Not enough Inventory space to complete this operation."))
+	return false
+
+
 ## Moves a carried item to a place of the backpack (dragged there): false when it does not fit
 ## there; an item lying in the way swaps places with it when it fits where the moved one was.
 func move_carried(item: Dictionary, x: int, y: int) -> bool:
-	var entry: Dictionary = {}
-	for e: Dictionary in carried:
-		if e["item"] == item:
-			entry = e
+	var entry := carried_entry(item)
 	if entry.is_empty():
 		return false
 	var tall := bool(entry.get("tall", false))
@@ -20931,13 +21259,21 @@ func move_carried(item: Dictionary, x: int, y: int) -> bool:
 	var cells: Array = [Vector2i(x, y)] + ([Vector2i(x, y + 1)] if tall else [])
 	var in_way: Array = []
 	for e: Dictionary in carried:
-		if e == entry:
+		if is_same(e, entry):
 			continue
 		var theirs: Array = [Vector2i(int(e["x"]), int(e["y"]))] + ([Vector2i(int(e["x"]), int(e["y"]) + 1)] if bool(e.get("tall", false)) else [])
 		if theirs.any(func(c: Vector2i) -> bool: return c in cells):
 			in_way.append(e)
 	if in_way.size() > 1:
 		return false
+	if in_way.size() == 1 and int(item.get("max_stack", 0)) > 1 and not item.has("affixes") \
+			and int(in_way[0]["item"].get("gbid", 0)) == int(item.get("gbid", -1)):  # onto a stack of its kind: joined
+		var more := mini(int(entry.get("count", 1)), int(item["max_stack"]) - int(in_way[0].get("count", 1)))
+		in_way[0]["count"] = int(in_way[0].get("count", 1)) + more
+		entry["count"] = int(entry.get("count", 1)) - more
+		if int(entry["count"]) <= 0:
+			carried.erase(entry)
+		return more > 0
 	if in_way.size() == 1:  # swap: the other goes where this one was, if it fits there
 		var other: Dictionary = in_way[0]
 		var ox := int(entry["x"])
@@ -20981,10 +21317,7 @@ func drop_carried(item: Dictionary, fresh := 0) -> void:
 		return
 	var many := maxi(fresh, 1)
 	if fresh == 0:
-		for e: Dictionary in carried:
-			if e["item"] == item:
-				many = int(e.get("count", 1))
-				break
+		many = int(carried_entry(item).get("count", 1))
 		_take_from_bag(item, true)
 	drop_item(item, many)
 
@@ -21121,6 +21454,13 @@ func use_carried(item: Dictionary) -> void:
 	if not socket_gem.is_empty():
 		socket_gem = {}
 		_status(_word("Cancel"))
+		return
+	if pet_actor_of(item) > 0:  # a pet: the account's from now on, and with the hero at once
+		if not (account_crafters().get("pets", []) as Array).has(int(item["gbid"])):
+			_account_learn("pets", [int(item["gbid"])])
+			_take_from_bag(item, false)
+		call_pet(int(item["gbid"]))
+		_status("%s!" % _item_name(item))
 		return
 	if int(item.get("unidentified", 0)) == 1:
 		identify(item)
@@ -21577,6 +21917,11 @@ func item_text(item: Dictionary) -> String:
 		lines.append(_word_filled("Durability: {c_white}{s1} / {s2}{/c}", [shown.x, shown.y]))
 		if broken(item):
 			lines.append(_word("Broken"))
+	if int(item.get("dye", 0)) > 0 and loot != null:
+		for row: Dictionary in (loot.get("by_gbid") as Dictionary).values():
+			if ArtisanLib.dye_type(row) == int(item["dye"]):
+				lines.append(_item_name(row))
+				break
 	if item.has("look"):
 		lines.append("%s: %s" % [_word("Transmogrify"), _item_name(look_of(item))])
 	var sockets := int((item.get("stats", {}) as Dictionary).get("sockets", 0))
@@ -21777,6 +22122,8 @@ func _use_now(piece: Node3D) -> void:
 			return  # a healer with no quest talk waiting: the hero's life back in full
 		if listed.is_empty() and _open_shop(piece):
 			return  # a vendor with no quest talk waiting: its shop
+		if listed.is_empty() and _open_armory(piece):
+			return  # the armoury
 		if listed.is_empty() and _open_cube(piece):
 			return  # Kanai's Cube at its stand
 		if listed.is_empty() and _open_artisan(piece):
@@ -21833,6 +22180,8 @@ func _use_now(piece: Node3D) -> void:
 	if not _open_chest(piece, use_anim):
 		_open_treasure(piece)
 	_spill(piece)
+	if _gizmo_of(piece) == GIZMO_IDENTIFY_ALL:
+		identify_all()
 	if not _is_door(piece) and not (_gizmo_of(piece) in [GIZMO_IDENTIFY_ALL, GIZMO_ACT_TRANSITION]):
 		piece.set_meta("looted", true)  # used up (ours): no second use, the pointer passes over it
 		if not used_things.has(_thing_key(piece)):
@@ -24032,6 +24381,9 @@ func _step_wanderers(delta: float) -> void:
 			continue  # stunned (a legendary gem's), or its AI off: it stands, unless a script sends it
 				# somewhere (Leah to Old Tristram's gate)
 		var path: PackedVector3Array = w["path"]
+		if piece == vanity_pet:
+			_step_pet(w, piece, player, delta)
+			continue
 		if piece.get_meta("fights", false) and _step_fighter(w, piece, player, delta):
 			continue
 		if piece.get_meta("follow", false) and not piece.has_meta("go_to") and walker != null \
@@ -24144,7 +24496,7 @@ func _sleep_or_wake(w: Dictionary, piece: Node3D, player: AnimationPlayer, hero_
 		w["wander_at"] = piece.position
 		if not piece.get_meta("acting", false) and player.has_animation(&"idle"):
 			_play_blended(player, &"idle", BLEND_TIME, false)
-	var sleep: bool = far and not (piece.get_meta("follow", false) or piece.has_meta("go_to") or piece.has_meta("hero_pet") \
+	var sleep: bool = far and piece != vanity_pet and not (piece.get_meta("follow", false) or piece.has_meta("go_to") or piece.has_meta("hero_pet") \
 			or piece.get_meta("fights", false) or bool(w.get("hunting", false)) or w.has("warn_due") \
 			or piece.get_meta("acting", false))
 	if sleep == bool(w.get("asleep", false)):
@@ -24221,7 +24573,7 @@ func _ally_brain(piece: Node3D) -> Dictionary:
 			skills.append(String(k["power"]))
 		for state: String in slots:
 			for e: Dictionary in (brains.call("entries_of", state) if not state.is_empty() else []):
-				if not _ally_castable(g, e):
+				if not _ally_castable(g, e) or (piece == follower_piece and not follower_knows(follower_kind, String(e["power"]))):
 					continue
 				if BrainsLib.act_of(g, String(e["power"])) == "ranged":
 					reach = maxf(reach, minf(_monster_reach(piece, String(e["power"]), true), ALLY_SHOT_REACH))
@@ -24297,7 +24649,8 @@ func _ally_swing(piece: Node3D, foe: Node3D, blow: Callable, scripts := true) ->
 	var e: Dictionary = {}
 	if g != null and not rec.is_empty():
 		var only := func(x: Dictionary) -> bool:
-			return (String(x["power"]).is_empty() and int(x["state_switch"]) >= 0) or _ally_castable(g, x, scripts)
+			return (String(x["power"]).is_empty() and int(x["state_switch"]) >= 0) or (_ally_castable(g, x, scripts)
+					and (piece != follower_piece or follower_knows(follower_kind, String(x["power"]))))
 		var seen := _ally_seen(piece, foe, rec)
 		for i in BrainsLib.RECHOICES + 1:  # a switch to another state, then a choice there (as a monster's think)
 			e = brains.call("decide", rec, seen, now, only)
@@ -26601,6 +26954,7 @@ func _follower_falls() -> void:
 	var piece := follower_piece
 	follower_piece = null
 	follower_down_until = _now() + global_value("hireling_resurrection_timer", FOLLOWER_REVIVE)
+	_end_follower_passives()
 	if not is_instance_valid(piece):
 		return
 	piece.set_meta("dead", true)
@@ -28165,6 +28519,7 @@ func _hero_respawns(how := "checkpoint") -> void:
 	if not resource_spec[3]:  # the gained ones (Fury, Wrath) are kept as they were
 		resource = _resource_top()
 	hero_dead = false
+	_follower_learns()  # (its passives' buffs on the hero ended too)
 	_apply_passives(true)  # at the revive the passives start again (their buffs ended at the death)
 	var g := _native_game()
 	var rise := _hero_tagged(g, [TAG_RESURRECTION]) if g != null else &""
@@ -28622,7 +28977,7 @@ func _first_step_bumps(body: Node3D, from: Vector3, path: PackedVector3Array) ->
 ## stands in his way (ours: between the hen house and the logs at the farm the follower behind him shut
 ## him in, and he went to and fro).
 func _heros_own(piece: Node3D) -> bool:
-	return piece == follower_piece or bool(piece.get_meta("follow", false)) \
+	return piece == follower_piece or piece == vanity_pet or bool(piece.get_meta("follow", false)) \
 			or hero_pets.any(func(p: Dictionary) -> bool: return is_same(p["piece"], piece))
 
 
@@ -29354,7 +29709,7 @@ func _screen_open() -> bool:
 	if _boss_asking() or menus != null and bool(menus.call("is_open")):
 		return true
 	for p: Control in [inventory_panel, skills_panel, waypoint_panel, attributes_panel, stash_panel, shop_panel,
-			artisan_panel, follower_panel, paragon_panel, cube_panel, rift_window, map_dialog, fast_equip]:
+			artisan_panel, follower_panel, paragon_panel, cube_panel, rift_window, armory, map_dialog, fast_equip]:
 		if p != null and p.visible:
 			return true
 	var lore: Control = journal.get("lore_dialog") if journal != null else null
@@ -29936,7 +30291,7 @@ func _pad_menu_roots() -> Array:
 	if map_dialog != null and map_dialog.visible:
 		return [map_dialog]
 	var out := []
-	for p: Control in [rift_window, cube_panel, paragon_panel, artisan_panel, shop_panel, stash_panel, waypoint_panel, follower_panel,
+	for p: Control in [rift_window, armory, cube_panel, paragon_panel, artisan_panel, shop_panel, stash_panel, waypoint_panel, follower_panel,
 			attributes_panel, skills_panel, inventory_panel]:
 		if p != null and p.visible:
 			out.append(p)
@@ -32076,7 +32431,7 @@ const FLASH_POWER := 0.5              # a material's Hit Flash Power (0x30405) w
 ## module; a part whose material is not drawn in that look is hidden. Returns the parts textured.
 ## `alpha`: a texture with transparent pixels is drawn blended (the overlays of a location's ground).
 func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = null, alpha := false,
-		depth_pre_pass := false, only_bare := false, slot_looks := {}) -> int:
+		depth_pre_pass := false, only_bare := false, slot_looks := {}, dyes := {}) -> int:
 	var whole := look
 	var by_node := {}
 	for part: Dictionary in info.get("parts", []):
@@ -32195,6 +32550,8 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 			material = plain
 		for s in mi.mesh.get_surface_count():
 			mi.set_surface_override_material(s, material)
+		if not dyes.is_empty() and body.get("is_slot", false):
+			LitMaterials.dye(mi, look_slots, int(dyes.get(int(body.get("slot", 0)), 0)), read)
 		done += 1
 	return done
 
@@ -33034,8 +33391,11 @@ func _native_dressed(g: Object, app: String, looks: Array, alpha := false, armou
 		if i >= 0 and int(l.get("weight", 0)) > best_weight:
 			look.look_choice = i
 			best_weight = int(l.get("weight", 0))
-	if armour is Dictionary:  # {body slot: [component, look hash]}
+	var dyes := {}
+	if armour is Dictionary:  # {body slot: [component, look hash, dye]}
 		for slot: int in armour:
+			if (armour[slot] as Array).size() > 2 and int(armour[slot][2]) > 0:
+				dyes[slot] = int(armour[slot][2])
 			look.wear(slot, int(armour[slot][0]), int(armour[slot][1]))
 	elif int(armour) >= 0:  # each body slot in the highest component up to `armour` it has
 		for slot: int in look.slots:
@@ -33051,7 +33411,7 @@ func _native_dressed(g: Object, app: String, looks: Array, alpha := false, armou
 		var mi: MeshInstance3D = by_name.get(look.parts[i]["name"])
 		if mi != null:
 			mi.visible = look.is_drawn(i)
-	_texture_native_parts(g, info, look.look_choice, scene, alpha, skinned, false, look.slot_look)
+	_texture_native_parts(g, info, look.look_choice, scene, alpha, skinned, false, look.slot_look, dyes)
 	return scene
 
 
@@ -33543,6 +33903,9 @@ func _build_ui() -> void:
 	rift_window = RiftWindowLib.new()
 	rift_window.main = self
 	menu_layer.add_child(rift_window)
+	armory = ArmoryLib.new()
+	armory.main = self
+	menu_layer.add_child(armory)
 	waypoint_panel = WaypointsLib.new()
 	waypoint_panel.main = self
 	waypoint_panel.chosen.connect(_travel_to_waypoint)

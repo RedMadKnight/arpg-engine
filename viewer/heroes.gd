@@ -236,6 +236,11 @@ static func read(id: String) -> Dictionary:
 	for k: String in ["companions", "scenes_away"]:
 		if side.has(k):
 			hero[k] = side[k]
+	for k: String in ["follower_skills", "loadouts"]:
+		if side.has(k):
+			hero[k] = side[k]
+	if side.has("pet"):
+		hero["pet"] = int(side["pet"])
 	if side.has("adventure_world"):
 		hero["adventure_world"] = String(side["adventure_world"])
 	if side.has("rift_best"):
@@ -447,6 +452,9 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["follower"] = String(hero["follower"])
 	if not (hero.get("follower_gear", {}) as Dictionary).is_empty():
 		side["follower_gear"] = hero["follower_gear"]
+	for k: String in ["follower_skills", "loadouts", "pet"]:  # main.gd choose_follower_skill, loadout_saved, call_pet
+		if hero.has(k):
+			side[k] = hero[k]
 	if not (hero.get("special_events", {}) as Dictionary).is_empty():
 		side["special_events"] = hero["special_events"]
 	if not (hero.get("first_kills", {}) as Dictionary).is_empty():

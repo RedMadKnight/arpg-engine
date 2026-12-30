@@ -202,7 +202,10 @@ func refresh() -> void:
 			var mb := e as InputEventMouseButton
 			if mb == null:
 				return
-			if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT and mb.shift_pressed and int(entry.get("count", 1)) > 1:
+				_ask_split(entry)
+				accept_event()
+			elif mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 				_grab({"from": "bag", "item": item}, cell)
 				accept_event()
 			elif not mb.pressed and mb.button_index == MOUSE_BUTTON_RIGHT and held.is_empty():
@@ -374,6 +377,9 @@ func _follow() -> void:
 
 
 func _process(_delta: float) -> void:
+	if split != null and is_instance_valid(split) and not is_visible_in_tree():
+		split.queue_free()
+		split = null
 	if held.is_empty():
 		return
 	if not visible:  # the window closed under it: put back
@@ -386,6 +392,44 @@ func _process(_delta: float) -> void:
 		if is_instance_valid(held_from):
 			held_from.modulate.a = 0.35
 	_follow()
+
+
+## How many of a stack to take apart (StackSplit.ui, Shift and a click on a stack): the arrows, the wheel or a number typed.
+var split: Control = null
+func _ask_split(entry: Dictionary) -> void:
+	if split != null and is_instance_valid(split):
+		split.queue_free()
+	split = UiDialogLib.build("StackSplit") if UiDialogLib.game != null else null
+	if split == null:
+		main.call("split_carried", entry, int(entry["count"]) / 2)
+		return
+	add_child(split)
+	split.top_level = true
+	var base: Control = split.node("stacksplit")
+	base.mouse_filter = Control.MOUSE_FILTER_STOP
+	var most := int(entry["count"]) - 1
+	var edit := LineEdit.new()
+	edit.text = str(maxi(1, int(entry["count"]) / 2))
+	edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	edit.flat = true
+	edit.add_theme_font_size_override("font_size", 13)
+	edit.add_theme_constant_override("minimum_character_width", 0)
+	split.place(edit, split.canvas_rect("edit"))
+	var step := func(by: int) -> void: edit.text = str(clampi(int(edit.text) + by, 1, most))
+	var done := func() -> void:
+		main.call("split_carried", entry, clampi(int(edit.text), 1, most))
+		split.queue_free()
+		split = null
+		refresh()
+	split.on("arrow_left", step.bind(-1))
+	split.on("arrow_right", step.bind(1))
+	split.on("button_ok", done)
+	split.on("button_cancel", func() -> void:
+		split.queue_free()
+		split = null)
+	edit.text_submitted.connect(func(_t: String) -> void: done.call())
+	edit.grab_focus()
+	edit.select_all()
 
 
 ## Whether the pointer is over `c` (the viewport's coordinates).
@@ -453,7 +497,7 @@ func _let_go(put := true) -> void:
 		elif from == "doll" and slot != int(data["slot"]) and slot in (main.call("_slots_for", data["item"]) as Array):
 			main.call("unequip", int(data["slot"]))
 			main.call("equip", data["item"], slot)  # a ring to the other hand
-	elif main.get("follower_panel") != null and _over(main.get("follower_panel")) and from == "bag":
+	elif main.get("follower_panel") != null and bool(main.get("follower_panel").call("covers", pointer)) and from == "bag":
 		var fp: Control = main.get("follower_panel")  # onto the follower's place under it (or its first)
 		var place := String(fp.call("place_at", pointer))
 		fp.call("wear", data["item"], place if not place.is_empty() else String(fp.call("place_for", data["item"])))

@@ -369,9 +369,7 @@ func sell(item: Dictionary) -> int:
 		note.text = "%s: %s" % [String(main.call("_item_name", item)), _word(why if not why.is_empty() else "Cannot sell this item")]
 		return 0
 	var count := 1
-	for e: Dictionary in main.get("carried"):
-		if e["item"] == item:
-			count = int(e.get("count", 1))
+	count = int((main.call("carried_entry", item) as Dictionary).get("count", 1))
 	var gain := int(main.call("sell_price", item, 1.0, count))
 	main.call("_take_from_bag", item, true)
 	main.set("gold", int(main.get("gold")) + gain)

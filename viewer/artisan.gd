@@ -51,7 +51,7 @@ const TOO_FAR := 30.0
 const CRAFTERS := {0: "Blacksmith", 1: "Jeweler", 2: "Mystic"}
 const BALANCE := {0: "RecipesBlacksmith", 1: "RecipesJeweler", 2: "RecipesMystic"}
 const TABS := {0: ["Crafting", "Salvage", "Repair", "Train"], 1: ["Crafting", "Remove Gem", "Train"],
-		2: ["Enchant", "Transmogrify", "Train"]}
+		2: ["Enchant", "Transmogrify", "Dye", "Pets", "Train"]}
 const START_LEVEL := 1
 const SALVAGE_LEVELS := "GameBalance\\ItemSalvageLevels.gam"
 const FLAG_CAN_SALVAGE := 1 << 18      # ItemDefinition flags (d3sno order: CanSalvage)
@@ -102,7 +102,7 @@ var list_home := Vector2.ZERO     # where our list was placed on its page, befor
 const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 const ICON_CELL := Vector2(40, 76)  # an item's cell in the lists of the game's pages
 const PAGE_OF := {"Crafting": "Crafting", "Remove Gem": "Crafting", "Salvage": "Salvage", "Train": "VendorTraining",
-		"Enchant": "Enchant", "Transmogrify": "Transmogrify", "Repair": ""}
+		"Enchant": "Enchant", "Transmogrify": "Transmogrify", "Dye": "DyeItem", "Pets": "VanityPets", "Repair": ""}
 const PAGE_SKIP := {
 	"Crafting": ["sort_label", "sorting_dropdown", "scrollbar", "countdecrease_button", "countincrease_button",
 			"unnamed26", "count_edit", "click_eater"],
@@ -112,6 +112,8 @@ const PAGE_SKIP := {
 	"Transmogrify": ["template_transmogentryflash", "flash_item", "flash_text", "filter_label", "filter", "intro", "scrollbar",
 			"click_eater", "preview"],
 	"VendorTraining": [],
+	"DyeItem": ["template_dyeentrybutton", "template_dyeflash", "flash_item", "flash_text", "click_eater", "preview"],
+	"VanityPets": ["vanitypet_listitemtemplate", "vanitypet_listitemhighlight"],
 }
 const FRAME_SKIP := ["template_tab", "pvp_vendor_dialog", "click_proxy_region", "tabs", "item 0 0", "item 1 0",
 		"item 0 1", "item 1 1", "item 0 2", "item 1 2", "item 0 3", "item 1 3", "item 0 4", "item 1 4", "item 0 5",
@@ -120,7 +122,8 @@ const FRAME_SKIP := ["template_tab", "pvp_vendor_dialog", "click_proxy_region", 
 ## Where our list stands on each service's page (the game's canvas): its list's place.
 const LIST_AT := {"Crafting": Rect2(45, 149, 262, 235), "Remove Gem": Rect2(45, 149, 262, 380),
 		"Salvage": Rect2(45, 270, 262, 265), "Repair": Rect2(45, 230, 262, 300), "Train": Rect2(45, 423, 262, 108),
-		"Enchant": Rect2(40, 248, 272, 176), "Transmogrify": Rect2(40, 270, 257, 209)}
+		"Enchant": Rect2(40, 248, 272, 176), "Transmogrify": Rect2(40, 270, 257, 209),
+		"Dye": Rect2(43, 260, 270, 236), "Pets": Rect2(32, 304, 289, 223)}
 
 
 func _ready() -> void:
@@ -477,6 +480,19 @@ func _use_dialog() -> bool:
 		pages["Enchant"].show_node("enchant_button", false)  # ours: the list's rows do it
 		pages["Enchant"].show_node("required_materials", false)
 		pages["Enchant"].show_node("required_materials_text", false)
+	if pages.has("DyeItem"):
+		pages["DyeItem"].on("dye_button", func() -> void:
+			if not dye_picked.is_empty():
+				dye(transmogging, dye_picked))
+		pages["DyeItem"].on("dye_remove_button", func() -> void: dye(transmogging, {}))
+	if pages.has("VanityPets"):
+		var home: Control = pages["VanityPets"].root_box  # it names no side: with the frame, at the left
+		home.set_meta("anchor", "left")
+		pages["VanityPets"].call("_layout")
+		pages["VanityPets"].on("vanitypet_summonbutton", func() -> void:
+			if pet_picked != -1:
+				main.call("call_pet", -1 if int((main.get("current_hero") as Dictionary).get("pet", -1)) == pet_picked else pet_picked)
+				refresh())
 	if pages.has("Transmogrify"):
 		pages["Transmogrify"].show_node("transmog_button", false)  # ours: the list's rows do it
 	list_scroll = ScrollContainer.new()
@@ -524,10 +540,15 @@ func _refresh_dialog() -> void:
 		"Crafting": _show_recipes()
 		"Salvage": _show_salvage()
 		"Train": _dress_train(shown)
+		"Dye": _show_dyes()
+		"Pets": _show_pets()
 		"Remove Gem": _show_gems()
 		"Enchant": _show_enchant()
 		"Repair": _show_repair()
 		"Transmogrify": _show_transmog()
+	if service != "Dye":
+		_clear_dyes()
+	list_scroll.visible = service != "Dye" or transmogging.is_empty()
 	if page == "Crafting":
 		var on_recipes := service == "Crafting"
 		for n: String in ["recipe_item_name", "required_materials", "result_icon", "craft_button",
@@ -591,7 +612,7 @@ func _dress_recipe(d: Control) -> void:
 func _align_page(d: Control) -> void:
 	var ref: Control = (pages.get("Salvage", null) as Control)
 	var root: Control = d.call("node", "layoutroot")
-	if ref == null or root == null or ref.node("panel") == null or d.node("panel") == null:
+	if not d.visible or ref == null or root == null or ref.node("panel") == null or d.node("panel") == null:
 		return
 	var off: Vector2 = (d.node("panel") as Control).global_position - (ref.node("panel") as Control).global_position
 	if off.length() > 0.5:
@@ -885,9 +906,7 @@ func salvage(item: Dictionary, show := true) -> bool:
 		return false
 	var tc := salvage_treasure(item)
 	var count := 1
-	for e: Dictionary in main.get("carried"):
-		if e["item"] == item:
-			count = maxi(1, int(e.get("count", 1)))
+	count = maxi(1, int((main.call("carried_entry", item) as Dictionary).get("count", 1)))
 	var rolls := count
 	if int(item.get("ancient", 0)) == 1:
 		rolls *= ANCIENT_SALVAGE_MULTIPLIER
@@ -1038,6 +1057,157 @@ func transmogrify(item: Dictionary, gbid: int) -> bool:
 	main.call("artisan_done")
 	refresh()
 	return true
+
+
+# --- the mystic's dyes (DyeItem.ui) ---
+
+## A dye is an item row of the type Dye: its Dye_Type (attribute 403) says which, its price is what the mystic takes
+## and its item level what the hero needs (ours: that reading of the level). Dye_Remover is the small button; the two
+## of the collector's edition cost 1 gold there. The vanishing dye hides the piece (lit_materials.gd DYE_VANISHING).
+const DYE_TYPE := 403
+const DYED_SLOTS := [1, 2, 5, 7, 8, 9]  # head, chest, gloves, boots, shoulders, legs
+const DYE_COLUMNS := 6
+const DYE_STEP := Vector2(45, 66)       # on the page's shelves
+const DYE_CELL := Vector2(45, 44)
+var dye_picked: Dictionary = {}
+var dye_cells: Array = []
+
+
+## The dye an item row is (its Dye_Type), 0 for none.
+static func dye_type(row: Dictionary) -> int:
+	for a: Dictionary in row.get("attributes", []):
+		var code: Array = a.get("code", [])
+		if int(a["attribute"]) == DYE_TYPE and code.size() >= 8:
+			return int(PackedByteArray([int(code[4]), int(code[5]), int(code[6]), int(code[7])]).decode_float(0))
+	return 0
+
+
+func dyes() -> Array:
+	var out: Array = (_loot().get("by_gbid") as Dictionary).values().filter(func(r: Dictionary) -> bool: return dye_type(r) > 0)
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+			return [int(a["level"]), String(a["name"])] < [int(b["level"]), String(b["name"])])
+	return out
+
+
+func _clear_dyes() -> void:
+	for c: Control in dye_cells:
+		if is_instance_valid(c):
+			c.queue_free()
+	dye_cells.clear()
+
+
+func _show_dyes() -> void:
+	_clear_dyes()
+	var page: Control = pages.get("DyeItem")
+	if page == null:
+		return
+	if page != null:
+		page.show_node("intro", false)
+		page.show_node("dye_button", not transmogging.is_empty())
+		page.show_node("dye_remove_button", transmogging.has("dye"))
+	if transmogging.is_empty():
+		dye_picked = {}
+		for slot: int in DYED_SLOTS:
+			if (main.get("equipped") as Dictionary).has(slot):
+				var it: Dictionary = main.get("equipped")[slot]
+				_item_row(it, "", true, func() -> void:
+					transmogging = it
+					refresh())
+		return
+	_show_chosen(transmogging)
+	var inv: Object = main.get("inventory_panel")
+	if page != null:  # the small button's picture: the dye remover's
+		var remover: Dictionary = (_loot().get("by_name") as Dictionary).get("Dye_Remover", {})
+		_icon_in(page.node("dye_remove_button"), inv.call("icon", remover) if not remover.is_empty() else null)
+		(page.node("dye_remove_button") as Control).tooltip_text = String(main.call("_item_name", remover))
+	var all := dyes()
+	for i in all.size():
+		var row: Dictionary = all[i]
+		var open := int(row["level"]) <= int(main.get("hero_level"))
+		var b := TextureButton.new()
+		b.texture_normal = inv.call("icon", row)
+		b.ignore_texture_size = true
+		b.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
+		b.tooltip_text = "%s\n%d %s%s" % [String(main.call("_item_name", row)), int(row["cost"]), _word("Gold"),
+				"" if open else "\n" + String(main.call("_word_filled", "Required Level {c_white}{s1}{/c}", [int(row["level"])]))]
+		b.pressed.connect(func() -> void:
+			if open:
+				dye_picked = row
+				refresh())
+		for over: Array in [["UI:Artisan_Mystic_Dye_Glow", dye_picked == row, Rect2(-15, -14, 79, 79), true],
+				["UI:Artisan_Button_Tint", not open or int(main.get("gold")) < int(row["cost"]), Rect2(Vector2.ZERO, DYE_CELL), false],
+				["UI:Artisan_Button_LockGray", not open, Rect2(Vector2.ZERO, DYE_CELL), false],
+				["UI:SkillsPane_SkillCheck", int(transmogging.get("dye", 0)) == dye_type(row), Rect2(22, 29, 19, 19), false]]:
+			if not over[1]:
+				continue
+			var t := TextureRect.new()
+			t.texture = UiDialogLib.frame(over[0])
+			t.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			t.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			t.show_behind_parent = over[3]
+			b.add_child(t)
+			var r: Rect2 = over[2]
+			t.anchor_left = r.position.x / DYE_CELL.x
+			t.anchor_top = r.position.y / DYE_CELL.y
+			t.anchor_right = r.end.x / DYE_CELL.x
+			t.anchor_bottom = r.end.y / DYE_CELL.y
+			t.offset_left = 0
+			t.offset_top = 0
+			t.offset_right = 0
+			t.offset_bottom = 0
+		var at: Rect2 = page.canvas_rect("container") if page != null else LIST_AT["Dye"]
+		page.place(b, Rect2(at.position + Vector2(i % DYE_COLUMNS, i / DYE_COLUMNS) * DYE_STEP, DYE_CELL))
+		dye_cells.append(b)
+
+
+## Colours a worn piece with a dye's row, or takes its dye off ({}: free).
+func dye(item: Dictionary, row: Dictionary) -> bool:
+	if not (main.get("equipped") as Dictionary).values().any(func(o: Dictionary) -> bool: return is_same(o, item)):
+		transmogging = {}  # taken off meanwhile
+		refresh()
+		return false
+	if int(item.get("dye", 0)) == dye_type(row) or not _pay(int(row.get("cost", 0)), []):
+		return false
+	var made := item.duplicate()
+	if row.is_empty():
+		made.erase("dye")
+	else:
+		made["dye"] = dye_type(row)
+	main.call("replace_item", item, made)
+	main.call("_equipment_changed")
+	transmogging = made
+	_sound(SOUND_TRANSMOG)
+	main.call("serve", artisan, "work")
+	main.call("artisan_done")
+	refresh()
+	return true
+
+
+# --- the pets that only follow (VanityPets.ui) ---
+
+var pet_picked := -1  # the item (gbid) of the pet chosen in the list
+
+
+func _show_pets() -> void:
+	var by: Dictionary = _loot().get("by_gbid")
+	var page: Control = pages.get("VanityPets")
+	var known: Array = (main.call("account_crafters") as Dictionary).get("pets", [])
+	var out := int((main.get("current_hero") as Dictionary).get("pet", -1))
+	if pet_picked == -1:
+		pet_picked = out
+	for gbid: Variant in known:
+		if by.has(int(gbid)):
+			_item_row(by[int(gbid)], "", true, func() -> void:
+				pet_picked = int(gbid)
+				refresh(), int(gbid) == pet_picked)
+	if known.is_empty():
+		var l := Label.new()
+		l.text = "Nie masz jeszcze żadnego zwierzaka."  # ours
+		list.add_child(l)
+	if page != null:
+		page.show_node("vanitypet_summonbutton", by.has(pet_picked))
+		page.set_text("vanitypet_summonbutton", "Odeślij" if out == pet_picked else "Przywołaj")  # ours: the file's text is missing
+		_icon_in(page.node("vanitypet_3dmodel"), (main.get("inventory_panel") as Object).call("icon", by[pet_picked]) if by.has(pet_picked) else null)
 
 
 # --- the jeweler's gems ---

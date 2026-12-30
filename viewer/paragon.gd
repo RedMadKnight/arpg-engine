@@ -56,7 +56,8 @@ func read_game(g: Object) -> void:
 		if stat.is_empty() or per == 0.0:
 			continue  # an attribute the engine has no use for, or a formula it cannot run (above)
 		bonuses.append({"name": String(b["name"]), "category": int(b["category"]), "index": int(b["index"]),
-				"class": int(b["player_class"]), "max": int(b["points_max"]), "stat": stat, "per_point": per})
+				"class": int(b["player_class"]), "max": int(b["points_max"]), "stat": stat, "per_point": per,
+				"icon": String(b.get("icon", ""))})
 	xp_table = (g.call("balance_info", path + "ExperienceTableAlt.gam") as Dictionary).get("experience_alt",
 			PackedInt64Array())
 

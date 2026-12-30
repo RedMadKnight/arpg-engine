@@ -100,6 +100,11 @@ var talk_node: Node = null    # main.gd: talk.gd, for the lines' texts
 var listen: Callable          # main.gd: reads an entry aloud (its conversation)
 
 
+func open_lore() -> void:
+	if lore_dialog == null or not lore_dialog.visible:
+		toggle_lore()
+
+
 func toggle_lore() -> void:
 	if lore_dialog == null and not _make_lore():
 		return

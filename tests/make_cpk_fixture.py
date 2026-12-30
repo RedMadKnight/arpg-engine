@@ -574,11 +574,12 @@ def switch_handicaps() -> bytes:
 def switch_rift_tiers() -> bytes:
     """Tiered loot run levels (type 49, slot 0x218, 56-byte rows: health, damage, magic find, gold
     find, experience bonus, legendary bonus, blood shard bonus, ancient chance (floats), gem upgrades
-    +0x20 (int), experience reduction +0x34): tier 1 (2, 3, ..., gem upgrades 1) and tier 2 (4, 6,
-    ..., gem upgrades 2, reduction 0.5). Made up."""
+    +0x20 (int), empowering cost +0x28 (int64), experience reduction +0x34): tier 1 (2, 3, ..., gem upgrades 1) and tier 2 (4, 6,
+    ..., gem upgrades 2, cost 2**32 + 5, reduction 0.5). Made up."""
     return _gam(49, 0x218, 56, [
         ("TA_Tier1", {0x0: ("f", 2.0), 0x4: ("f", 3.0), 0x20: ("i", 1)}),
-        ("TA_Tier2", {0x0: ("f", 4.0), 0x4: ("f", 6.0), 0x14: ("f", 0.25), 0x20: ("i", 2), 0x34: ("f", 0.5)}),
+        ("TA_Tier2", {0x0: ("f", 4.0), 0x4: ("f", 6.0), 0x14: ("f", 0.25), 0x20: ("i", 2), 0x28: ("i", 5), 0x2C: ("i", 1),
+                     0x34: ("f", 0.5)}),
     ])
 
 

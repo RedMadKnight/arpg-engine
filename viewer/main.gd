@@ -448,6 +448,9 @@ func _ready() -> void:
 	add_child(legendary_gems)
 	streaks.main = self
 	add_child(streaks)
+	notices = NoticesLib.new()
+	notices.main = self
+	add_child(notices)
 	shrines = ShrinesLib.new()
 	shrines.main = self
 	add_child(shrines)
@@ -3737,8 +3740,10 @@ func _quest_text(quest: String, label: String) -> String:
 
 ## The tracker's list of Adventure Mode: the bounties of the act the hero is in.
 func _bounty_overview() -> Array:
-	if not adventure_mode or bounties == null or not current_hero.has("bounties") or not rift.is_empty():
+	if not adventure_mode or bounties == null or not current_hero.has("bounties"):
 		return []
+	if not rift.is_empty():  # in a rift: its name, and its bar (quest_tracker.gd)
+		return _rift_overview()
 	var act := _hero_act()
 	return bounties.overview(act, current_hero["bounties"], _quest_text,
 			"%s - %s" % [_word("Bounties"), _word(WaypointsLib.ACT_WORDS[clampi(act, 0, 4)])])
@@ -3799,6 +3804,7 @@ func _open_treasure_bag(item: Dictionary) -> void:
 ## read), which TimedEvent is the rift's (the first whose name holds RIFT_TIMER_WORD: the globals' entry
 ## naming it is not read; GREATER_RIFT_TIME without one), the closing and one tier unlocked per clear.
 const RiftsLib := preload("res://viewer/rifts.gd")
+const RiftWindowLib := preload("res://viewer/rift_window.gd")
 const RIFT_OBELISK_WORD := "lootrunobelisk"
 const RIFT_POPULATION_AREA := "X1_LR_DungeonFinder"
 const RIFT_BOSS_REACH := 316.0  # game units: a boss location this near the filling kill (distance squared under 100000)
@@ -3851,6 +3857,8 @@ func _open_rift() -> void:
 	if rift_tiers.is_empty() or _rift_tables(g, true).is_empty():
 		_start_rift(0)
 		return
+	if rift_window != null and bool(rift_window.call("open_entry")):
+		return
 	var menu := PopupMenu.new()
 	menu.add_item(rift_word(0), 0)
 	var keys := keystones()
@@ -3863,20 +3871,31 @@ func _open_rift() -> void:
 	menu.popup(Rect2i(Vector2i(get_viewport().get_mouse_position()), Vector2i(220, 0)))
 
 
-func _start_rift(tier: int) -> void:
+## The gold an empowered greater rift of `tier` costs (its row's EmpowerCost).
+func empower_cost(tier: int) -> int:
+	return int((rift_tiers[tier - 1] as Dictionary).get("empower_cost", 0)) if tier > 0 and tier <= rift_tiers.size() else 0
+
+
+func _start_rift(tier: int, empowered := false) -> void:
 	var g := _native_game()
-	var tables := _rift_tables(g, tier > 0)
+	var tables := _rift_tables(g, tier > 0).filter(func(t: Dictionary) -> bool:  # (known before anything is paid)
+			return not _buildable(["Worlds" + char(92) + String(g.call("sno_name", 48, int(t["world"]))) + ".wrl"]).is_empty())
 	if tables.is_empty():
 		_status("the rift cannot be opened: no dungeon finder")
 		return
 	if tier > 0 and not _use_keystone():
 		_status("%s: 0" % _item_name({"name": KEYSTONE}))
 		return
+	empowered = empowered and tier > 0 and gold >= empower_cost(tier)
+	if empowered:
+		gold -= empower_cost(tier)
+		_show_progress()
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	var percent := global_value("tiered_loot_run_xp_percent" if tier > 0 else "loot_run_xp_percent", 650.0)
 	rift = {"level": 0, "progress": 0.0, "target": RiftsLib.target(percent), "guardian": "",
-			"done": false, "tier": tier, "started": Time.get_ticks_msec(), "deaths": 0, "seed": rng.randi()}
+			"done": false, "tier": tier, "started": Time.get_ticks_msec(), "deaths": 0, "seed": rng.randi(),
+			"empowered": empowered, "gold0": gold, "xp": 0, "gem_tries": 0}
 	if tier > 0:  # ported into a tiered rift: every cooldown reset and Nephalem Glory taken off
 		skill_ready.clear()
 		glory_until = 0.0
@@ -3934,25 +3953,34 @@ func _rift_kill(piece: Node3D) -> void:
 		var tier := int(rift.get("tier", 0))
 		if tier > 0:
 			var took := _rift_seconds()
+			var cap := shard_cap()
+			var closed := rift
+			get_tree().create_timer(VICTORY_AFTER).timeout.connect(func() -> void:
+				if rift_window != null and rift == closed and not hero_dead:
+					rift_window.call("open_victory", tier, took, shard_cap() if shard_cap() > cap else 0))
 			said = "%s: %d:%02d" % [rift_word(tier), int(took) / 60, int(took) % 60]
 			_drop_legendary_gem(g, piece.position)
 			if took <= _greater_rift_time():
 				if tier > int(current_hero.get("rift_best", 0)):
 					current_hero["rift_best"] = tier
+					current_hero["rift_best_time"] = took
+				elif tier == int(current_hero["rift_best"]):
+					current_hero["rift_best_time"] = minf(took, float(current_hero.get("rift_best_time", took)))
 				_rift_solo_clear(tier)
 				# the tier the script would report (GameUnlockRiftLevelsForParticipants): ours, the tier
 				# played, while the greater rift's script is not run
 				var was := rift_unlocked()
 				unlock_rift_levels(tier)
 				if rift_unlocked() > was:
-					said += ", Greater Rift %d is open" % rift_unlocked()
+					said += "  ->  %s" % rift_word(rift_unlocked())
 				_save_hero()
 				# the tier's JewelUpgradeCharges (row tier - 1, clamped) and the bonus tries: +1 when
-				# no death in the rift (+1 for an empowered rift: the engine has none)
+				# no death in the rift, +1 for an empowered rift
 				var tries := LegendaryGemsLib.upgrade_tries(int((rift_tiers[clampi(tier - 1, 0, rift_tiers.size() - 1)] \
-						as Dictionary).get("gem_upgrades", 0)), false, int(rift.get("deaths", 0)))
+						as Dictionary).get("gem_upgrades", 0)), bool(rift.get("empowered", false)), int(rift.get("deaths", 0)))
 				var charges := tries.x + tries.y
-				if charges > 0:
+				rift["gem_tries"] = charges
+				if charges > 0 and not _urshi_comes(piece.position):
 					get_tree().create_timer(DROP_DELAY + 0.5).timeout.connect(func() -> void: offer_gem_upgrades(tier, charges))
 			else:
 				said += ", out of time"
@@ -4031,6 +4059,61 @@ func _is_jewelry(item: Dictionary) -> bool:
 			return String(types[t]["name"]) in ["Ring", "Amulet", "Jewelry"])
 
 
+## Urshi, who comes once a greater rift is cleared in time: used, she opens the gems' window (the rift's
+## tries left). Where she stands beside the fallen guardian and how long after it are ours.
+const URSHI := "P1_LR_TieredRift_Nephalem"
+const URSHI_AFTER := 2.0
+const URSHI_BESIDE := 10.0
+const VICTORY_AFTER := 4.0  # the finished rift's page (ours)
+
+
+func _is_urshi(piece: Node3D) -> bool:
+	return String(piece.get_meta("actor", "")).get_file().get_basename() == URSHI
+
+
+func _urshi_comes(near: Vector3) -> bool:
+	var g := _native_game()
+	var actor := "Actor" + char(92) + URSHI + ".acr"
+	if rift_window == null or g == null or not bool(g.call("has", actor)):
+		return false
+	var of := rift
+	get_tree().create_timer(URSHI_AFTER).timeout.connect(func() -> void:
+		if rift != of or walker == null or not is_instance_valid(walker) \
+				or String(current_hero.get("world", "")) != String(of.get("world", "")):
+			return
+		var at := near
+		for k in 8:  # the first way out from the guardian with ground to stand on
+			var p := near + Vector3(cos(k * TAU / 8.0), sin(k * TAU / 8.0), 0.0) * URSHI_BESIDE
+			if _open_near(p, near.z):
+				at = p
+				break
+		var urshi := spawn_monster(actor, at)
+		if urshi == null:
+			var left := int(of.get("gem_tries", 0))
+			of["gem_tries"] = 0
+			offer_gem_upgrades(int(of.get("tier", 0)), left)
+		else:
+			_face_actor_to(urshi, walker.position)
+			_urshi_says("Spawn", urshi))
+	return true
+
+
+## Out of the rift with tries left (it closes behind the hero): the rest offered once the world is up.
+func _offer_left_tries(tier: int, left: int) -> void:
+	while menus.call("is_loading") or walker == null:
+		await get_tree().process_frame
+		if current_hero.is_empty():
+			return
+	offer_gem_upgrades(tier, left)
+
+
+func _urshi_says(what: String, urshi: Node3D) -> void:
+	var line := "Conversation" + char(92) + "p1_Challenge_GemNPC_%s.cnv" % what
+	var g := _native_game()
+	if talk != null and g != null and bool(g.call("has", line)):
+		talk.call("say", line, walker, player_choice, world_actors, urshi, 0, true)
+
+
 ## After a greater rift cleared in time: `charges` tries to raise a legendary gem's rank, each by the
 ## chance for `tier` (legendary_gems.gd upgrade_chance, the game's tables). A menu of the hero's gems
 ## each time; a try is spent even when its chance is 0 or it fails.
@@ -4071,6 +4154,23 @@ func upgrade_gem(row: Dictionary, tier: int) -> bool:
 
 const RIFT_BOSS_ALERT := "Conv_X1_Challenge_NephalemNPC_BossAlert"  # the lines of the rift's guardian's coming
 const RIFT_BOSS_ARRIVED := 94026560  # "The rift guardian has arrived."
+## The tracker's lines in a rift: its name; a greater one's time left.
+func _rift_overview() -> Array:
+	var tier := int(rift.get("tier", 0))
+	if tier <= 0 or bool(rift.get("done", false)):
+		return [rift_word(tier), []]
+	var left := maxi(ceili(_greater_rift_time() - _rift_seconds()), 0)
+	var says := String(journal.call("plain", journal.call("text_by", "NephalemRift", 2327955959))) if journal != null else ""
+	return [rift_word(tier), [[(says if says.contains("{s1}") else "{s1}").replace("{s1}", "%d:%02d" % [left / 60, left % 60]), false]]]
+
+
+## The tracker's bar: [the rift's fill 0..1, the time spent 0..1 (-1 in a Nephalem rift)], [] outside a rift.
+func rift_bar() -> Array:
+	if rift.is_empty() or bool(rift.get("done", false)) or String(current_hero.get("world", "")) != String(rift.get("world", "")):
+		return []
+	return [rift_percent() / 100.0, clampf(_rift_seconds() / _greater_rift_time(), 0.0, 1.0) if int(rift.get("tier", 0)) > 0 else -1.0]
+
+
 func _rift_name() -> String:
 	return rift_word(int(rift.get("tier", 0)))
 
@@ -4109,6 +4209,8 @@ func set_rift_timed_event(name: String) -> void:
 
 
 func _rift_status() -> void:
+	if quest_tracker != null and quest_tracker.get("dialog") != null:
+		return  # the tracker has it
 	var tier := int(rift.get("tier", 0))
 	if tier > 0:
 		var left := maxf(_greater_rift_time() - _rift_seconds(), 0.0)
@@ -4213,6 +4315,9 @@ var _power_key := ""                    # the powers worn when _powers was summe
 var _powers := {}                       # their effects summed (legendary_powers.gd total)
 var _burn_next := 0.0                   # when the burning ground next hurts
 var _skill_english := {}                # power -> its English name (the powers' words name skills so)
+var rift_window: Control = null         # the obelisk's, Urshi's and the finished greater rift's (rift_window.gd)
+const NoticesLib := preload("res://viewer/notices.gd")
+var notices: NoticesLib = null         # GameNotify.ui (notices.gd)
 var cube_panel: PanelContainer = null   # Kanai's Cube (kanai_cube.gd)
 var _bonus_game: Object = null          # the game the paragon and set tables were read from
 var _paragon_stats := {}                # what the paragon points give the hero now
@@ -4921,10 +5026,11 @@ func _input(event: InputEvent) -> void:
 func _close_panels() -> bool:
 	if not (shop_panel.visible or inventory_panel.visible or skills_panel.visible or waypoint_panel.visible
 			or attributes_panel.visible or stash_panel.visible or artisan_panel.visible or follower_panel.visible
-			or paragon_panel.visible or cube_panel.visible):
+			or paragon_panel.visible or cube_panel.visible or rift_window.visible):
 		return false
 	paragon_panel.visible = false
 	cube_panel.visible = false
+	rift_window.call("close")
 	follower_panel.call("close_follower")
 	shop_panel.call("close_shop")
 	artisan_panel.call("close_artisan")
@@ -8816,6 +8922,8 @@ func _boss_asking() -> bool:
 
 ## The window goes without an answer: the hero died, left the game, or goes another way.
 func _boss_close() -> void:
+	if rift_window != null and rift_window.visible:
+		rift_window.call("close")
 	if _boss_asking():
 		boss_window.queue_free()
 	boss_window = null
@@ -13323,6 +13431,7 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 		quests.connect("bonus_completed", _bonus_reward)
 		quests.connect("act_reached", func(act: int) -> void: _on_act_reached.call_deferred(act))
 		quests.connect("act_end_due", _act_end_due)
+		quests.connect("quest_done", _quest_done_news)
 		quests.connect("quest_done", _story_over)
 		quests.connect("quest_done", _bounty_done)
 		quests.connect("quest_done", _save_point_cleared)
@@ -13656,10 +13765,14 @@ func _rest_mark() -> float:
 
 func _gain_xp(g: Object, amount: int) -> void:
 	amount += _rest_bonus(amount)
+	if not rift.is_empty():
+		rift["xp"] = int(rift.get("xp", 0)) + amount
 	if loot != null and hero_level >= top_level():  # past the top level: paragon levels (paragon.gd)
 		var up := int(paragon.gain(hero_hardcore(), amount))
 		if up > 0:
-			_status("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
+			if notices == null or not notices.add("altLevelUp_splash", UiDialogLib.text_of_key("H2OLayout:AltLevelUp").replace(
+					"{s1}", str(paragon.level(hero_hardcore())))):
+				_status("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
 			_level_up_effect(true)
 			paragon_changed()
 		_show_progress()
@@ -13686,6 +13799,8 @@ func _gain_xp(g: Object, amount: int) -> void:
 		_hero_progress(g, not hero_dead)
 		skill_ready.clear()
 		var extra: Array = _unlock_skills(hero_level - gained, true)
+		if notices != null and _level_notices(hero_level - gained):
+			extra.clear()
 		if paragon_line:
 			extra.append("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
 		_level_up_line(before, extra)  # one line: the level, what it raised, the skills it unlocked
@@ -13701,6 +13816,31 @@ func _gain_xp(g: Object, amount: int) -> void:
 			attributes_panel.call("refresh")
 	else:
 		_show_progress()
+
+
+## A level's notices, as the game shows them one after another (braki2 287): the level, a passive slot, each new
+## skill, rune and passive. The runes are those of the skills already open. False: no such notices here.
+func _level_notices(from_level: int) -> bool:
+	if not notices.add("levelUp_splash", UiDialogLib.text_of_key("H2OLayout:LevelUp").replace("{s1}", str(hero_level))):
+		return false
+	for at: int in PASSIVE_SLOT_LEVELS:
+		if at > from_level and at <= hero_level:
+			notices.add("levelup_newtraitslot")
+	for s: Dictionary in hero_powers:
+		var opens := int(s["unlock_level"])
+		if opens > from_level and opens <= hero_level:
+			notices.add("levelup_newskill", String(s["name"]), "", skill_icon(String(s["power"])))
+	for s: Dictionary in hero_powers:
+		var runes: Array = Array(s.get("runes", []))
+		for r in mini(runes.size(), 5):
+			if int(runes[r]) > from_level and int(runes[r]) <= hero_level and int(s["unlock_level"]) <= hero_level:
+				notices.add("levelup_newrune", skill_rune_name(String(s["power"]), r),
+						UiDialogLib.text_of_key("H2OLayout:RuneUnlockedTitle").replace("{s1}", String(s["name"])),
+						skill_icon(String(s["power"])))
+	for p: Dictionary in passive_kit():
+		if int(p["unlock_level"]) > from_level and int(p["unlock_level"]) <= hero_level:
+			notices.add("levelup_newtrait", String(p["name"]), "", skill_icon(String(p["power"])))
+	return true
 
 
 ## The level reached and what its rows raised (ours: the line; the game shows a level-up banner):
@@ -14730,6 +14870,8 @@ var game_chosen := false  # a hero chosen on the menus: a new game, the same her
 func _play_hero(hero: Dictionary) -> void:
 	_boss_close()
 	var new_game := not is_same(hero, current_hero)  # (a world changed in the game plays the same hero)
+	if new_game and notices != null:
+		notices.clear()
 	_save_hero()
 	if not is_same(hero, current_hero):  # another game: no town portal under way, no encounter run or won
 		recall = {}
@@ -14772,6 +14914,8 @@ func _play_hero(hero: Dictionary) -> void:
 			quests.call("use_story_sides")
 	_mode_places(_native_game())
 	if not rift.is_empty() and (not adventure_mode or String(hero.get("world", "")) != String(rift["world"])):
+		if not new_game and bool(rift.get("done", false)) and int(rift.get("gem_tries", 0)) > 0:
+			_offer_left_tries.call_deferred(int(rift.get("tier", 0)), int(rift["gem_tries"]))
 		rift = {}  # out of the rift: it closes (ours)
 	current_hero = hero
 	_account_rift = {}  # the account's best solo greater rift read again (shard_cap)
@@ -15730,7 +15874,8 @@ func _check_save_points() -> void:
 			return
 		current_hero["save_point"] = {"world": world, "number": int(sp["number"])}
 		_save_hero()
-		_status(_word("Checkpoint Reached."))
+		if notices == null or not notices.add("savepoint_splash"):
+			_status(_word("Checkpoint Reached."))
 		return
 
 
@@ -20150,6 +20295,8 @@ func unlock_follower(name: String) -> void:
 		current_hero["followers"] = []
 	(current_hero["followers"] as Array).append(name)
 	_save_hero()
+	if notices != null:
+		notices.add("newhireling", _follower_name(name))
 	if scripting != null:
 		scripting.call("apply_ranges")
 
@@ -20190,7 +20337,7 @@ func unlock_crafter(kind: int) -> void:
 	if scripting != null:
 		scripting.call("apply_ranges")
 	var name: String = ArtisanLib.CRAFTERS.get(kind, "")
-	if not name.is_empty():
+	if not name.is_empty() and (notices == null or not notices.add("newcrafter", _word(name))):
 		_status("%s: %s" % [_word(name), _word("Unlocked")])
 
 
@@ -20455,6 +20602,9 @@ func _account_learn(key: String, gbids: Array) -> void:
 			list.append(int(x))
 			added = true
 	c[key] = list
+	if added and key == "looks" and notices != null and gbids.size() == 1 and inventory_panel != null:
+		var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(gbids[0]), {})
+		notices.badge("TransmogUnlockNotify", inventory_panel.call("icon", row) if not row.is_empty() else null)
 	if added and stash_panel != null:
 		stash_panel.call("save_stash")
 
@@ -21525,7 +21675,10 @@ func _put_skill(slot: int, power: String) -> void:
 
 func skill_icon(power: String) -> Texture2D:
 	var g := _native_game()
-	return SkillsLib.icon(g, power, func(n: String) -> Texture2D: return _cached_texture(g, n)) if g != null else null
+	if g == null:
+		return null
+	var icon := SkillsLib.icon(g, power, func(n: String) -> Texture2D: return _cached_texture(g, n))
+	return icon if icon != null else UiDialogLib.frame_of(SkillsLib.int_tag(g, power, SkillsLib.TAG_ICON, 0))  # (the passives': other atlases)
 
 
 func skill_text(power: String) -> String:
@@ -21593,6 +21746,10 @@ func _use_now(piece: Node3D) -> void:
 		_reach_waypoints(piece.position)
 		_tell_used(piece)  # (Old Tristram's, a step of the first quest)
 		_open_waypoints()
+		return
+	if _is_urshi(piece) and rift_window != null and int(rift.get("gem_tries", 0)) > 0 \
+			and bool(rift_window.call("open_gems")):
+		_urshi_says("Hello", piece)
 		return
 	if _is_rift_obelisk(piece):
 		_open_rift()  # the Nephalem obelisk: a rift
@@ -22445,6 +22602,8 @@ func learn_lore(name: String, voiced := false) -> void:
 	if name in paid or "lore:" + name in known or (hero_dead and hero_hardcore()):
 		xp = 0
 	_status(_word("New Lore") + ": " + title + (" (+%d %s)" % [xp, _word("Experience")] if xp > 0 else ""))
+	if notices != null:
+		notices.badge("LoreNotify", null, func() -> void: journal.call("open_lore"))
 	if xp > 0:
 		current_hero["lore_paid"] = paid + [name]
 		_gain_xp(_native_game(), xp)
@@ -22713,6 +22872,22 @@ func _game_quest_mark(piece: Node3D, icon: int) -> Node3D:
 ## Nephalem Valor stack (step flag bit 9), no granted power (+0x70) and no challenge columns (the
 ## engine has none of them); the gold the treasure class rolls is not given.
 const QUEST_MAIN := 0
+## What the notice of a quest begun, and of one done, says (General.stl), by its type; a bounty done has its own window.
+const QUEST_NEWS := {0: ["QuestUpdateNewQuest", "QuestUpdateQuestComplete"], 2: ["QuestUpdateNewEvent", "QuestUpdateEventComplete"],
+		5: ["QuestUpdateNewBounty"]}
+
+
+## A quest's name in the game's texts, "" for one without (never its file name).
+func _quest_named(quest: String) -> String:
+	return String(quest_tracker.call("_text", quest, "Name")) if quest_tracker != null else ""
+
+
+func _quest_done_news(quest: String) -> void:
+	var kind := int((quests.call("info", quest) as Dictionary).get("type", -1))
+	if notices != null and QUEST_NEWS.has(kind) and QUEST_NEWS[kind].size() > 1:
+		notices.add_quest(UiDialogLib.text_of_key("General:" + String(QUEST_NEWS[kind][1])), _quest_named(quest))
+
+
 const QUEST_BOUNTY := 5
 const QUEST_HORADRIC := 6
 const BOUNTY_KINDS := 5             # kill unique, kill boss, event, clear dungeon, camps: the others pay none
@@ -22809,7 +22984,13 @@ func _quest_difficulty_row(kind: int) -> Dictionary:
 
 ## A quest moved on: a main quest that began, or reached a selectable step, records the difficulty.
 func _quest_step_entered(quest: String, step: int, old: int) -> void:
-	if int((quests.call("info", quest) as Dictionary).get("type", -1)) != QUEST_MAIN:
+	var kind := int((quests.call("info", quest) as Dictionary).get("type", -1))
+	if old < 0 and step >= 0 and notices != null and QUEST_NEWS.has(kind):
+		var says := _quest_text(quest, "Step%dSplash" % step)
+		if not says.contains(" ") and says.to_lower() == quest.get_file().get_basename().to_lower():
+			says = ""  # some lists hold only the quest's file name there
+		notices.add_quest(UiDialogLib.text_of_key("General:" + String(QUEST_NEWS[kind][0])), _quest_named(quest), says)
+	if kind != QUEST_MAIN:
 		return
 	var flags := int((quests.call("step_info", quest, step) as Dictionary).get("flags", 0))
 	if old < 0 or (flags & STEP_SELECTABLE_FLAG) != 0:
@@ -29173,7 +29354,7 @@ func _screen_open() -> bool:
 	if _boss_asking() or menus != null and bool(menus.call("is_open")):
 		return true
 	for p: Control in [inventory_panel, skills_panel, waypoint_panel, attributes_panel, stash_panel, shop_panel,
-			artisan_panel, follower_panel, paragon_panel, cube_panel, map_dialog, fast_equip]:
+			artisan_panel, follower_panel, paragon_panel, cube_panel, rift_window, map_dialog, fast_equip]:
 		if p != null and p.visible:
 			return true
 	var lore: Control = journal.get("lore_dialog") if journal != null else null
@@ -29755,7 +29936,7 @@ func _pad_menu_roots() -> Array:
 	if map_dialog != null and map_dialog.visible:
 		return [map_dialog]
 	var out := []
-	for p: Control in [cube_panel, paragon_panel, artisan_panel, shop_panel, stash_panel, waypoint_panel, follower_panel,
+	for p: Control in [rift_window, cube_panel, paragon_panel, artisan_panel, shop_panel, stash_panel, waypoint_panel, follower_panel,
 			attributes_panel, skills_panel, inventory_panel]:
 		if p != null and p.visible:
 			out.append(p)
@@ -33276,6 +33457,7 @@ func _build_ui() -> void:
 	hud_layer.add_child(hud)
 	quest_tracker = QuestTracker.new()
 	quest_tracker.set("overview", _bounty_overview)
+	quest_tracker.set("rift_bar", rift_bar)
 	hud.add_child(quest_tracker)
 	journal = JournalScript.new()
 	hud.add_child(journal)
@@ -33358,6 +33540,9 @@ func _build_ui() -> void:
 	cube_panel = KanaiCubeLib.new()
 	cube_panel.main = self
 	menu_layer.add_child(cube_panel)
+	rift_window = RiftWindowLib.new()
+	rift_window.main = self
+	menu_layer.add_child(rift_window)
 	waypoint_panel = WaypointsLib.new()
 	waypoint_panel.main = self
 	waypoint_panel.chosen.connect(_travel_to_waypoint)

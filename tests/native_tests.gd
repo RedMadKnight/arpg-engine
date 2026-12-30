@@ -730,7 +730,7 @@ func _check_balance(game: RefCounted) -> void:
 	var tiers: Array = game.balance_info("GameBalance\\TA_RiftTiers.gam").get("rift_tiers", [])
 	check(tiers.size() == 2 and tiers[0].health == 2.0 and tiers[0].damage == 3.0 and tiers[0].gem_upgrades == 1
 			and tiers[1].health == 4.0 and tiers[1].legendary_bonus == 0.25 and tiers[1].gem_upgrades == 2
-			and tiers[1].xp_reduction == 0.5, "greater rift tiers: health and damage scalars, gem upgrades: " + str(tiers))
+			and tiers[1].empower_cost == 4294967301 and tiers[1].xp_reduction == 0.5, "greater rift tiers: health and damage scalars, gem upgrades: " + str(tiers))
 	var handicaps: Array = game.balance_info("GameBalance\\TA_Handicaps.gam").get("handicaps", [])
 	check(handicaps.size() == 2 and handicaps[0].health == 1.0 and handicaps[1].health == 2.5
 			and handicaps[1].damage == 1.75 and handicaps[1].gold_find == 1.5 and handicaps[1].xp_bonus == 1.5,

@@ -144,6 +144,7 @@ struct RiftTier {
 	float health = 1, damage = 1, magic_find = 0, gold_find = 0, xp_bonus = 0, legendary_bonus = 0;
 	float blood_shard_bonus = 0, ancient_chance = 0, xp_reduction = 0;
 	int32_t gem_upgrades = 0;
+	int64_t empower_cost = 0;  // gold an empowered rift of the tier costs (+0x28)
 };
 
 struct ItemType {

@@ -117,6 +117,16 @@ bool parse_ui(const uint8_t *data, size_t size, const std::string &build, UiDial
 			u.type = v.i32(c + 0x38);
 			attributes(v, c + 0x40 + style_attrs, list, u.attributes);
 			specs(c + 0x40, u.child_specs);
+			if (!ps3) {  // tAnimationElements, +224: five lists
+				UiAnimation &a = u.animation;
+				each(v, c + 224, 8, [&](uint64_t e) { a.ints.emplace_back(v.f32(e), v.i32(e + 4)); });
+				each(v, c + 248, 8, [&](uint64_t e) { a.floats.emplace_back(v.f32(e), v.f32(e + 4)); });
+				each(v, c + 272, 12, [&](uint64_t e) { a.points.push_back({ v.f32(e), v.f32(e + 4), v.f32(e + 8) }); });
+				each(v, c + 296, 40, [&](uint64_t e) {
+					a.tracks.push_back({ text(v, e + 8), v.i32(e + 24), v.i32(e + 28), v.i32(e + 32) });
+				});
+				each(v, c + 320, 24, [&](uint64_t e) { a.bindings.push_back({ text(v, e), v.i32(e + 16), v.f32(e + 20) }); });
+			}
 			out.controls.push_back(std::move(u));
 		});
 		each(v, styles_at, style, [&](uint64_t s) {

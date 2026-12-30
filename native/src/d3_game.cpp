@@ -1196,6 +1196,7 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["blood_shard_bonus"] = t.blood_shard_bonus;
 			d["ancient_chance"] = t.ancient_chance;
 			d["gem_upgrades"] = t.gem_upgrades;
+			d["empower_cost"] = t.empower_cost;
 			d["xp_reduction"] = t.xp_reduction;
 			rows.push_back(d);
 		}
@@ -4291,6 +4292,43 @@ static Array ui_child_specs(const std::vector<d3::UiChildSpec> &specs) {
 	return out;
 }
 
+// A control's key-framed animations: {tracks: [{name, type, first, last}] (each a range of its kind's keys),
+// bindings: [{animation, property, scale}], ints: [[time, value]], floats: [[time, value]], points: [[time, Vector2]]}.
+static Dictionary ui_animation(const d3::UiAnimation &a) {
+	Dictionary out;
+	Array tracks, bindings, ints, floats, points;
+	for (const auto &t : a.tracks) {
+		Dictionary d;
+		d["name"] = String::utf8(t.name.c_str(), int64_t(t.name.size()));
+		d["type"] = t.type;
+		d["first"] = t.first;
+		d["last"] = t.last;
+		tracks.push_back(d);
+	}
+	for (const auto &b : a.bindings) {
+		Dictionary d;
+		d["animation"] = String::utf8(b.animation.c_str(), int64_t(b.animation.size()));
+		d["property"] = b.property;
+		d["scale"] = b.scale;
+		bindings.push_back(d);
+	}
+	for (const auto &k : a.ints) {
+		ints.push_back(Array::make(k.first, k.second));
+	}
+	for (const auto &k : a.floats) {
+		floats.push_back(Array::make(k.first, k.second));
+	}
+	for (const auto &k : a.points) {
+		points.push_back(Array::make(k.t, Vector2(k.x, k.y)));
+	}
+	out["tracks"] = tracks;
+	out["bindings"] = bindings;
+	out["ints"] = ints;
+	out["floats"] = floats;
+	out["points"] = points;
+	return out;
+}
+
 // A dialog (.ui): its controls in authoring order {name, path (full dot path), key and parent key (as
 // hex text: 64-bit), type (UIT_*), attributes, child_specs} and its named styles {name, attributes,
 // child_specs}.
@@ -4319,6 +4357,9 @@ Dictionary D3Game::ui_info(const String &name) {
 		d["type"] = c.type;
 		d["attributes"] = ui_attributes(c.attributes);
 		d["child_specs"] = ui_child_specs(c.child_specs);
+		if (!c.animation.tracks.empty() || !c.animation.bindings.empty()) {
+			d["animation"] = ui_animation(c.animation);
+		}
 		controls.push_back(d);
 	}
 	out["controls"] = controls;

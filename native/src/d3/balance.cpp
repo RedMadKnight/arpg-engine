@@ -565,6 +565,7 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				t.blood_shard_bonus = v.f32(row + 0x18);
 				t.ancient_chance = v.f32(row + 0x1C);
 				t.gem_upgrades = v.i32(row + 0x20);
+				t.empower_cost = int64_t(uint64_t(v.u32(row + 0x28)) | (uint64_t(v.u32(row + 0x2C)) << 32));
 				t.xp_reduction = v.f32(row + 0x34);
 				out.rift_tiers.push_back(t);
 			}

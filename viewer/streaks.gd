@@ -7,7 +7,7 @@
 ## THINGS_TIME lies between two; at the count the run speed power asks (its Script Formula 3) that power starts,
 ## and its own script lengthens it. A trap's kills give the resource power, longer with each.
 ## The stamps are the game's own (UI ConsoleGameHUDMisc, ArcadeCombatWrapper): its pictures, words and sounds.
-## Ours: the stamps' movement (their storyboards' lengths are the game's, what they move is not read) and the
+## Their coming, going and the kill streak's new tier are the file's storyboards. Ours: the
 ## spark at the fuse's end (a 3-D actor in the game).
 extends Node
 
@@ -29,6 +29,8 @@ const SCREEN := "game_dialog_backgroundScreen.ArcadeCombatWrapper"
 const INTRO := {"massacre": 0.4, "report": 0.5, "things": 0.3, "things_report": 0.5, "trap": 0.5}
 const HOLD := {"report": 3.0, "things_report": 2.0, "trap": 2.0}
 const OUTRO := 0.3
+const COMES := {"massacre": "anim_MassacreProgression", "report": "anim_MassacreReport", "things": "anim_DestructionProgression",
+		"things_report": "anim_DestructionReport", "trap": "anim_EnvironmentKill"}
 const WRAPPERS := {"massacre": "massacreprogressionwrapper", "report": "massacrereportwrapper",
 		"things": "destructionprogressionwrapper", "things_report": "destructionreportwrapper", "trap": "environmentkillwrapper"}
 const COLOURS := [Color8(255, 248, 193), Color8(255, 234, 0), Color8(255, 120, 0), Color8(255, 90, 0), Color8(255, 42, 0)]  # two tiers each
@@ -262,13 +264,12 @@ func _ready_to_show() -> bool:
 		all.append_array(all[i].get_children())
 		i += 1
 	for k: String in dialog.nodes.keys():
-		if k.ends_with("whiteout") or k.ends_with("titlejp") or k.contains("_float"):
+		if k.ends_with("titlejp") or k.contains("_float"):
 			(dialog.nodes[k] as Control).visible = false
 	for w: String in WRAPPERS.values():
 		dialog.show_node(w, false)
 	dialog.show_node("massacrekillcountwrapper", false)
 	dialog.show_node("massacretimerspark", false)
-	dialog.show_node("massacreprogressionwrapper.positionoffset.graphicframe", false)  # the one behind has the tier's picture
 	var burning: Control = dialog.node("massacretimerbg")
 	if burning != null:  # the fuse, cut from the right as it burns
 		fuse_box = Rect2(burning.position, burning.size)
@@ -323,7 +324,8 @@ static func clock(seconds: float) -> String:
 
 
 func _open(what: String, many := 0, seconds := 0.0) -> void:
-	if stamp != what:
+	var again := stamp == what and not leaving
+	if not again:
 		_close()
 	stamp = what
 	leaving = false
@@ -332,6 +334,7 @@ func _open(what: String, many := 0, seconds := 0.0) -> void:
 	dialog.show_node(w, true)
 	match what:
 		"massacre":
+			dialog.play("anim_MassacreProgressionTierUp")
 			var t := clampi(tier_of(kills), 0, TIERS.size() - 1)
 			var picture: Control = dialog.node(w + ".positionoffset.graphicframebehind")
 			if picture is TextureRect:
@@ -358,7 +361,8 @@ func _open(what: String, many := 0, seconds := 0.0) -> void:
 		_sound("x1_soundGroup_console_massacreLevel_whooshOn")
 	if what in ["massacre", "things"]:
 		ticker = ""
-	_move()
+	if not again:
+		dialog.play(String(COMES[what]) + "Intro")
 
 
 func _coloured(node: String, t: int) -> void:
@@ -368,6 +372,8 @@ func _coloured(node: String, t: int) -> void:
 
 
 func _close() -> void:
+	if dialog != null:
+		dialog.playing.clear()
 	if stamp != "" and dialog != null:
 		dialog.show_node(String(WRAPPERS[stamp]), false)
 		dialog.show_node("massacrekillcountwrapper", false)
@@ -381,6 +387,9 @@ func _close() -> void:
 func _leave() -> void:
 	leaving = true
 	age = 0.0
+	dialog.stop("anim_MassacreProgressionTierUp")
+	dialog.stop(String(COMES[stamp]) + "Intro")
+	dialog.play(String(COMES[stamp]) + "Outro")
 
 
 func _stamps(delta: float) -> void:
@@ -438,29 +447,8 @@ func _stamps(delta: float) -> void:
 			_open("things")
 	if stamp != "things" and stamp != "things_report":
 		things_ended = {}
-	_move()
 	_tick(delta)
 	_burn(live)
-
-
-## The stamp's coming and going: it falls to its size and shows, then grows and fades (ours).
-func _move() -> void:
-	if stamp == "" or dialog == null:
-		return
-	var w: Control = dialog.node(String(WRAPPERS[stamp]))
-	if w == null:
-		return
-	var f := clampf(age / (OUTRO if leaving else float(INTRO[stamp])), 0.0, 1.0)
-	var size := lerpf(1.0, 1.25, f) if leaving else lerpf(1.6, 1.0, ease(f, 0.3))
-	w.modulate.a = 1.0 - f if leaving else minf(f * 2.0, 1.0)
-	for name in ["positionoffset", "graphicframe"]:
-		var picture: Control = dialog.node(String(WRAPPERS[stamp]) + "." + name)
-		if picture != null:
-			picture.pivot_offset = picture.size / 2.0
-			picture.scale = Vector2.ONE * size
-	var numbers: Control = dialog.node("massacrekillcountwrapper")
-	if numbers != null and stamp == "massacre":
-		numbers.modulate.a = w.modulate.a if leaving else 1.0
 
 
 ## The running number: it shakes at every change, and the one before floats up and fades.

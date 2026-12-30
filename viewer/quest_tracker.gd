@@ -37,6 +37,13 @@ var meter_title: Label
 ## What it shows while no side quest is under way here (main.gd: Adventure Mode's bounties of the act):
 ## called without arguments, gives [title, [[line, done]]] or [].
 var overview := Callable()
+var rift_bar := Callable()       # main.gd rift_bar: [fill, time spent] or []
+var rift_box: Control = null     # the rift's bar, made when first shown
+var rift_fill: TextureProgressBar
+var rift_time: TextureProgressBar
+var rift_mark: Control
+var rift_clock: Control
+var rift_text: Label
 var line_width := 290.0
 var line_size := 14
 var line_font: Font = null
@@ -138,6 +145,7 @@ func _process(delta: float) -> void:
 		news_left -= delta
 		if news_left <= 0.0:
 			news.visible = false
+	_show_rift()
 	wait -= delta
 	if wait > 0.0:
 		return
@@ -241,6 +249,81 @@ func _show_meter(quest: String, filled: float) -> void:
 	meter_box.visible = true
 	meter_bar.value = filled
 	meter_title.text = _text(quest, "Step%dMeter" % int((quests.get("state") as Dictionary).get(quest, -1)))
+
+
+## The rift's bar (EventText.ui rift_container and greater_rift_container: its pictures and places): how full the
+## rift is, and in a greater one the time spent beside it, each with its mark.
+const RIFT_BAR := Rect2(21, 22, 193, 19)
+
+func _show_rift() -> void:
+	var now: Array = rift_bar.call() if rift_bar.is_valid() and dialog != null and visible else []
+	if now.is_empty():
+		if rift_box != null:
+			rift_box.visible = false
+		return
+	var timed := float(now[1]) >= 0.0
+	if rift_box == null or bool(rift_box.get_meta("timed")) != timed:
+		_make_rift(timed)
+	rift_box.visible = true
+	rift_fill.value = float(now[0])
+	rift_text.text = "%d%%" % int(100.0 * float(now[0]))
+	if timed:
+		rift_time.value = float(now[1])
+		rift_mark.position.x = RIFT_BAR.position.x + RIFT_BAR.size.x * float(now[0]) - 8.5
+		rift_clock.position.x = RIFT_BAR.position.x + RIFT_BAR.size.x * float(now[1]) - 8.5
+
+
+func _make_rift(timed: bool) -> void:
+	if rift_box != null:
+		rift_box.queue_free()
+	rift_box = Control.new()
+	rift_box.set_meta("timed", timed)
+	rift_box.custom_minimum_size = Vector2(225, 64)
+	rift_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var inside := Control.new()
+	inside.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rift_box.add_child(inside)
+	inside.position.x = -9.0  # (the file's own place)
+	var picture := func(name: String, at: Rect2) -> Control:
+		var r := TextureRect.new()
+		r.texture = UiDialogLib.frame("UI:" + name)
+		r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		inside.add_child(r)
+		r.position = at.position
+		r.size = at.size
+		return r
+	var bar := func(name: String) -> TextureProgressBar:
+		var b := TextureProgressBar.new()
+		b.texture_progress = UiDialogLib.frame("UI:" + name)
+		b.nine_patch_stretch = true
+		b.max_value = 1.0
+		b.step = 0.0
+		b.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		inside.add_child(b)
+		b.position = RIFT_BAR.position
+		b.size = RIFT_BAR.size
+		return b
+	picture.call("TieredRifts_TimerBack", Rect2(21, 22, 194, 20))
+	if timed:
+		rift_time = bar.call("TieredRifts_TimeSpent")
+	rift_fill = bar.call("TieredRifts_KillMeter" if timed else "TieredRifts_RiftKillMeter")
+	picture.call("TieredRifts_TimerBase", Rect2(0, 0, 235, 64))
+	if timed:
+		rift_mark = picture.call("TieredRifts_KillMarker", Rect2(0, 4, 17, 37))
+		rift_clock = picture.call("TieredRifts_TimeMarker", Rect2(0, 22, 17, 37))
+		picture.call("TieredRifts_TimerTop", Rect2(13, 21, 209, 22))
+	rift_text = Label.new()
+	rift_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	rift_text.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	rift_text.add_theme_font_size_override("font_size", METER_FONT_SIZE)
+	if line_font != null:
+		rift_text.add_theme_font_override("font", line_font)
+	inside.add_child(rift_text)
+	rift_text.position = RIFT_BAR.position
+	rift_text.size = RIFT_BAR.size
+	lines.get_parent().add_child(rift_box)
+	lines.get_parent().move_child(rift_box, lines.get_index())
 
 
 func _make_meter() -> void:

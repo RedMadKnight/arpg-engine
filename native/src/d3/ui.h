@@ -29,6 +29,19 @@ struct UiChildSpec {
 	UiAttributes attributes;
 };
 
+// A control's key-framed animations (Switch and X360): the keys of all of them (time, value), each
+// animation a range of one kind's keys, and what property each drives.
+struct UiAnimation {
+	struct Track { std::string name; int32_t type = 0, first = 0, last = 0; };
+	struct Binding { std::string animation; int32_t property = 0; float scale = 1; };
+	std::vector<std::pair<float, int32_t>> ints;
+	std::vector<std::pair<float, float>> floats;
+	struct Point { float t = 0, x = 0, y = 0; };
+	std::vector<Point> points;
+	std::vector<Track> tracks;
+	std::vector<Binding> bindings;
+};
+
 struct UiControl {
 	int32_t ordinal = 0;
 	uint64_t key = 0, parent_key = 0;  // FNV-1a 64 of the lower-cased full dot path / of the parent's
@@ -36,6 +49,7 @@ struct UiControl {
 	int32_t type = 0;                  // UIT_*: 2 window, 3 button, 4 text, 12 progress bar, 38 stack panel ...
 	UiAttributes attributes;           // its inline style
 	std::vector<UiChildSpec> child_specs;
+	UiAnimation animation;
 };
 
 struct UiStyle {

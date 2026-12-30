@@ -128,6 +128,7 @@ func show_done(name: String, reward: String, layer: Node) -> void:
 	window.set_text("rewardstext", name)
 	said.text = reward
 	window.visible = true
+	window.call("play", "OnLoad")
 	left = SHOWN_FOR
 
 

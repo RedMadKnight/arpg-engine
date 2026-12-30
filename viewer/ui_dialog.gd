@@ -36,6 +36,8 @@ const A_T := 8
 const A_W := 9
 const A_H := 10
 const A_ALPHA := 15
+const A_MASK := 32
+const A_SHADER := 139
 const A_IMAGE := 16
 const A_IMAGE_OVER := 17
 const A_IMAGE_PRESSED := 18
@@ -68,6 +70,22 @@ const A_FIT_TEXT := 171  # ours, read from the files: a window with no width in 
 # holds a text and has this set (SkillPane's section headers between their two caps) is as wide as its
 # text and insets; elsewhere (171 is common) it keeps the width it had
 const A_MIRROR_X := 211
+const A_LENGTH := 184         # a storyboard's length, seconds (its keys' times run 0..1)
+# a blinker's: whether it pulses, the alpha it falls to, its turning (degrees a second), its pulses a second. Read
+# from their values over all dialogs (names not known: the loading arrow has 1 and -360, the slow rings 0.3 pulses)
+const A_BLINKS := 200
+const A_BLINK_LOW := 201
+const A_BLINK_TURN := 202
+const A_BLINK_RATE := 203
+const BLINK_RATE := 1.0       # ours: where the file gives none
+# what a storyboard's track drives (the bindings' property)
+const P_LEFT := 0
+const P_TOP := 1
+const P_WIDTH := 2
+const P_HEIGHT := 3
+const P_PLACE := 4            # left and top at once
+const P_SIZE := 5             # width and height at once
+const P_ALPHA := 6            # 0..255
 
 static var game: Object = null
 static var locale := "enUS"
@@ -80,6 +98,10 @@ var dialog := ""
 var root_box: Control       # the 960 x 720 canvas, scaled
 var nodes := {}             # lower-case full path and short name -> Control
 var skipped := {}           # lower-case names left out
+var boards := {}            # storyboard's lower-case name -> {length, moves: [[node, property, scale, keys, offset]]}
+var playing := {}           # storyboard's name -> {t, loop, done}
+var blinking: Array = []    # [node, low, turn, rate]
+var blinkers := false       # whether the pulsing pictures (type 28) are drawn: only where the code knows them
 var _anchored: Array = []   # [node, anchor, canvas x, canvas width]
 
 
@@ -100,7 +122,8 @@ static func setup(g: Object, text_locale: String) -> void:
 ## The dialog `name` built (null when the game has none). `root`: the path of the control to build
 ## from (its own dialog's root when ""). `skip`: names of controls left out (what the game offers and
 ## the engine does not); a stack panel closes up over them.
-static func build(name: String, root := "", skip: Array = []) -> Control:
+## `with_blinkers`: its pulsing and turning pictures too (most are signs of something new, shown by code).
+static func build(name: String, root := "", skip: Array = [], with_blinkers := false) -> Control:
 	var d := _dialog(name)
 	if d.is_empty():
 		return null
@@ -116,6 +139,7 @@ static func build(name: String, root := "", skip: Array = []) -> Control:
 			return null
 	var dlg: Control = load("res://viewer/ui_dialog.gd").new()
 	dlg.dialog = name
+	dlg.blinkers = with_blinkers
 	for s: String in skip:
 		dlg.skipped[s.to_lower()] = true
 	dlg._make_tree(top)
@@ -237,6 +261,105 @@ func _make_tree(top: Dictionary) -> void:
 	_make(dialog, top, {}, root_box, Rect2(Vector2.ZERO, CANVAS), "", side, true)
 
 
+## The storyboards that move a control: each binding names a track, "^dialog.Board.Track".
+func _bind(source: String, node: Control, animation: Dictionary, offset: Vector2) -> void:
+	for b: Dictionary in animation.get("bindings", []):
+		var path := String(b["animation"]).trim_prefix("^")
+		var cut := path.rfind(".")
+		var board: Dictionary = (_dialog(source)["by_path"] as Dictionary).get(path.left(cut).to_lower(), {})
+		if cut < 0 or not board.has("animation"):
+			continue
+		var all: Dictionary = board["animation"]
+		for t: Dictionary in all["tracks"]:
+			if String(t["name"]) != path.substr(cut + 1):
+				continue
+			var kind: Array = all[["ints", "floats", "points"][clampi(int(t["type"]), 0, 2)]]
+			var keys := kind.slice(maxi(int(t["first"]), 0), mini(int(t["last"]), kind.size())).filter(func(k: Array) -> bool:
+				return is_finite(float(k[0])))
+			if keys.is_empty():
+				break
+			var name := String(board["name"]).to_lower()
+			if not boards.has(name):
+				boards[name] = {"length": float((board["attributes"]["floats"] as Dictionary).get(A_LENGTH, 0.0)), "moves": []}
+			(boards[name]["moves"] as Array).append([node, int(b["property"]), float(b["scale"]), keys, offset])
+			break
+
+
+## Plays a storyboard of the dialog's from its start (`loop`: over and over, until stop()); `done` is called at its
+## end. False when the dialog has none of that name.
+func play(board: String, loop := false, done := Callable()) -> bool:
+	var name := board.to_lower()
+	if not boards.has(name):
+		return false
+	playing[name] = {"t": 0.0, "loop": loop, "done": done}
+	_pose(name, 0.0)
+	set_process(true)
+	return true
+
+
+func stop(board: String) -> void:
+	playing.erase(board.to_lower())
+
+
+## A storyboard's controls as they are at `at` of its length (0..1).
+func _pose(board: String, at: float) -> void:
+	for m: Array in boards[board]["moves"]:
+		var node: Control = m[0]
+		if not is_instance_valid(node):
+			continue
+		var v: Variant = keyed(m[3], at)
+		var s: float = m[2]
+		var offset: Vector2 = m[4]
+		match int(m[1]):
+			P_LEFT: node.position.x = offset.x + float(v) * s
+			P_TOP: node.position.y = offset.y + float(v) * s
+			P_WIDTH: node.size.x = float(v) * s
+			P_HEIGHT: node.size.y = float(v) * s
+			P_PLACE: node.position = offset + (v as Vector2) * s
+			P_SIZE: node.size = (v as Vector2) * s
+			P_ALPHA: node.modulate.a = clampf(float(v) / 255.0, 0.0, 1.0)
+
+
+## The value of a track's keys [[time, value], ...] at `at`: straight from key to key, the ends held.
+static func keyed(keys: Array, at: float) -> Variant:
+	for i in keys.size():
+		if at < float(keys[i][0]):
+			if i == 0:
+				break
+			var a: Array = keys[i - 1]
+			var b: Array = keys[i]
+			var f := (at - float(a[0])) / maxf(float(b[0]) - float(a[0]), 0.000001)
+			if a[1] is Vector2:
+				return (a[1] as Vector2).lerp(b[1], f)
+			return lerpf(float(a[1]), float(b[1]), f)
+	return keys[0][1] if at < float(keys[0][0]) else keys[-1][1]
+
+
+func _process(delta: float) -> void:
+	for name: String in playing.keys():
+		var p: Dictionary = playing[name]
+		var length: float = maxf(float(boards[name]["length"]), 0.001)
+		p["t"] = float(p["t"]) + delta
+		var over: bool = float(p["t"]) >= length
+		if over and bool(p["loop"]):
+			p["t"] = fmod(float(p["t"]), length)
+			over = false
+		_pose(name, 1.0 if over else float(p["t"]) / length)
+		if over:
+			playing.erase(name)
+			if (p["done"] as Callable).is_valid():
+				(p["done"] as Callable).call()
+	var now := Time.get_ticks_msec() / 1000.0
+	for b: Array in blinking:
+		var node: Control = b[0]
+		if not is_instance_valid(node) or not node.is_visible_in_tree():
+			continue
+		node.modulate.a = lerpf(float(b[1]), 1.0, 0.5 + 0.5 * cos(now * TAU * float(b[3])))
+		node.rotation = deg_to_rad(fmod(now * float(b[2]), 360.0))
+	if playing.is_empty() and blinking.is_empty():
+		set_process(false)
+
+
 ## Which side an anchor keeps a control on: left, right, or the middle (centred and stretched ones).
 static func _side(anchor: String) -> String:
 	return anchor if anchor in ["left", "right"] else "center"
@@ -250,7 +373,7 @@ func _make(source: String, c: Dictionary, specs: Dictionary, parent: Control, bo
 	var a := _attributes(c, specs)
 	var full := (path + "." if not path.is_empty() else "") + String(c["name"]).to_lower()
 	var type := int(c["type"])
-	if not top and (String(a.get(A_TEMPLATE, "")) == "1" or type in [T_STORYBOARD, T_BLINKER] \
+	if not top and (String(a.get(A_TEMPLATE, "")) == "1" or type == T_STORYBOARD or type == T_BLINKER and not blinkers \
 			or skipped.has(String(c["name"]).to_lower())):
 		return Rect2()
 	var size := Vector2(float(a.get(A_W, box.size.x)), float(a.get(A_H, box.size.y)))
@@ -283,6 +406,13 @@ func _make(source: String, c: Dictionary, specs: Dictionary, parent: Control, bo
 	if a.has(A_ALPHA):
 		node.modulate.a = float(a[A_ALPHA]) / 255.0
 	parent.add_child(node)
+	if c.has("animation"):
+		_bind(source, node, c["animation"], box.position - _origin(parent))
+	if type == T_BLINKER:
+		node.pivot_offset = size / 2.0
+		blinking.append([node, float(a.get(A_BLINK_LOW, 0.0)) if int(a.get(A_BLINKS, 1)) != 0 else 1.0,
+				float(a.get(A_BLINK_TURN, 0.0)), float(a.get(A_BLINK_RATE, BLINK_RATE))])
+		set_process(true)
 	var anchor := String(a.get(A_ANCHOR, "")).to_lower()
 	var mine := side if anchor.is_empty() else _side(anchor)
 	if mine != side or (anchor == "stretch" and a.has(A_IMAGE)):
@@ -411,6 +541,8 @@ func _node_for(type: int, a: Dictionary) -> Control:
 				r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 				r.stretch_mode = TextureRect.STRETCH_SCALE
 				r.flip_h = int(a.get(A_MIRROR_X, 0)) == 1
+				if String(a.get(A_SHADER, "")) == "sprite_masked":
+					r.material = _masked(r.texture as AtlasTexture, frame(String(a.get(A_MASK, ""))))
 				node = r
 			else:
 				node = Control.new()
@@ -420,6 +552,21 @@ func _node_for(type: int, a: Dictionary) -> Control:
 		var n := node
 		(node as TextureButton).pressed.connect(func() -> void: clicked.emit(String(n.name)))
 	return node
+
+
+## The picture `own` cut by the shape of `mask` (ui_masked.gdshader); null without both.
+static func _masked(own: AtlasTexture, mask: AtlasTexture) -> ShaderMaterial:
+	if own == null or mask == null or own.atlas == null or mask.atlas == null:
+		return null
+	var m := ShaderMaterial.new()
+	m.shader = preload("res://viewer/ui_masked.gdshader")
+	var place := func(t: AtlasTexture) -> Vector4:
+		var s := Vector2(t.atlas.get_width(), t.atlas.get_height())
+		return Vector4(t.region.position.x / s.x, t.region.position.y / s.y, t.region.size.x / s.x, t.region.size.y / s.y)
+	m.set_shader_parameter("mask", mask.atlas)
+	m.set_shader_parameter("own_place", place.call(own))
+	m.set_shader_parameter("mask_place", place.call(mask))
+	return m
 
 
 ## A text, or a button's (`centred`: placed in the middle when the dialog does not say: ours).

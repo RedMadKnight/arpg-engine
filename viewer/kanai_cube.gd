@@ -66,6 +66,8 @@ var box: VBoxContainer
 var picked := {}          # recipe index -> the carried item chosen for its main ingredient
 var picked_more := {}     # recipe index -> {ingredient kind: the carried item chosen} (its other kinds)
 var note: Label
+var window: Control = null  # the game's own windows (cube_window.gd), null: the plain list below
+const CubeWindow := preload("res://viewer/cube_window.gd")
 
 
 # --- the account's cube ---
@@ -184,6 +186,18 @@ func open_cube() -> void:
 		if g != null:
 			recipes = (g.call("balance_info", "GameBalance" + char(92) + "TransmuteRecipes.gam") as Dictionary).get("transmute", [])
 	visible = true
+	if window == null:
+		window = CubeWindow.make(self)
+		if window != null:
+			add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+			custom_minimum_size = Vector2.ZERO
+			set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			mouse_filter = Control.MOUSE_FILTER_IGNORE
+			(box.get_parent() as Control).visible = false
+			add_child(window)
+	if window != null:
+		window.said = ""
+		window.shown_slot = -1
 	refresh()
 
 
@@ -197,18 +211,24 @@ func _hardcore() -> bool:
 
 ## A recipe's title in the chosen language (KanaisRecipes.stl), else ours.
 func _recipe_title(action: int) -> String:
-	var g: Object = main.call("_native_game")
 	var ours := String(ACTION_NAMES.get(action, "?"))
+	var t := title_in_language(ACTION_TITLES[action]) if ACTION_TITLES.has(action) else ""
+	return t if not t.is_empty() else ours
+
+
+## A text of KanaisRecipes.stl by its English words, in the chosen language; "" when the list has none.
+func title_in_language(english: String) -> String:
+	var g: Object = main.call("_native_game")
 	var base := "StringList" + char(92) + "KanaisRecipes.stl|"
-	if g == null or not ACTION_TITLES.has(action) or not g.call("has", base + "enUS"):
-		return ours
+	if g == null or not g.call("has", base + "enUS"):
+		return ""
 	var en: Dictionary = g.call("string_list", base + "enUS")
 	var want := String(main.get("name_locale"))
 	var here: Dictionary = g.call("string_list", base + want) if g.call("has", base + want) else en
 	for k: Variant in en:
-		if String(en[k]) == ACTION_TITLES[action]:
+		if String(en[k]) == english:
 			return String(here.get(k, en[k]))
-	return ours
+	return ""
 
 
 func _cube_word(i: int, fallback: String) -> String:
@@ -224,6 +244,9 @@ func _cube_word(i: int, fallback: String) -> String:
 
 func refresh() -> void:
 	if not visible:
+		return
+	if window != null:
+		window.refresh()
 		return
 	for c in box.get_children():
 		c.queue_free()
@@ -382,7 +405,7 @@ func candidates(kind: int) -> Array:
 		var legendary: bool = loot.call("is_legendary", it) and not LegendaryGemsLib.is_legendary_gem(it)
 		match kind:
 			2: return legendary and not it.has("unidentified")
-			3: return legendary and power_of(it) != -1 and not it.has("unidentified")
+			3: return legendary and loot.call("wearable", it) and power_of(it) != -1 and not it.has("unidentified")
 			4: return int(it.get("quality", 0)) == 2 and loot.call("wearable", it)
 			5: return int(it.get("set", -1)) not in [-1, 0]
 			7: return loot.call("wearable", it) and int(it.get("required_level", 0)) > 0 and int(it.get("no_level", 0)) == 0

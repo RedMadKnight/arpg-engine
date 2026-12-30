@@ -568,7 +568,30 @@ func _apply_view_args() -> void:
 	camera._apply()
 
 
+## The things that hover (portals, a healing well's water): each goes up and down by its actor's Bob Magnitude
+## about its Bob Offset above where it stands, Bob Angular Velocity radians a tick, and turns by its Angular
+## Velocity (radians a tick).
+const TAG_ANGULAR_VELOCITY := 0x10040
+const TAG_BOB_VELOCITY := 0x10041
+const TAG_BOB_MAGNITUDE := 0x10042
+const TAG_BOB_OFFSET := 0x10043
+var bobbing: Array = []  # [piece, its own transform]
+
+
+func _bob_tick() -> void:
+	var t := _now() * 60.0
+	for b: Array in bobbing:
+		if not is_instance_valid(b[0]) or not (b[0] as Node3D).visible:
+			continue
+		var piece: Node3D = b[0]
+		var at: Transform3D = b[1]
+		var up := own_tag(piece, TAG_BOB_OFFSET) + own_tag(piece, TAG_BOB_MAGNITUDE) * sin(fmod(t * own_tag(piece, TAG_BOB_VELOCITY), TAU))
+		piece.transform = Transform3D(at.basis.rotated(Vector3(0, 0, 1), fmod(t * own_tag(piece, TAG_ANGULAR_VELOCITY), TAU)),
+				at.origin + Vector3(0, 0, up))
+
+
 func _process(_delta: float) -> void:
+	_bob_tick()
 	_check_range_portals(_delta)
 	_dot_tick()
 	_float_tick(_delta)
@@ -797,6 +820,7 @@ func _show_mesh(handle: int) -> void:
 
 func _clear_model() -> void:
 	gold_from = Vector3.INF
+	bobbing.clear()
 	if scripting != null:
 		if bool(scripting.get("companions_known")):
 			scripting.call("remember_people")
@@ -1694,6 +1718,9 @@ func _show_native_world(name: String) -> void:
 			piece.set_meta("team", team_index)
 		add_named(root, piece)  # its actor's name; the second and later ones numbered (Name2)
 		entry["piece"] = piece
+		if own_tag(piece, TAG_BOB_MAGNITUDE) > 0.0 or own_tag(piece, TAG_ANGULAR_VELOCITY) != 0.0:
+			bobbing.append([piece, piece.transform])
+			piece.set_meta("rest_at", piece.position)
 		if actor_apps[actor][4] and not own_size and not _rank(piece).is_empty():
 			skin_overlays.ranked(piece)
 		if own_size and actor_apps[actor][4]:
@@ -7707,7 +7734,7 @@ func _launch_missile(missile: Dictionary, damage: float, kind: String, power: St
 			var d := c - p0
 			if not breaks and d.length() < size and d.dot(dir) < 0.0:
 				continue  # shot away from a big one it stands at
-			if _off_segment(d, dir, b - a) <= size:
+			if _off_segment(d, dir, b - a) <= size and own_tag(piece, TAG_MISSILES_IGNORED) == 0.0:
 				met.append([clampf(d.dot(dir), 0.0, b - a) + a, piece])
 		met.sort_custom(func(x: Array, y: Array) -> bool: return float(x[0]) < float(y[0]))
 		for e: Array in met:
@@ -17025,6 +17052,82 @@ func gizmo_text(label: int) -> String:
 	return plain_text(String((bar_lists["Gizmos"] as Dictionary).get(label, "")))
 
 
+## A thing the hero may not use yet (actor tags Gizmo Lock): it asks for an item of his (so many of it, taken
+## when used if the tag says so), or is locked till a script opens it. Ours: a key that is in no item table (the
+## beta's) locks nothing, nor does one lock a door in Adventure Mode, where no quest gives it.
+const TAG_LOCKED := 0x1030C
+const TAG_KEY_COUNT := 0x10368
+const TAG_KEY := 0x10369
+const TAG_KEY_TAKEN := 0x10370
+const TAG_LOCKED_MESSAGE := 0x10372
+const WARN_LOCKED := 0x10236
+
+
+func _keys_of(piece: Node3D) -> Array:
+	var key := int(own_tag(piece, TAG_KEY)) & 0xFFFFFFFF
+	return carried.filter(func(e: Dictionary) -> bool: return int(e["item"].get("gbid", 0)) & 0xFFFFFFFF == key)
+
+
+func _item_locked(piece: Node3D) -> bool:
+	if piece.get_meta("opened", false) or piece.get_meta("looted", false) or (quests.flags as Dictionary).has(_unlocked_flag(piece)):
+		return false
+	if own_tag(piece, TAG_LOCKED) > 0.0:
+		return true
+	var key := int(own_tag(piece, TAG_KEY)) & 0xFFFFFFFF
+	if key in [0, 0xFFFFFFFF] or loot == null or adventure_mode and _is_door(piece):
+		return false
+	if not (loot.get("items") as Array).any(func(row: Dictionary) -> bool: return int(row.get("gbid", 0)) & 0xFFFFFFFF == key):
+		return false
+	var held := 0
+	for e: Dictionary in _keys_of(piece):
+		held += maxi(int(e.get("count", 1)), 1)
+	var asked := maxi(int(own_tag(piece, TAG_KEY_COUNT)), 1)
+	return held < asked and not (asked == 1 and bool(scripting.call("_quest_item_had", key)))
+
+
+## A lock once opened (by its key or a script) stays so, the thing shut again or the game loaded: kept with the
+## quests' flags.
+func _unlocked_flag(piece: Node3D) -> String:
+	return "unlocked:" + _thing_key(piece)
+
+
+func _unlock(piece: Node3D) -> void:
+	if own_tag(piece, TAG_LOCKED) > 0.0 or int(own_tag(piece, TAG_KEY)) not in [0, -1]:
+		for one: Node3D in _twins(piece) + [piece]:
+			quests.flags[_unlocked_flag(one)] = true
+
+
+func _say_locked(piece: Node3D) -> void:
+	var g := _native_game()
+	var label := int(own_tag(piece, TAG_LOCKED_MESSAGE)) & 0xFFFFFFFF
+	if g != null and label not in [0, 0xFFFFFFFF]:
+		if not bar_lists.has("Errors"):
+			bar_lists["Errors"] = ElitesLib._list(g, "Errors", name_locale)
+		var list: Dictionary = bar_lists["Errors"]
+		var text := plain_text(String(list.get(label, list.get(label - 0x100000000, ""))))
+		if not text.is_empty():
+			_status(text)
+	if label not in [0, 0xFFFFFFFF] or own_tag(piece, TAG_LOCKED) > 0.0 or _item_locked(piece):
+		warn(WARN_LOCKED)
+
+
+func _take_key(piece: Node3D) -> void:
+	if int(own_tag(piece, TAG_KEY)) in [0, -1] or piece.get_meta("opened", false) or (quests.flags as Dictionary).has(_unlocked_flag(piece)):
+		return
+	_unlock(piece)
+	if own_tag(piece, TAG_KEY_TAKEN) == 0.0:
+		return
+	var left := maxi(int(own_tag(piece, TAG_KEY_COUNT)), 1)
+	for e: Dictionary in _keys_of(piece):
+		var taken := mini(left, int(e.get("count", 1)))
+		left -= taken
+		e["count"] = int(e.get("count", 1)) - taken
+		if int(e["count"]) <= 0:
+			carried.erase(e)
+	if inventory_panel != null:
+		inventory_panel.call("refresh")
+
+
 func _spawn_condition_met(g: Object, handle: int) -> bool:
 	if handle <= 0:
 		return true
@@ -18941,7 +19044,8 @@ func _step_hero_pets(delta: float) -> void:
 
 
 func _pet_target_ok(t: Variant) -> bool:
-	return is_instance_valid(t) and not (t as Node3D).get_meta("dead", false) and _target_foe(t as Node3D)
+	return is_instance_valid(t) and not (t as Node3D).get_meta("dead", false) and _target_foe(t as Node3D) \
+			and not ai_ignores(t as Node3D)
 
 
 ## A pet's AI target style (see above): its monster file's eAITargetStyleNormal (a pet has no elite
@@ -18966,7 +19070,7 @@ func _pet_target(e: Dictionary) -> Node3D:
 	var best_score := INF
 	for foe: Node3D in world_actors:
 		if not is_instance_valid(foe) or foe == piece or not foe.get_meta("creature", false) or not foe.visible \
-				or foe.get_meta("dead", false) or absf(foe.position.z - piece.position.z) > 12.0 or not _target_foe(foe):
+				or foe.get_meta("dead", false) or absf(foe.position.z - piece.position.z) > 12.0 or not _target_foe(foe) or ai_ignores(foe):
 			continue
 		var to_pet := _flat_distance(foe.position, piece.position)
 		var to_owner := _flat_distance(foe.position, walker.position)
@@ -19081,16 +19185,16 @@ func _summon_skill(g: Object, power: String) -> bool:
 	return made > 0
 
 
-## Healers: the actors tagged 0x70003 (Brother Malachi in New Tristram, the keep's, Caldeum's and
-## Westmarch's priests). Spoken to, they give the hero's life back in full (the tag's meaning and the
-## healing are our reading).
-const TAG_HEALER := 0x70003
+## Healers: the actors whose Minimap Icon is the healer's (Brother Malachi in New Tristram, the keep's,
+## Caldeum's and Westmarch's priests). Spoken to, they give the hero's life back in full (the healing is
+## our reading).
+const HEALER_ICON := "Marker_Healer"
 
 
 func _heal_by(piece: Node3D) -> bool:
 	var g := _native_game()
-	if g == null or hero_dead or not ((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary) \
-			.get("tags", {}) as Dictionary).has(TAG_HEALER):
+	if g == null or hero_dead or String(g.call("sno_name", 44, int(((g.call("actor_info", String(piece.get_meta("actor", ""))) \
+			as Dictionary).get("sno_tags", {}) as Dictionary).get(0x70000, -1)))) != HEALER_ICON:
 		return false
 	life = life_max
 	_status(("%s: %d / %d" % [_creature_name(piece), int(life), int(life_max)]).trim_prefix(": "))
@@ -20895,6 +20999,9 @@ func _arrive_to_use() -> void:
 	if piece.has_meta("hero_portal"):  # the hero's town portal: to the town, or back and closed
 		_through_town_portal(piece)
 		return
+	if not piece.has_meta("script_id") and _item_locked(piece):  # (a scripted one: its script is asked first, it may give the key)
+		_say_locked(piece)
+		return
 	if operate.begins(piece):
 		return  # used when its animation or its time is done
 	_use_now(piece)
@@ -20948,7 +21055,12 @@ func _use_now(piece: Node3D) -> void:
 			_viewer_status("%s has nothing to say" % _creature_name(piece))
 		return
 	if scripting.get("g") != null and not bool(scripting.call("may_operate", piece)):
+		_say_locked(piece)
 		return  # a script says no
+	if _item_locked(piece):
+		_say_locked(piece)
+		return
+	_take_key(piece)
 	if _gizmo_of(piece) == GIZMO_STASH and stash_panel != null:  # the stash: opened, every time
 		var opening := _use_item(piece)
 		if not opening.is_empty():  # its opening, when its actor has one
@@ -21138,7 +21250,7 @@ var used_things := {}
 
 
 func _thing_key(piece: Node3D) -> String:
-	var p := piece.position
+	var p: Vector3 = piece.get_meta("rest_at", piece.position)  # (one that hovers: where it stands)
 	return "%s|%s|%d,%d,%d" % [String(current_hero.get("world", "")), String(piece.get_meta("actor", "")),
 			roundi(p.x), roundi(p.y), roundi(p.z)]
 
@@ -22241,6 +22353,7 @@ func _conversation_boss(encounter: String) -> void:
 func operate_scripted(piece: Node3D) -> void:
 	if _gizmo_of(piece) == GIZMO_ACT_TRANSITION:  # the act change, as when the hero operates it
 		_act_object_used()
+	_unlock(piece)
 	if _is_door(piece) and piece.get_meta("opened", false):
 		if piece.get_meta("opened_before", false):
 			for one: Node3D in _twins(piece) + [piece]:
@@ -23472,7 +23585,7 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 		var d := foe.position - piece.position  # where it stands first
 		if absf(d.z) > 12.0 or Vector2(d.x, d.y).length() >= near:
 			continue
-		if foe == piece or not foe.get_meta("creature", false) or not foe.visible or not _target_foe(foe) \
+		if foe == piece or not foe.get_meta("creature", false) or not foe.visible or not _target_foe(foe) or ai_ignores(foe) \
 				or float(foe.get_meta("life", 1.0)) <= 0.0 or foe.get_meta("dead", false):
 			continue
 		if around != Vector3.INF and _flat_distance(foe.position, around) > COMPANION_REACH:
@@ -24745,7 +24858,7 @@ func _step_guards(delta: float) -> void:
 			looked = true
 			for foe: Node3D in world_actors:  # walking or not (a guard aims only when ready to shoot)
 				if foe.visible and foe.position.distance_squared_to(centre) <= foe_reach2 \
-						and foe.get_meta("creature", false) and _target_foe(foe):
+						and foe.get_meta("creature", false) and _target_foe(foe) and not ai_ignores(foe):
 					foes.append(foe)
 		var best: Node3D = null
 		var near := GUARD_REACH
@@ -25305,13 +25418,13 @@ func _is_charmed(piece: Node3D) -> bool:
 func _enemy_holds(w: Dictionary, piece: Node3D) -> bool:
 	if piece.has_meta("enemy"):
 		var e: Variant = piece.get_meta("enemy")
-		if not is_instance_valid(e) or not _enemy_alive(e as Node3D):
+		if not is_instance_valid(e) or not _enemy_alive(e as Node3D) or e != walker and ai_ignores(e as Node3D):
 			return false
 	if bool(w.get("charm_seen", false)) != _is_charmed(piece):
 		return false
 	if float(piece.get_meta("taunt_until", -INF)) > _now() and piece.has_meta("taunter"):
 		var taunter: Variant = piece.get_meta("taunter")
-		if is_instance_valid(taunter) and _enemy_alive(taunter as Node3D) \
+		if is_instance_valid(taunter) and _enemy_alive(taunter as Node3D) and (taunter == walker or not ai_ignores(taunter as Node3D)) \
 				and not (piece.has_meta("enemy") and is_same(piece.get_meta("enemy"), taunter)):
 			return false
 	return true
@@ -25332,6 +25445,34 @@ func is_hero_ally(p: Node3D) -> bool:
 
 
 ## The hero's pets and follower that monsters may fight.
+## An actor's own tag (its file's number for it), 0 without one; kept per actor and tag.
+var own_tags := {}
+func own_tag(piece: Node3D, tag: int) -> float:
+	var actor := String(piece.get_meta("actor", ""))
+	if actor.is_empty():
+		return 0.0
+	var key := "%s|%x" % [actor, tag]
+	if not own_tags.has(key):
+		var g := _native_game()
+		if g == null:
+			return 0.0
+		own_tags[key] = float((g.call("actor_info", actor) as Dictionary).get("tags", {}).get(tag, 0.0)) if g.call("has", actor) else 0.0
+	return float(own_tags[key])
+
+
+const TAG_AI_IGNORED := 0x10180         # Cannot Be Targeted By AI (a script's call sets the same)
+const TAG_MISSILES_IGNORED := 0x10118   # Ignores Projectiles
+const TAG_NEVER_CLOSE := 0x1012D        # Never Close While Attacking
+const TAG_NEVER_TURN_COOLING := 0x1014D  # Never Turn During Cooldown
+const TAG_ATTACHMENT_SCALE := 0x1000A   # Attachment Scale Factor (default 1)
+
+
+## Whether those with a brain never take an actor for a target (_opis_npc_invulnerable 4); the hero may, and an
+## area still finds it.
+func ai_ignores(piece: Node3D) -> bool:
+	return bool(piece.get_meta("ai_ignored")) if piece.has_meta("ai_ignored") else own_tag(piece, TAG_AI_IGNORED) > 0.0
+
+
 func _hero_allies() -> Array:
 	var out: Array = []
 	for e: Dictionary in hero_pets:
@@ -25378,7 +25519,7 @@ func _choose_enemy(w: Dictionary, piece: Node3D, hero_on: bool, reach: float) ->
 	w["charm_seen"] = _is_charmed(piece)
 	var taunter: Variant = (piece.get_meta("taunter") if piece.has_meta("taunter") else null)
 	if float(piece.get_meta("taunt_until", -INF)) > now and taunter != null and is_instance_valid(taunter) \
-			and _enemy_alive(taunter as Node3D):
+			and _enemy_alive(taunter as Node3D) and (taunter == walker or not ai_ignores(taunter as Node3D)):
 		piece.set_meta("enemy", taunter)
 		return true
 	var current: Variant = (piece.get_meta("enemy") if piece.has_meta("enemy") else null)
@@ -25388,17 +25529,17 @@ func _choose_enemy(w: Dictionary, piece: Node3D, hero_on: bool, reach: float) ->
 	if bool(w["charm_seen"]):
 		for o: Node3D in world_actors:
 			if is_instance_valid(o) and o != piece and o.get_meta("creature", false) and o.visible and not o.get_meta("dead", false) \
-					and not o.has_meta("hero_pet") and o != follower_piece and _foe(o) and not _is_charmed(o) \
+					and not ai_ignores(o) and not o.has_meta("hero_pet") and o != follower_piece and _foe(o) and not _is_charmed(o) \
 					and _flat_distance(o.position, piece.position) <= reach:
 				candidates.append(o)
 	else:
 		if hero_on:
 			candidates.append(walker)
 		for a: Node3D in _hero_allies():
-			if _flat_distance(a.position, piece.position) <= reach and absf(a.position.z - piece.position.z) < 12.0:
+			if _flat_distance(a.position, piece.position) <= reach and absf(a.position.z - piece.position.z) < 12.0 and not ai_ignores(a):
 				candidates.append(a)
 		for o: Node3D in (world_actors if charmed_last > _now() else []):
-			if is_instance_valid(o) and o != piece and _is_charmed(o) and not o.get_meta("dead", false) and o.visible \
+			if is_instance_valid(o) and o != piece and _is_charmed(o) and not o.get_meta("dead", false) and o.visible and not ai_ignores(o) \
 					and _flat_distance(o.position, piece.position) <= reach:
 				candidates.append(o)
 	var closest := _monster_target_style(piece) == PET_STYLE_CLOSEST
@@ -25882,12 +26023,15 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 	var reach := _monster_reach(piece, power, shot)
 	var times := _monster_times(piece)
 	var now := _now()
+	var may_turn := now >= maxf(float(w.get("power_ready", -INF)), float(w.get("acting_until", -INF))) \
+			or own_tag(piece, TAG_NEVER_TURN_COOLING) == 0.0
 	# an unlimited power is used from where it stands, but a hero out of sight is still walked at
 	if in_place or Vector2(to_hero.x, to_hero.y).length() <= reach and (not is_inf(reach) or foe != walker or _in_sight(piece)):
 		if not (w["path"] as PackedVector3Array).is_empty():
 			w["path"] = PackedVector3Array()
 			player.play(&"idle", BLEND_TIME)
-		_turn_to(piece, atan2(to_hero.y, to_hero.x))
+		if may_turn:
+			_turn_to(piece, atan2(to_hero.y, to_hero.x))
 		var spec := _power_spec(power)
 		if w.get("closed_in", false):
 			w["closed_in"] = false
@@ -25961,9 +26105,17 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 		if not (w["path"] as PackedVector3Array).is_empty():
 			w["path"] = PackedVector3Array()
 			player.play(&"idle", BLEND_TIME)
-		_turn_to(piece, atan2(to_hero.y, to_hero.x))
+		if may_turn:
+			_turn_to(piece, atan2(to_hero.y, to_hero.x))
 		return
-	w["closed_in"] = true
+	w["closed_in"] = true  # (its warm-up is due once in reach)
+	if own_tag(piece, TAG_NEVER_CLOSE) > 0.0:  # it waits where it stands for one to come in reach
+		if not (w["path"] as PackedVector3Array).is_empty():
+			w["path"] = PackedVector3Array()
+			player.play(&"idle", BLEND_TIME)
+		if may_turn:
+			_turn_to(piece, atan2(to_hero.y, to_hero.x))
+		return
 	_chase(w, piece, player, delta, &"run")  # closing in for a power: a run (braki2 116), styled (192)
 
 

@@ -2006,7 +2006,8 @@ func _meet(id: float, pr: Dictionary, a: Vector3, b: Vector3) -> void:
 		if d.dot(seg) < 0.0 and d.length() < size and _is_foe(p):
 			return false  # shot away from a big one it stands at
 		var u := clampf(d.dot(seg) / len2, 0.0, 1.0) if len2 > 0.0 else 0.0
-		return (d - seg * u).length() <= size + PROJECTILE_RADIUS, a, seg.length() + PROJECTILE_RADIUS):
+		return (d - seg * u).length() <= size + PROJECTILE_RADIUS \
+				and (p == main.walker or float(main.call("own_tag", p, main.TAG_MISSILES_IGNORED)) == 0.0), a, seg.length() + PROJECTILE_RADIUS):
 		if not (pr["hit"] as Array).has(t) and t != float(inst.get("skip", inst.get("owner", HERO))) \
 				and (not pr.has("only") or t == float(pr["only"])):
 			met.append(t)

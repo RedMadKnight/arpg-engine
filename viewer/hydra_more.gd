@@ -663,7 +663,8 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			if not on:
 				main.call("quest_actor", piece, false)
 			var had: Variant = piece.get_meta("map_icon") if piece.has_meta("map_icon") else null
-			piece.set_meta("map_icon", (had if had is String else MinimapLib.DESTINATION) if on else false)
+			var own := String(map.call("_icon_now", String(piece.get_meta("actor", "")), piece))
+			piece.set_meta("map_icon", (had if had is String else own if not own.is_empty() else MinimapLib.DESTINATION) if on else false)
 			map.call("icons_changed")
 		elif what is float and actors.has(what):
 			map.call("set_mark", String(actors[what]["name"]), on)

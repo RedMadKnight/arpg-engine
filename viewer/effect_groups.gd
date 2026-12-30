@@ -592,15 +592,26 @@ func _actor(g: Object, file: String, item: Dictionary, piece: Node3D, app: Strin
 		return null  # as a particle: none on a hardpoint its appearance lacks
 	var world: Node3D = main.walker.get_parent()
 	var hash := int(item.get("hardpoint", 0))
-	var own := 1.0 if bool(item.get("ignore_owner_scale", false)) else _scale_in(world, piece)
-	var at := world.global_transform.affine_inverse() * (main.call("_hardpoint_now", g, piece, app, hash) as Transform3D)
 	var spawned := int(item.get("trigger", 0)) == TRIGGER_SPAWN
+	var by := 1.0 if spawned else _attachment_scale(piece, hash)  # (only what is attached)
+	var own := 1.0 if bool(item.get("ignore_owner_scale", false)) else _scale_in(world, piece) * by
+	var at := world.global_transform.affine_inverse() * (main.call("_hardpoint_now", g, piece, app, hash) as Transform3D)
 	var node: Node3D = main.call("effect_at", file, at.origin, 0.0, 1.0, false, true, null if spawned else piece,
 			size * own, at.basis.orthonormalized())
 	if node != null and not spawned:  # it stands in the world, not in its owner: no part of its body to light or break
-		following.append([node, main.call("_hardpoint_follower", g, piece, app, hash), piece, size,
+		following.append([node, main.call("_hardpoint_follower", g, piece, app, hash), piece, size * (1.0 if bool(item.get("ignore_owner_scale", false)) else by),
 				bool(item.get("ignore_owner_scale", false))])
 	return node
+
+
+## The Attachment Scale Factor (actor tag 0x1000A) of whom an effect's actor is put on: not at the shoulders'
+## and the helm's hardpoints (_opis_buff_attach C2).
+const UNSCALED_HARDPOINTS := [0x4309CE7C, 0x68EB36EF, 0x51DC501D]
+func _attachment_scale(piece: Node3D, hardpoint: int) -> float:
+	if (hardpoint & 0xFFFFFFFF) in UNSCALED_HARDPOINTS:
+		return 1.0
+	var by := float(main.call("own_tag", piece, main.TAG_ATTACHMENT_SCALE))
+	return by if by > 0.0 else 1.0
 
 
 static func _scale_in(world: Node3D, piece: Node3D) -> float:

@@ -350,6 +350,55 @@ static func _level_number(world: String) -> int:
 	return int(m.get_string(1)) if m != null else -1
 
 
+## How an actor's icon is shown (its actor tags, group Actor Minimap): the icon (another in Adventure Mode, and
+## one once it is used up), whether it is on without a script, the quest range it is shown in, whether only an
+## explored place shows it, how near the hero must come to find it, from how near and how far it is shown, and
+## whether an arrow at the edge leads to it.
+const TAG_ACTOR_ACTIVE := 0x70001
+const TAG_ACTOR_NO_ARROW := 0x70002
+const TAG_ACTOR_FOW := 0x70003
+const TAG_ACTOR_MAX := 0x70004
+const TAG_ACTOR_MIN := 0x70005
+const TAG_ACTOR_RANGE := 0x70006
+const TAG_ACTOR_FOUND := 0x70008
+const TAG_ACTOR_OPEN_WORLD := 0x7000B
+const TAG_ACTOR_USED := 0x7000C
+const NO_ICON := "Textures\\Marker_Invisible.tex"
+var actor_rules := {}  # actor -> its rules
+
+
+func _rules(actor: String) -> Dictionary:
+	if actor_rules.has(actor):
+		return actor_rules[actor]
+	var g: Object = main.call("_native_game")
+	if g == null or actor.is_empty() or not g.call("has", actor):
+		return {}
+	var info: Dictionary = g.call("actor_info", actor)
+	var tags: Dictionary = info.get("tags", {})
+	var snos: Dictionary = info.get("sno_tags", {})
+	var texture := func(tag: int) -> String:
+		var n := String(g.call("sno_name", 44, int(snos[tag]))) if int(snos.get(tag, -1)) > 0 else ""
+		return "Textures\\" + n + ".tex" if not n.is_empty() else ""
+	var held := String(g.call("sno_name", 58, int(snos[TAG_ACTOR_RANGE]))) if int(snos.get(TAG_ACTOR_RANGE, -1)) > 0 else ""
+	actor_rules[actor] = {"open": texture.call(TAG_ACTOR_OPEN_WORLD), "used": texture.call(TAG_ACTOR_USED),
+			"active": int(tags.get(TAG_ACTOR_ACTIVE, 0)) != 0, "arrow": int(tags.get(TAG_ACTOR_NO_ARROW, 1)) == 0,
+			"fow": int(tags.get(TAG_ACTOR_FOW, 1)) != 0, "max": float(tags.get(TAG_ACTOR_MAX, 0.0)),
+			"min": float(tags.get(TAG_ACTOR_MIN, 0.0)), "found": float(tags.get(TAG_ACTOR_FOUND, 0.0)),
+			"range": "QuestRange\\" + held + ".qsr" if not held.is_empty() else ""}
+	return actor_rules[actor]
+
+
+## An actor's icon now ("" none): Adventure Mode's own first there, the used one once it is used up.
+func _icon_now(actor: String, piece: Variant) -> String:
+	var rules := _rules(actor)
+	if rules.is_empty():
+		return ""
+	if not String(rules["used"]).is_empty() and piece != null and (bool(main.call("_spent", piece)) \
+			or main.get("shrines") != null and bool(main.shrines.call("used_up", piece))):
+		return rules["used"]
+	return String(rules["open"]) if bool(main.adventure_mode) and not String(rules["open"]).is_empty() else _actor_icon(actor)
+
+
 func _actor_icon(actor: String) -> String:
 	if not actor_icons.has(actor):
 		var name := ""
@@ -384,7 +433,8 @@ func _icon_entries() -> Array:
 		icon_entries = all.filter(func(e: Dictionary) -> bool:
 			var piece: Variant = e.get("piece")
 			return (piece != null and is_instance_valid(piece) and (piece as Node3D).has_meta("map_icon")) \
-					or not _actor_icon(String((e["m"] as Dictionary).get("actor", ""))).is_empty())
+					or not _actor_icon(String((e["m"] as Dictionary).get("actor", ""))).is_empty() \
+					or not String(_rules(String((e["m"] as Dictionary).get("actor", ""))).get("open", "")).is_empty())
 	return icon_entries
 
 
@@ -441,13 +491,26 @@ func _draw() -> void:
 		var mine: Variant = (piece as Node3D).get_meta("map_icon") if piece != null and (piece as Node3D).has_meta("map_icon") else null
 		if mine is bool and not mine:  # a script hid it
 			continue
-		var name := String(mine) if mine is String else _actor_icon(String(m.get("actor", "")))
-		if name.is_empty() or (not _range_holds(m) and not mine is String):
+		var rules := _rules(String(m.get("actor", "")))
+		var name := String(mine) if mine is String else _icon_now(String(m.get("actor", "")), piece)
+		if name.is_empty() or name == NO_ICON or (not mine is String and (not _range_holds(m) or not bool(rules.get("active", true)) \
+				or not _range_holds({"quest_range": rules.get("range", "")}))):
 			continue
 		var at: Vector3 = (piece as Node3D).position if piece != null else m["position"]
+		var off := Vector2(at.x, at.y).distance_to(hero)
+		if off < float(rules.get("min", 0.0)) or float(rules.get("max", 0.0)) > 0.0 and off > float(rules["max"]):
+			continue
+		if float(rules.get("found", 0.0)) > 0.0 and off <= float(rules["found"]):
+			e["map_found"] = true
+		if bool(rules.get("fow", true)) and not e.get("map_found", false) and not _explored(at):
+			continue
 		var p: Vector2 = to_map.call(Vector2(at.x, at.y))
-		if inside.call(p) and _explored(at):
-			_draw_icon(_icon(name), p)
+		if not inside.call(p):
+			if not bool(rules.get("arrow", false)):
+				continue
+			var d := p - centre
+			p = centre + d * minf(edge.x / maxf(absf(d.x), 0.001), edge.y / maxf(absf(d.y), 0.001))
+		_draw_icon(_icon(name), p)
 	quest_actors = quest_actors.filter(func(q: Variant) -> bool: return is_instance_valid(q) and q.has_meta("quest_actor"))
 	for q: Node3D in quest_actors:
 		if not q.is_visible_in_tree() or Vector2(q.position.x, q.position.y).distance_to(hero) > QUEST_SEEN:
@@ -529,6 +592,11 @@ func _draw() -> void:
 			continue
 		var p: Vector2 = to_map.call(Vector2(piece.position.x, piece.position.y))
 		if inside.call(p):
+			var actor := String(piece.get_meta("actor", ""))
+			var own := _icon_now(actor, null) if bool(_rules(actor).get("active", false)) else ""
+			if not own.is_empty() and own != NO_ICON:  # a treasure goblin, a boss: its own icon
+				_draw_icon(_icon(own), p)
+				continue
 			var rank := String(main.call("_rank", piece))
 			if rank.is_empty():
 				draw_circle(p, 2.5, FOE)

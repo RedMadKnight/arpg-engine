@@ -3702,7 +3702,7 @@ func _quest_active(q: String) -> bool:
 ## A quest item (its GBID) found or held: one given or picked up (quests' "item:<name>" flags).
 func _quest_item_had(gbid: int) -> bool:
 	for f: String in quests.flags:
-		if f.begins_with("item:") and int(g.call("gbid", f.trim_prefix("item:"))) == gbid:
+		if f.begins_with("item:") and int(g.call("gbid", f.trim_prefix("item:"))) & 0xFFFFFFFF == gbid & 0xFFFFFFFF:
 			return true
 	return false
 

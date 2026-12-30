@@ -78,14 +78,9 @@ func _table(file: String) -> ImageTexture3D:
 	if not tables.has(file):
 		tables[file] = null
 		var slices: Array[Image] = []
-		for z in SIDE:
-			var im: Image = game.call("texture", file, 0, 0, z)
-			if im == null or im.get_width() != SIDE or im.get_height() != SIDE:
-				return null
-			if im.is_compressed():
-				im.decompress()
-			im.convert(Image.FORMAT_RGBA8)
-			slices.append(im)
+		slices.assign(game.call("texture_slices", file))
+		if slices.size() != SIDE or slices[0].get_width() != SIDE or slices[0].get_height() != SIDE:
+			return null
 		var t := ImageTexture3D.new()
 		if t.create(Image.FORMAT_RGBA8, SIDE, SIDE, SIDE, false, slices) == OK:
 			tables[file] = t

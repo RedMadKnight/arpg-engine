@@ -788,6 +788,7 @@ func _clear_model() -> void:
 	if weather != null:
 		weather.call("_no_lights")  # the scene sun back as made, until the next world's weather
 		weather.call("_fog", false, Color.BLACK, Vector2.ZERO)  # and no fog
+		weather.set("has_pending", false)
 	if grading != null:
 		grading.call("show_look", null, [], true)
 	if camera != null:
@@ -4418,7 +4419,7 @@ func _fury_full() -> void:
 	var key := "%s|1" % FURY_POWER
 	var list: Array = skill_buffs.get(key, [])
 	var fresh := list.is_empty()
-	SkillsLib.stack_buff(list, {"source": SKILL_BUFF_SOURCE, "level": 1, "until": _now() + FURY_FULL_SECONDS,
+	SkillsLib.stack_buff(list, {"source": SKILL_BUFF_SOURCE, "level": 1, "until": _now() + FURY_FULL_SECONDS, "start": _now(),
 			"stats": {"skills_damage": bonus}}, SkillsLib.BUFF_STACK_REFRESH, 1)
 	skill_buffs[key] = list
 	if fresh:
@@ -4776,7 +4777,14 @@ func _show_buffs(g: Object) -> void:
 			held.append({"power": key.get_slice("|", 0), "n": int(last["n"]), "from": float(last["start"]), "until": float(last["until"]), "count": list.size()})
 	for key: String in skill_buffs:
 		if not live.has(key + tail):
-			held.append({"power": key.get_slice("|", 0), "n": int(key.get_slice("|", 1)), "from": now, "until": INF, "count": 1})
+			var ends := -INF
+			var made := now
+			for b: Dictionary in skill_buffs[key]:
+				if float(b["until"]) > ends:
+					ends = float(b["until"])
+					made = float(b.get("start", now))
+			if ends > now:
+				held.append({"power": key.get_slice("|", 0), "n": int(key.get_slice("|", 1)), "from": made, "until": ends, "count": 1})
 	var out: Dictionary = buff_bar.shown(g, held, now, name_locale, NAME_LOCALE)
 	button_buffs = out["buttons"]
 	hud.call("set_buffs", shrines.call("left"), out["frame"])
@@ -5919,6 +5927,11 @@ func _set_interruptible(pace: float) -> void:
 
 ## Whether a hero animation still holds the next power back: one playing ("hero/...") before the moment
 ## _set_interruptible kept for it (any other hero animation: until its end, as before).
+func _hero_acting() -> bool:  # a hero animation plays, a line's gesture (_gesture) not counted
+	return walker_player != null and String(walker_player.current_animation).begins_with("hero/") \
+			and not (walker_player.current_animation == StringName(hero_free[0]) and float(hero_free[1]) == 0.0)
+
+
 func _hero_busy() -> bool:
 	if walker_player == null or not String(walker_player.current_animation).begins_with("hero/"):
 		return false
@@ -7569,7 +7582,7 @@ func _open_portal() -> void:
 	var g := _native_game()
 	if g == null or walker == null or walker_player == null or current_hero.is_empty():
 		return
-	if String(walker_player.current_animation).begins_with("hero/"):
+	if _hero_acting():
 		return
 	var power := SkillsLib.power_named(g, SkillsLib.RECALL)
 	if power.is_empty():
@@ -12270,7 +12283,7 @@ func _face_pointer(delta: float) -> void:
 	if walker == null or walk_map == null or walker_player == null or not walk_path.is_empty() or use_target != null \
 			or attack_target != null:
 		return
-	if String(walker_player.current_animation).begins_with("hero/"):
+	if _hero_acting():
 		return  # a swing or a cast keeps the direction it started in
 	var mouse := get_viewport().get_mouse_position()
 	if get_viewport().gui_get_hovered_control() != null:
@@ -27474,7 +27487,7 @@ func _pad_step(delta: float) -> void:
 		hover_label.position = camera.unproject_position(head) - Vector2(hover_label.size.x / 2, hover_label.size.y)
 	pad_walk_wait -= delta
 	var busy := attack_target != null or use_target != null or _rolling() or not is_nan(pad_reticle_at.x) \
-			or (walker_player != null and String(walker_player.current_animation).begins_with("hero/"))
+			or _hero_acting()
 	if not way_target.is_empty() and not busy:  # on the way to a way: another push of the stick calls it off
 		if dir == Vector2.ZERO or (pad_way_stick != Vector2.ZERO and absf(pad_way_stick.angle_to(dir)) < PI / 4.0):
 			busy = not walk_path.is_empty()
@@ -27844,7 +27857,7 @@ func _pad_lock_alive() -> bool:
 
 ## The hero is free for a held button's repeat: no cast, roll, walk to a target or channel under way.
 func _pad_free() -> bool:
-	return walker_player != null and not String(walker_player.current_animation).begins_with("hero/") \
+	return walker_player != null and not _hero_acting() \
 			and not _rolling() and attack_target == null and use_target == null and channel.is_empty()
 
 

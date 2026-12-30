@@ -46,6 +46,7 @@ public:
 	String sha256(const String &name);  // of the bytes read, "" when they cannot be read
 	// A .tex decoded to RGBA8 (one level of one face, or one volume slice); null with get_error() set.
 	Ref<Image> texture(const String &name, int level = 0, int face = 0, int z = 0);
+	Array texture_slices(const String &name);
 	// Freed memory the C library keeps given back to the system (glibc; nothing elsewhere).
 	static void trim_memory();
 	// A .tex ready to draw: {image, alpha, grey, coloured}, {} with get_error() set. The image keeps the

@@ -515,6 +515,7 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 			if pool.has(k) and not pool[k].is_empty():
 				var it: Dictionary = pool[k].pop_front()
 				used[int(it.get("id", {}).get("id_low", 0))] = true
+				(it["generator"] as Dictionary).erase("rare_item_name")  # (another item's may be in its place: keep_state)
 				if not affixes.is_empty() or seed_value != 0 or (it.get("generator", {}) as Dictionary).has("base_affixes"):
 					it["generator"]["base_affixes"] = affixes
 					it["generator"]["seed"] = seed_value

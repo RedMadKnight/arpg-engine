@@ -212,6 +212,34 @@ Ref<Image> D3Game::texture(const String &name, int level, int face, int z) {
 	return Image::create_from_data(int32_t(w), int32_t(h), false, Image::FORMAT_RGBA8, data);
 }
 
+// A volume texture's slices (level 0) as RGBA8 images, the file read once; empty when one is not read.
+Array D3Game::texture_slices(const String &name) {
+	Array out;
+	PackedByteArray bytes = read(name);
+	if (!error_.is_empty()) {
+		return out;
+	}
+	d3::Texture tex;
+	std::string message;
+	std::vector<uint8_t> rgba;
+	uint32_t w = 0, h = 0;
+	if (!d3::parse_texture(bytes.ptr(), size_t(bytes.size()), folder_->build(), tex, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	for (int z = 0; z < int(tex.depth); z++) {
+		if (!d3::decode_texture(tex, 0, 0, z, rgba, w, h, message)) {
+			error_ = from_latin1(message);
+			return Array();
+		}
+		PackedByteArray data;
+		data.resize(int64_t(rgba.size()));
+		memcpy(data.ptrw(), rgba.data(), rgba.size());
+		out.push_back(Image::create_from_data(int32_t(w), int32_t(h), false, Image::FORMAT_RGBA8, data));
+	}
+	return out;
+}
+
 void D3Game::trim_memory() {
 #ifdef __GLIBC__
 	malloc_trim(0);
@@ -4935,6 +4963,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("texture", "name", "level", "face", "z"), &D3Game::texture, DEFVAL(0), DEFVAL(0),
 			DEFVAL(0));
 	ClassDB::bind_static_method("D3Game", D_METHOD("trim_memory"), &D3Game::trim_memory);
+	ClassDB::bind_method(D_METHOD("texture_slices", "name"), &D3Game::texture_slices);
 	ClassDB::bind_method(D_METHOD("texture_ready", "name", "mipmaps"), &D3Game::texture_ready, DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("texture_info", "name"), &D3Game::texture_info);
 	ClassDB::bind_method(D_METHOD("appearance_glb", "name", "low_poly"), &D3Game::appearance_glb, DEFVAL(true));

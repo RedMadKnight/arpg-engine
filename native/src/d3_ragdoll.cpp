@@ -17,6 +17,8 @@ constexpr double SKIN = 0.1;  // physics.gd SKIN
 
 struct Body {
 	Dictionary from;
+	int bone = 0;
+	Transform3D to_skeleton;
 	Vector3 at, v, spin, centre, dx, dturn;
 	Basis turn, basis0, to_game, from_game;
 	double mass = 1, reach = 1, low = 0, floor_z = 0;
@@ -26,6 +28,7 @@ struct Body {
 // One end of a joint: the body of its bone (-1: none), or where the skeleton holds the bone.
 struct End {
 	int body = -1;
+	int bone_index = 0;
 	bool held = false;  // no body that moves: none, or down for good
 	Transform3D bone;   // of a bone without a body, in game space
 	Basis bone_turn;
@@ -42,9 +45,18 @@ struct Joint {
 	bool broken = false;
 };
 
-struct Solver {
+}  // namespace
+
+struct D3Ragdoll::Solver {
 	std::vector<Body> bodies;
 	std::vector<Joint> joints;
+	std::unordered_map<int, int> by_bone;
+	Transform3D to_game;
+	int passes = 1;
+	bool read = false;
+
+	void read_once(const Dictionary &group);
+	void read_now(const Dictionary &group);
 
 	Body *moving(const End &e) { return e.held ? nullptr : &bodies[e.body]; }
 
@@ -76,6 +88,9 @@ struct Solver {
 		const double angle = rot.length();
 		if (angle > 0.000001) {
 			const Vector3 way = b->from_game.xform(rot).normalized();
+			if (way.length_squared() < 0.5) {
+				return;  // too small a turn to have an axis
+			}
 			b->turn = (Basis(way, angle) * b->turn).orthonormalized();
 			b->dturn += way * angle;
 		}
@@ -166,58 +181,44 @@ struct Solver {
 	}
 };
 
-}  // namespace
+D3Ragdoll::D3Ragdoll() : kept(std::make_unique<Solver>()) {}
+D3Ragdoll::~D3Ragdoll() = default;
 
-void D3Ragdoll::solve(const Dictionary &group, double dt) const {
-	Solver s;
-	const Array bodies = group["bodies"];
-	std::unordered_map<int, int> by_bone;
-	s.bodies.reserve(bodies.size());
-	for (int64_t i = 0; i < bodies.size(); i++) {
+// What stays as it is while the body falls.
+void D3Ragdoll::Solver::read_once(const Dictionary &group) {
+	if (read) {
+		return;
+	}
+	read = true;
+	to_game = group["to_game"];
+	passes = int(group["iterations"]);
+	const Array all = group["bodies"];
+	bodies.reserve(all.size());
+	for (int64_t i = 0; i < all.size(); i++) {
 		Body b;
-		b.from = bodies[i];
+		b.from = all[i];
 		const Dictionary &d = b.from;
-		b.at = d["at"];
-		b.v = d["v"];
-		b.spin = d["spin"];
+		b.bone = d["bone"];
 		b.centre = d["centre"];
-		b.dx = d["dx"];
-		b.dturn = d["dturn"];
-		b.turn = d["turn"];
 		b.basis0 = d["basis0"];
 		b.to_game = Transform3D(d["to_game"]).basis;
-		b.from_game = Transform3D(d["from_game"]).basis;
+		b.to_skeleton = d["from_game"];
+		b.from_game = b.to_skeleton.basis;
 		b.mass = d["mass"];
 		b.reach = d["reach"];
 		b.low = d["low"];
-		b.resting = d["resting"];
-		b.done = d.get("done", false);
-		b.has_floor = d.has("floor_z");
-		if (b.has_floor) {
-			b.floor_z = d["floor_z"];
-		}
-		by_bone[int(d["bone"])] = int(s.bodies.size());
-		s.bodies.push_back(b);
+		by_bone[b.bone] = int(bodies.size());
+		bodies.push_back(b);
 	}
-	// (its creature may be freed since: validated)
-	Skeleton3D *sk = Object::cast_to<Skeleton3D>(group["sk"].get_validated_object());
-	const Transform3D to_game = group["to_game"];
 	auto end = [&](int bone) {
 		End e;
 		auto it = by_bone.find(bone);
-		if (it != by_bone.end()) {
-			e.body = it->second;
-			e.held = s.bodies[e.body].done;
-		} else {
-			e.held = true;
-			const Transform3D pose = sk ? sk->get_bone_global_pose(bone) : Transform3D();
-			e.bone = to_game * pose;
-			e.bone_turn = e.bone.basis.orthonormalized();
-		}
+		e.bone_index = bone;
+		e.body = it != by_bone.end() ? it->second : -1;
 		return e;
 	};
 	const Array joints = group["joints"];
-	s.joints.reserve(joints.size());
+	this->joints.reserve(joints.size());
 	for (int64_t i = 0; i < joints.size(); i++) {
 		Joint j;
 		j.from = joints[i];
@@ -242,11 +243,51 @@ void D3Ragdoll::solve(const Dictionary &group, double dt) const {
 		j.hinge_high = d.get("hinge_high", 0.0);
 		j.friction = d.get("friction", 0.0);
 		j.strength = d.get("strength", 0.0);
-		s.joints.push_back(j);
+		this->joints.push_back(j);
 	}
+}
 
-	const int passes = int(group["iterations"]);
-	for (int n = 0; n < passes; n++) {
+// What the script's steps, a blast or ground giving way changed since.
+void D3Ragdoll::Solver::read_now(const Dictionary &group) {
+	for (Body &b : bodies) {
+		const Dictionary &d = b.from;
+		b.done = d.get("done", false);
+		b.at = d["at"];
+		b.turn = d["turn"];
+		if (b.done) {
+			continue;  // (it only holds the others)
+		}
+		b.v = d["v"];
+		b.spin = d["spin"];
+		b.dx = d["dx"];
+		b.dturn = d["dturn"];
+		b.resting = d["resting"];
+		b.has_floor = d.has("floor_z");
+		if (b.has_floor) {
+			b.floor_z = d["floor_z"];
+		}
+	}
+	// (its creature may be freed since: validated)
+	Skeleton3D *sk = Object::cast_to<Skeleton3D>(group["sk"].get_validated_object());
+	for (Joint &j : joints) {
+		j.pull = 0;
+		for (End *e : { &j.a, &j.b }) {
+			if (e->body >= 0) {
+				e->held = bodies[e->body].done;
+				continue;
+			}
+			e->held = true;
+			e->bone = to_game * (sk ? sk->get_bone_global_pose(e->bone_index) : Transform3D());
+			e->bone_turn = e->bone.basis.orthonormalized();
+		}
+	}
+}
+
+void D3Ragdoll::solve(const Dictionary &group, double dt) {
+	Solver &s = *kept;
+	s.read_once(group);
+	s.read_now(group);
+	for (int n = 0; n < s.passes; n++) {
 		for (Joint &j : s.joints) {
 			s.pass(j);
 		}
@@ -294,8 +335,8 @@ void D3Ragdoll::solve(const Dictionary &group, double dt) const {
 		}
 	}
 	for (Body &b : s.bodies) {
-		if (b.done) {
-			continue;
+		if (b.done || !b.at.is_finite() || !b.v.is_finite() || !b.spin.is_finite() || !b.turn.is_finite()) {
+			continue;  // (no numbers: it stays as it was)
 		}
 		b.from["at"] = b.at;
 		b.from["turn"] = b.turn;
@@ -311,8 +352,42 @@ void D3Ragdoll::solve(const Dictionary &group, double dt) const {
 			j.from["broken"] = true;
 		}
 	}
+	s.joints.erase(std::remove_if(s.joints.begin(), s.joints.end(), [](const Joint &j) { return j.broken; }), s.joints.end());
+}
+
+void D3Ragdoll::write(const Dictionary &group) {
+	Skeleton3D *sk = Object::cast_to<Skeleton3D>(group["sk"].get_validated_object());
+	if (!sk) {
+		return;
+	}
+	Solver &s = *kept;
+	s.read_once(group);
+	std::unordered_map<int, Transform3D> now;
+	for (Body &b : s.bodies) {  // (parents first, as they were let go)
+		const Vector3 at = b.from["at"];
+		const Basis turn = b.from["turn"];
+		if (!at.is_finite() || !turn.is_finite()) {
+			continue;  // no place: the bone stays as it is
+		}
+		const Basis basis = turn * b.basis0;
+		const Transform3D world(basis, b.to_skeleton.xform(at) - basis.xform(b.centre));
+		now[b.bone] = world;
+		const int parent = sk->get_bone_parent(b.bone);
+		Transform3D parent_world;
+		if (parent >= 0) {
+			auto it = now.find(parent);
+			parent_world = it != now.end() ? it->second : sk->get_bone_global_pose(parent);
+		}
+		if (Math::is_zero_approx(parent_world.basis.determinant()) || Math::is_zero_approx(world.basis.determinant())) {
+			continue;  // a part its animation has shrunk to nothing: not seen, and no turn to undo
+		}
+		const Transform3D local = parent_world.affine_inverse() * world;
+		sk->set_bone_pose_position(b.bone, local.origin);
+		sk->set_bone_pose_rotation(b.bone, local.basis.get_rotation_quaternion());
+	}
 }
 
 void D3Ragdoll::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("solve", "group", "dt"), &D3Ragdoll::solve);
+	ClassDB::bind_method(D_METHOD("write", "group"), &D3Ragdoll::write);
 }

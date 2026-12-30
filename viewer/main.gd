@@ -1533,6 +1533,7 @@ func _show_native_world(name: String) -> void:
 		for c: Vector3 in s.get("no_spawn", []):  # its marker sets' no-spawn circles, moved as the scene
 			var mid := scene_xf * Vector3(c.x, c.y, 0.0)
 			spawn_circles.append(Vector3(mid.x, mid.y, c.z))
+		# (ours: a scene file also names its mesh's look, always the first one but in the makers' test rooms)
 		var piece := _world_piece(g, String(s.get("appearance", "")), [])
 		if piece == null:
 			continue
@@ -5563,6 +5564,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		_face_toward(target.position)
 	else:
 		_face_point(at)
+	_start_facing(walker, power)
 	walk_path = PackedVector3Array()
 	use_target = null
 	attack_target = null
@@ -5792,6 +5794,8 @@ func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> vo
 	walk_run = run
 	walk_path = PackedVector3Array()
 	_face_toward(to)
+	if not _power_flag(power, TAG_NEVER_UPDATES_FACING_STARTING):  # (ours: a walk goes the way it is faced)
+		_start_facing(walker, power)
 	var intro := _walk_phase(g, power, false, int(run.get("anim_tag", -1))) \
 			if SkillsLib.value(g, power, TAG_START_AFTER_INTRO, 1, []) > 0.0 else &""
 	var go := func() -> void:
@@ -6505,6 +6509,12 @@ func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0, by:
 	var state := _cc_state(piece)
 	var row := _elite_row(piece)
 	var got := cc_length(state, row, cc_kind, seconds, 0.0)
+	# its resistance to a chill or a stun (braki2 254): its level's times its monster file's own (0.25 to 1), off the
+	# time it lasts (ours: where it enters is not described)
+	if chills:
+		got *= 1.0 - clampf(_level_column(ML_RESIST_CHILL) * _mod(_monster_mods(piece), MOD_RESIST_CHILL), 0.0, 1.0)
+	elif cc_kind == "stun":
+		got *= 1.0 - clampf(_level_column(ML_RESIST_STUN) * _mod(_monster_mods(piece), MOD_RESIST_STUN), 0.0, 1.0)
 	if got <= 0.0:
 		if kind == "fear":
 			float_number(piece, FLOAT_IMMUNE)  # immune by rank: shown for a fear only (braki2 224)
@@ -7746,12 +7756,25 @@ func _actor_of(g: Object, handle: int) -> String:
 ## their scale, ours) comes within MISSILE_RADIUS (ours: the projectile actor's cylinder is not read)
 ## of its path, each once; a foe struck stops it unless the Pierce Chance roll passes. A wall ends it
 ## (with its Wall/Floor Explosion actor); a thing that breaks in its way breaks and stops it. A lobbed
-## one flies on an arc of LOB_HEIGHT and, thrown over the foes, strikes only where it comes down.
+## one flies on an arc of its gravity and height (_lob) and, thrown over the foes, strikes only where it comes down.
 const MISSILE_RANGE := 75.0
 const MISSILE_AHEAD := 200.0
 const MISSILE_RADIUS := 1.0  # ours
 const PROJECTILE_SPREAD_DEFAULT := 90.0  # degrees (the tag's default; ours: its value is not in the data we read)
-const LOB_HEIGHT := 8.0  # ours: the arc's top above the line
+# a lobbed one's gravity (units a tick squared) and height over its start, with the tags' own defaults
+const TAG_PROJECTILE_GRAVITY := 0x50890
+const TAG_HEIGHT_ABOVE_SOURCE := 0x50898
+const LOB_GRAVITY := -0.025
+const LOB_HIGH := 6.0
+
+
+## How a power's lob flies, as its scripts' do (PowerScripts.lob_of): how high it rises, and its seconds in the air.
+func _lob(power: String) -> Vector2:
+	var g := _native_game()
+	var known := g != null and not power.is_empty()
+	var lob := PowerScriptsLib.lob_of(SkillsLib.value_or(g, power, TAG_PROJECTILE_GRAVITY, LOB_GRAVITY) if known else LOB_GRAVITY,
+			SkillsLib.value_or(g, power, TAG_HEIGHT_ABOVE_SOURCE, LOB_HIGH) if known else LOB_HIGH)
+	return Vector2(lob.z, lob.y / 60.0)
 
 
 func _fly_missile(missile: Dictionary, damage: float, kind := "", power := "", point := Vector3(NAN, 0, 0),
@@ -7796,7 +7819,11 @@ func _launch_missile(missile: Dictionary, damage: float, kind: String, power: St
 	var node := effect_at(String(missile["projectile"]), start + lift, yaw)
 	var m := {"at": 0.0, "done": false, "struck": [], "node": node, "tween": null}
 	var throw_over := bool(missile.get("throw_over", false)) and bool(missile.get("lobbed", false))
-	var arc := LOB_HEIGHT if bool(missile.get("lobbed", false)) else 0.0
+	var arc := 0.0
+	if bool(missile.get("lobbed", false)):
+		var lob := _lob(power)
+		arc = lob.x
+		speed = maxf(reach / lob.y, 1.0)  # (in the air as long however far it is thrown)
 	var finish := func(spot: Vector3, wall: bool) -> void:
 		m["done"] = true
 		if m["tween"] != null:
@@ -7864,7 +7891,7 @@ func _launch_missile(missile: Dictionary, damage: float, kind: String, power: St
 	var move := func(d: float) -> void:
 		if bool(m["done"]):
 			return
-		var t := d / maxf(far, 0.01)
+		var t := d / maxf(reach, 0.01)  # (of its whole flight: a wall cuts the arc short)
 		if node != null and is_instance_valid(node):
 			node.position = start + lift + way * d + Vector3(0, 0, arc * 4.0 * t * (1.0 - t))
 		if throw_over:
@@ -10144,6 +10171,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 			var zap := SpellEffectsLib.zap(piece, _now())
 			if not zap.is_empty():
 				_monster_lands(piece, INF, zap, false, Vector3(NAN, 0, 0), 0.0, DELIVERY_THORNS, walker)
+				power_rope(zap, walker, piece)
 	if killing:
 		dealt = maxf(damage, float(piece.get_meta("life", top)) + 1.0)
 	if by_hero:  # its floating number (a trap's blow shows none): a bleed's ticks summed, a critical's own
@@ -10232,6 +10260,12 @@ func _damage_state_most(piece: Node3D) -> int:
 const TAG_NEVER_CAUSES_RECOIL := 0x50120  # NeverCausesRecoil (d3sno cov_tags power_tuning)
 const ML_GET_HIT_DAMAGE := 0x84 / 4
 const ML_GET_HIT_SCALAR := 0x88 / 4
+const MOD_GET_HIT_DAMAGE := 36  # the monster file's modifiers (monster_attribute_indices)
+const MOD_GET_HIT_SCALAR := 37
+const MOD_RESIST_CHILL := 73  # the monster file's modifiers (monster_attribute_indices)
+const MOD_RESIST_STUN := 74
+const ML_RESIST_CHILL := 0xCC / 4
+const ML_RESIST_STUN := 0xD0 / 4
 const GET_HIT_LEAST := 0.000001
 
 
@@ -10282,9 +10316,11 @@ func _hero_recoil(lost: float, by: Variant = null) -> void:
 	var recovery := cols[HERO_GET_HIT_RECOVERY] + cols[HERO_GET_HIT_RECOVERY_LEVEL] * hero_level
 	var since := now - hero_get_hit_at if hero_get_hit_at > -INF else 0.0
 	var current := maxf(0.0, hero_get_hit - maxf(recovery, 0.0) * maxf(since, 0.0))
-	current += lost * _level_column(ML_GET_HIT_SCALAR)
-	if is_instance_valid(by) and by is Node3D and by != walker:  # a monster's blow: its GetHit Damage too
-		current += _level_column(ML_GET_HIT_DAMAGE)
+	# a monster's blow: its GetHit Damage too, each times its monster file's own (136 kinds never stagger him)
+	var mods := _monster_mods(by) if is_instance_valid(by) and by is Node3D and by != walker else PackedFloat32Array()
+	current += lost * _level_column(ML_GET_HIT_SCALAR) * (mods[MOD_GET_HIT_SCALAR] if mods.size() > MOD_GET_HIT_SCALAR else 1.0)
+	if is_instance_valid(by) and by is Node3D and by != walker:
+		current += _level_column(ML_GET_HIT_DAMAGE) * (mods[MOD_GET_HIT_DAMAGE] if mods.size() > MOD_GET_HIT_DAMAGE else 1.0)
 	hero_get_hit_at = now
 	if current <= most:
 		hero_get_hit = current
@@ -11724,9 +11760,10 @@ func _die(g: Object, piece: Node3D) -> void:
 			if g != null else ""
 	if not mon.is_empty():  # its kind's bestiary entry, learnt at the first kill
 		learn_lore(String((g.call("monster_info", mon) as Dictionary).get("lore", "")).get_file().get_basename(), true)
-	for w: Dictionary in wanderers.duplicate():
-		if w["piece"] == piece:
-			wanderers.erase(w)
+	for i in range(wanderers.size() - 1, -1, -1):
+		if wanderers[i]["piece"] == piece:  # (its one row)
+			wanderers.remove_at(i)
+			break
 	var sq: Variant = body_square.get(piece)
 	if sq != null:
 		bodies[sq].erase(piece)
@@ -12400,6 +12437,8 @@ func _warm_flash(root: Node3D) -> void:
 	get_tree().create_timer(2.0).timeout.connect(Alive.then(quad, func(quad: Node) -> void:
 		if is_instance_valid(quad):
 			quad.queue_free()))
+	if streaks != null:  # the kill streak's box, 41 ms at a fight's first streak
+		streaks.call("_ready_to_show")
 
 
 ## A tiny quad laid out in memory as the game's models are read (each point with normal, tangent, colour and two
@@ -23515,7 +23554,10 @@ func _step_wanderers(delta: float) -> void:
 		var piece: Node3D = w["piece"]
 		if _cc_look(w, piece, player, now):
 			continue  # frozen or stunned: it holds (its animation paused, or its Stunned idle)
-		if not player.active or piece.get_meta("acting", false):
+		if piece.get_meta("acting", false):
+			_track_enemy(w, piece, now)
+			continue
+		if not player.active:
 			continue
 		if not piece.is_visible_in_tree():
 			continue  # hidden (another mode's copy, one a script has not enabled yet): it does nothing
@@ -25375,7 +25417,23 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 					at = piece.position
 			var kid := summon_by(piece, String(kinds[randi() % kinds.size()]), at)
 			if kid != null:
-				(w["summoned"] as Array).append(kid)))
+				(w["summoned"] as Array).append(kid)
+				power_rope(String(w.get("power", "")), piece, kid)))
+
+
+## The rope a power names (its tag Rope), from one actor to another for as long as its file says, at most a
+## second when it says nothing (ours).
+const TAG_ROPE := 0x40120
+
+
+func power_rope(power: String, from: Node3D, to: Node3D) -> void:
+	var g := _native_game()
+	if g == null or power.is_empty() or effect_groups == null or not is_instance_valid(from) or not is_instance_valid(to):
+		return
+	var handle := SkillsLib.sno_tag(g, power, TAG_ROPE)
+	var name := String(g.call("sno_name", ROPE_SNO, handle)) if handle > 0 else ""
+	if not name.is_empty():
+		effect_groups.call("play_rope", "Rope\\%s.rop" % name, from, RopesLib.DEFAULT_HEIGHT, to, RopesLib.DEFAULT_HEIGHT, 1.0)
 
 
 ## A monster `actor` summoned by `owner` at the walkable ground nearest `at` (climbing out when `rise`):
@@ -26002,8 +26060,9 @@ func _lands_on_ally(piece: Node3D, who: Node3D, reach: float, power: String, sho
 	if not _hit_roll(power):
 		return
 	var looks := _power_looks(power)
-	if looks.has("impact"):
-		_power_effect(String(looks["impact"]), who.position + Vector3(0, 0, PROJECTILE_HEIGHT * 0.5))
+	for kind: String in ["impact", "attacked"]:
+		if looks.has(kind):
+			_power_effect(String(looks[kind]), who.position + Vector3(0, 0, PROJECTILE_HEIGHT * 0.5))
 	if _harmless(power):
 		return
 	var level := monster_level()
@@ -26148,12 +26207,18 @@ func _ally_died(piece: Node3D) -> void:
 	var now := _now()
 	var radius := float(dead_spec[9])
 	var radius2 := radius * radius
-	for w: Dictionary in wanderers:
-		var o: Node3D = w["piece"]
-		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false):
+	# one of no pack: only the awake ones, a sleeping one far from the hero neither thinks nor flees (a town's
+	# hundreds took 2 ms at every kill)
+	var packed := piece.has_meta("pack")
+	var at := piece.position
+	for w: Dictionary in wanderers if packed else awake_wanderers:
+		if not is_instance_valid(w["piece"]):
 			continue
+		var o: Node3D = w["piece"]
 		# the distance first (cheap): of a world's hundreds of monsters few are near
-		if o.position.distance_squared_to(piece.position) > radius2 and not _same_pack(piece, o):
+		if o.position.distance_squared_to(at) > radius2 and not (packed and _same_pack(piece, o)):
+			continue
+		if o == piece or o.get_meta("dead", false):
 			continue
 		if not _foe(o) or not _pieces_friendly(piece, o):
 			continue
@@ -26328,6 +26393,50 @@ func _casts_in_place(g: Object, power: String, kind := "idle") -> bool:
 	return bool(spell_effects.call("summons", power)) if kind == "summon" else bool(spell_effects.call("casts_in_place", power))
 
 
+## A power's facing flags (by their names, ours: no rule is described): NeverUpdatesFacing, it keeps the way it
+## stood when the power began; ContactFreezesFacing, from its contact on; NeverUpdatesFacingStarting, it does not
+## turn as it begins either; SnapsToFacing, it turns at once.
+const TAG_NEVER_UPDATES_FACING := 0x50140
+const TAG_NEVER_UPDATES_FACING_STARTING := 0x50150
+const TAG_CONTACT_FREEZES_FACING := 0x50130
+const TAG_SNAPS_TO_FACING := 0x50155
+
+
+## Whether a monster in the middle of its power does not turn after its enemy (the way it turned to as it
+## began, _start_facing, it still ends up in).
+func _facing_held(w: Dictionary, now: float) -> bool:
+	if not w.has("swing_facing") or now >= float(w.get("acting_until", -INF)):
+		return false
+	var power := String(w["swing_facing"][0])
+	return not power.is_empty() and (_power_flag(power, TAG_NEVER_UPDATES_FACING)
+			or now >= float(w["swing_facing"][1]) and _power_flag(power, TAG_CONTACT_FREEZES_FACING))
+
+
+## A monster in its power's animation turns after its enemy, unless the power holds its facing (a plain blow
+## does, a shot does not, a smash from its contact on).
+func _track_enemy(w: Dictionary, piece: Node3D, now: float) -> void:
+	if not w.has("swing_facing") or now >= float(w.get("acting_until", -INF)) or not piece.has_meta("swing_power") \
+			or String(w["swing_facing"][0]) != String(piece.get_meta("swing_power")) or _facing_held(w, now):
+		return
+	var way := _toward_enemy(piece)
+	if way.length() > 0.5:
+		_turn_to(piece, way.angle())
+
+
+## The way `piece` faces as `power` begins: the turn it was making dropped, done at once or left as it is; `way`:
+## toward its enemy (zero: the turn it is making).
+func _start_facing(piece: Node3D, power: String, way := Vector2.ZERO) -> void:
+	if way.length() > 0.5:
+		turn_targets[piece] = way.angle()
+	if power.is_empty() or not turn_targets.has(piece):
+		return
+	if _power_flag(power, TAG_NEVER_UPDATES_FACING_STARTING):
+		turn_targets.erase(piece)
+	elif _power_flag(power, TAG_SNAPS_TO_FACING):
+		piece.basis = Basis(Vector3(0, 0, 1), float(turn_targets[piece])).scaled(piece.basis.get_scale())
+		turn_targets.erase(piece)
+
+
 func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
 	var foe := _enemy(piece)  # the hero, a pet, the follower or (charmed) a monster: _choose_enemy
 	var to_hero := foe.position - piece.position
@@ -26344,7 +26453,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 		if not (w["path"] as PackedVector3Array).is_empty():
 			w["path"] = PackedVector3Array()
 			_play_blended(player, &"idle", BLEND_TIME, false)
-		if may_turn:
+		if may_turn and not _facing_held(w, now):
 			_turn_to(piece, atan2(to_hero.y, to_hero.x))
 		var spec := _power_spec(power)
 		if w.get("closed_in", false):
@@ -26373,6 +26482,8 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 			piece.set_meta("swing", swing)
 			piece.set_meta("swing_toward", _toward_enemy(piece))
 			piece.set_meta("swing_at", now + contact)
+			w["swing_facing"] = [power, now + contact]
+			_start_facing(piece, power, _toward_enemy(piece))
 			# a power that runs from its script (braki2 245) is cast as the hero's are: its start now, its
 			# contact at the contact frame, its end after; its script deals what it deals (ours: a power
 			# that moves its owner is left to our blow)
@@ -26495,10 +26606,12 @@ func _escape(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float
 
 
 ## A monster power's looks, from its tags (d3sno's names): Projectile Actor (0x40100), Explosion Actor
-## (0x40101), Ground Impact Actor (0x40102), Target Impact Particle (0x40105), read once per power. How
+## (0x40101), Ground Impact Actor (0x40102), Target Impact Particle (0x40105), Target Attacked Particle
+## (0x40106: on the one struck, ours), read once per power. How
 ## they are used (the projectile flies straight at PROJECTILE_SPEED, the rest at the hero hit) is ours.
 const POWER_LOOKS := {0x40100: ["projectile", 1, "Actor\\%s.acr"], 0x40101: ["explosion", 1, "Actor\\%s.acr"],
-		0x40102: ["ground", 1, "Actor\\%s.acr"], 0x40105: ["impact", 27, "Particle\\%s.prt"]}
+		0x40102: ["ground", 1, "Actor\\%s.acr"], 0x40105: ["impact", 27, "Particle\\%s.prt"],
+		0x40106: ["attacked", 27, "Particle\\%s.prt"]}
 const PROJECTILE_SPEED := 60.0  # game units per second (ours)
 const PROJECTILE_HEIGHT := 4.0  # above the feet it leaves from and flies at (ours)
 var power_looks := {}
@@ -26573,6 +26686,8 @@ func start_foe_power(piece: Node3D, power: String, target: Node3D = null, place 
 	for w: Dictionary in wanderers:
 		if w["piece"] == piece:
 			w["acting_until"] = now + maxf(length, contact)
+			w["swing_facing"] = [power, now + contact]
+	_start_facing(piece, power, _toward_enemy(piece))
 	if bool(spell_effects.call("leaps", power)):
 		piece.remove_meta("swing_at")
 		spell_effects.call("leap", piece, power, length, reach, place)
@@ -26721,7 +26836,8 @@ func _monster_shot(piece: Node3D, power: String, reach := RANGED_REACH) -> void:
 	var far := flight
 	if walk_map != null:
 		far = walk_map.missile_reach(start + Vector3(0, 0, PROJECTILE_HEIGHT), start + Vector3(0, 0, PROJECTILE_HEIGHT) + way * flight)
-	var speed := _monster_projectile_speed(piece)
+	var lob := _lob(power) if lobbed else Vector2.ZERO
+	var speed := maxf(flight / lob.y, 1.0) if lobbed else _monster_projectile_speed(piece)
 	var lift := Vector3(0, 0, PROJECTILE_HEIGHT)
 	var node: Node3D = effect_at(String(looks["projectile"]), start + lift, atan2(way.y, way.x))
 	# (held here, not by the lambdas themselves: one freed on the way is an error at each of their calls)
@@ -26750,9 +26866,9 @@ func _monster_shot(piece: Node3D, power: String, reach := RANGED_REACH) -> void:
 	var move := func(d: float) -> void:
 		if bool(m["done"]):
 			return
-		var t := d / maxf(far, 0.01)
+		var t := d / maxf(flight, 0.01)  # (of its whole flight: a wall cuts the arc short)
 		if is_instance_valid(m["node"]):
-			(m["node"] as Node3D).position = start + lift + way * d + Vector3(0, 0, (LOB_HEIGHT if lobbed else 0.0) * 4.0 * t * (1.0 - t))
+			(m["node"] as Node3D).position = start + lift + way * d + Vector3(0, 0, lob.x * 4.0 * t * (1.0 - t))
 		if lobbed:
 			m["at"] = d
 			return
@@ -26862,8 +26978,9 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 			return
 		if not _hit_roll(power):  # missed: nothing (ours: the hero's Parry / Deflect animation not played)
 			return
-	if looks.has("impact"):
-		_power_effect(String(looks["impact"]), walker.position + Vector3(0, 0, PROJECTILE_HEIGHT * 0.5))
+	for kind: String in ["impact", "attacked"]:
+		if looks.has(kind):
+			_power_effect(String(looks[kind]), walker.position + Vector3(0, 0, PROJECTILE_HEIGHT * 0.5))
 	if effect_groups != null and not power.is_empty():  # the power's contact groups and harmful buffs on the hero
 		effect_groups.call("hero_contact", power, walker)
 	# the game's order: each kind of the blow taken down by the hero's resistance to it; then the melee
@@ -29986,6 +30103,8 @@ func _actors_near(at: Vector3, reach: float) -> Array:
 	_sort_actor_cells(space)
 	var c := space.to_local(at)
 	var r := reach + ON_SCREEN_MARGIN
+	if pow(2.0 * r / ACTOR_CELL, 2.0) > maxi(actor_cells.size(), 64):  # more cells than there are: all of them
+		return world_actors.duplicate()
 	var out: Array = []
 	for y in range(floori((c.y - r) / ACTOR_CELL), floori((c.y + r) / ACTOR_CELL) + 1):
 		for x in range(floori((c.x - r) / ACTOR_CELL), floori((c.x + r) / ACTOR_CELL) + 1):
@@ -31083,10 +31202,27 @@ func _update_world_players(delta: float) -> void:
 		var on := live and piece.global_position.distance_squared_to(at) < reach2
 		if not on:
 			on = piece.get_meta("acting", false)
+		if on and not piece.is_visible_in_tree() and _goes_round(p):
+			on = false  # hidden (a town's people of other parts of the story) and its loop ends nothing: not worked out
+			var again := _shown_again.bind(piece, p)
+			if p.active and not piece.visibility_changed.is_connected(again):
+				piece.visibility_changed.connect(again, CONNECT_ONE_SHOT)
 		if piece.get_meta("corpse_still", false) and piece.get_meta("dead", false) and not piece.get_meta("fading", false):
 			on = false  # a body lying still keeps its last pose, nothing plays on it (braki2 318)
 		if p.active != on:
 			p.active = on
+
+
+## A hidden one shown: it moves from that frame on (the next look round may be a quarter of a second off).
+func _shown_again(piece: Node3D, p: Variant) -> void:
+	if is_instance_valid(p) and piece.is_visible_in_tree():
+		(p as AnimationPlayer).active = true
+
+
+## Whether what `p` plays is a loop (it never ends by itself).
+static func _goes_round(p: AnimationPlayer) -> bool:
+	var name := p.current_animation if p.active else p.assigned_animation
+	return p.has_animation(name) and p.get_queue().is_empty() and p.get_animation(name).loop_mode != Animation.LOOP_NONE
 
 
 ## The minimum of a light path's first node, or `fallback` when the path has none.

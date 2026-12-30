@@ -1825,6 +1825,16 @@ func _actor_file(x: Variant) -> String:
 	return file if not name.is_empty() and bool(g.call("has", file)) else ""
 
 
+## A lob of `gravity` (units a tick squared, below 0) rising `high` over its start, coming down `dz` above it (A5):
+## its speed up at the start (units a tick), the ticks it flies and how high it rises.
+static func lob_of(gravity: float, high: float, dz := 0.0) -> Vector3:
+	var g_tick := minf(gravity, -0.0001)
+	var h := maxf(maxf(high + 1.0, dz), 1.0)
+	var up := sqrt(-2.0 * g_tick * h)
+	# ticks until it falls back to the target's height: up*t + g/2 t^2 = dz
+	return Vector3(up, maxf((-up - sqrt(maxf(up * up + 2.0 * g_tick * dz, 0.0))) / g_tick, 1.0), h)
+
+
 ## A projectile of the running instance from cursor `from` toward cursor `to`: its actor number, -1 when
 ## it cannot be made (A0). `how`: "speed" (units a tick), "life" (s), "wall_bounce", "hug", "no_monsters",
 ## "hits" (PROJECTILE_HIT_*), "gravity" (a lob's, units a tick squared), "high" (over the start),
@@ -1851,14 +1861,9 @@ func _launch(a_from: Variant, a_to: Variant, actor: Variant, how: Dictionary) ->
 		var flat := _flat(start, aim)
 		if flat >= LOB_REACH:
 			return NO_ACTOR
-		var g_tick := minf(float(how["gravity"]), -0.0001)
-		var h := maxf(maxf(float(how.get("high", 0.0)) + 1.0, aim.z - start.z), 1.0)
-		var up := sqrt(-2.0 * g_tick * h)
-		# ticks until it falls back to the target's height: up*t + g/2 t^2 = dz
-		var dz := aim.z - start.z
-		var t := (-up - sqrt(maxf(up * up + 2.0 * g_tick * dz, 0.0))) / g_tick
-		t = maxf(t, 1.0)
-		vel = way * (flat / t) + Vector3(0, 0, up)
+		var lob := lob_of(float(how["gravity"]), float(how.get("high", 0.0)), aim.z - start.z)
+		var t := lob.y
+		vel = way * (flat / t) + Vector3(0, 0, lob.x)
 		if vel.length() > LOB_SPEED_CAP:
 			vel = vel.normalized() * LOB_SPEED_CAP
 		vel *= TICKS
@@ -3153,8 +3158,16 @@ func _hydra_rest() -> void:
 				names.append(n)
 		var out: Array = []
 		var pool: Array = [main.walker]
-		pool.append_array(main.world_actors)
-		for p: Node3D in pool:
+		# (the cells round it: a power that asked at every tick went through a town's 1600 things)
+		pool.append_array(main.call("_actors_near", (main.walker.get_parent() as Node3D).to_global(at), _num(a, 1))
+				if main.walker != null else main.world_actors.duplicate())
+		for w: Dictionary in main.awake_wanderers:  # (they may have moved since the cells were sorted)
+			pool.append(w["piece"])
+		var seen := {}
+		for p: Variant in pool:
+			if not is_instance_valid(p) or seen.has(p) or (p as Node3D).has_meta("no_world_actor"):
+				continue
+			seen[p] = true
 			if p == null or not is_instance_valid(p) or p == _piece(_arg(a, 0)) or _flat(p.position, at) > _num(a, 1):
 				continue
 			var name := String(main.player_choice if p == main.walker else p.get_meta("actor", "")).get_file().get_basename().to_lower()

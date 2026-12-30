@@ -899,12 +899,32 @@ func _check_ragdoll() -> void:
 			apart = INF
 	var broken: Array = [by_script, by_native].map(func(g: Dictionary) -> Array:
 		return (g["joints"] as Array).map(func(j: Dictionary) -> bool: return j.get("broken", false)))
-	check(physics.get("ragdoll") != null and moved > 0.5 and apart < 0.01, "native joints as the script's: %.5f apart, %.2f moved"
+	check(by_native.get("solver") != null and moved > 0.5 and apart < 0.01, "native joints as the script's: %.5f apart, %.2f moved"
 			% [apart, moved])
 	check(broken[0] == broken[1] and broken[0] == [false, false, false, true, false], "the joint pulled apart breaks in both: " + str(broken))
+	var poses := []
+	for how: bool in [false, true]:
+		sk.reset_bone_poses()
+		physics.set("native", how)
+		physics.call("_write_bones", by_native)
+		poses.append(range(6).map(func(i: int) -> Transform3D: return sk.get_bone_pose(i)))
+	check(range(6).all(func(i: int) -> bool: return (poses[0][i] as Transform3D).is_equal_approx(poses[1][i]))
+			and not (poses[1][3] as Transform3D).is_equal_approx(sk.get_bone_rest(3)), "native bones as the script writes them")
+	var kept: WeakRef = weakref(by_native["solver"])
+	physics.call("_solve", by_native, 1.0 / 60.0)
+	for b: Dictionary in by_native["bodies"]:
+		b["group"] = by_native
+	physics.call("_let_go", by_native)
+	check(kept.get_ref() == null and not (by_native["bodies"][0] as Dictionary).has("group"), "a body let go of keeps nothing")
 	sk.free()
 	physics.call("_solve", by_native, 1.0 / 60.0)  # (crashed when the creature had been taken out of the world)
 	check(true, "joints of a freed creature")
+	var cut := [0.0, 1.0 / 60.0, 1.0 / 30.0, 1.0 / 60.0 + 0.000000001, 0.05, 0.02, 0.1].map(func(d: float) -> int:
+		return (preload("res://viewer/physics.gd")).steps_of(d))
+	check(cut == [0, 1, 2, 1, 3, 2, 6], "a frame's steps, none of no length: " + str(cut))
+	var lost := {"at": Vector3(NAN, 0, 0), "v": Vector3.ZERO, "resting": false}
+	physics.call("_step", lost, 1.0 / 60.0)
+	check(lost.get("done", false) and lost["resting"], "a body with no place is let be")
 	physics.free()
 
 

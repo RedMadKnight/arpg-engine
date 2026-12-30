@@ -547,6 +547,13 @@ func _modifier(m: Dictionary, level: int, gold_find: float, out: Array, depth: i
 		KIND_ITEM:
 			var it: Dictionary = by_gbid.get(int(m["item"]), {})
 			if not it.is_empty() and count > 0 and not (bool(m.get("try_stack", false)) and _stacks(out, it, count)):
+				# a thing to wear given by its name has the affixes the entry names, and none names any: a plain one
+				# (a hero's first weapon, a cosmetic), its quality never rolled; a legendary is made as ever (enchant)
+				if wearable(it) and not is_legendary(it) and not it.has("seed"):
+					it = restore(it, [], randi() & 0x7FFFFFFF)
+					if not it.has("seed"):  # (one without damage or armour comes back as its row: marked as made)
+						it = it.duplicate()
+						it.merge({"affixes": [], "seed": randi() & 0x7FFFFFFF, "quality": 0, "stats": {}}, true)
 				out.append({"item": it, "quality_class": quality, "count": count})
 		KIND_LEGENDARY, KIND_CLASS_LEGENDARY:
 			for i in count:

@@ -66,6 +66,9 @@ static func material(phy: Dictionary) -> Dictionary:
 
 
 func clear() -> void:
+	for b: Dictionary in bodies:
+		if b.has("group"):
+			_let_go(b["group"])
 	bodies.clear()
 	surfaces.clear()
 	surfaces_at.clear()
@@ -180,6 +183,8 @@ func floor_at(p: Vector3, z := INF) -> float:
 
 
 func _surface_at(p: Vector3) -> Variant:
+	if surfaces_at.is_empty():
+		return null
 	var wm: WalkMap = main.get("walk_map")
 	if wm == null:
 		return null
@@ -193,6 +198,8 @@ func _surface_at(p: Vector3) -> Variant:
 ## Whether `p` is in the world's collision where ground gave way: the scene's collision keeps floors
 ## there that broke (Cain's bridge has two), so under it nothing holds; what falls there is gone.
 func _gone_at(p: Vector3) -> bool:
+	if surfaces_at.is_empty():
+		return false
 	var wm: WalkMap = main.get("walk_map")
 	if wm == null:
 		return false
@@ -371,9 +378,11 @@ func _physics_process(delta: float) -> void:
 	if bodies.is_empty():
 		return
 	var left := minf(delta, 0.1)  # the physics frame: the world's collision may be asked now
-	while left > 0.0:
-		var dt := minf(left, STEP)
-		left -= dt
+	# even steps: a frame cut by STEP could leave a rest of no length (a doubled game speed), and the way the
+	# joints moved a bone over so short a time was a speed without end, its place no number at all
+	var steps := steps_of(left)
+	var dt := left / maxi(steps, 1)
+	for n in steps:
 		for b: Dictionary in bodies:
 			if not b["resting"]:
 				_step(b, dt)
@@ -384,17 +393,21 @@ func _physics_process(delta: float) -> void:
 	var keep: Array = []
 	for b: Dictionary in bodies:
 		if b.has("sk"):
-			if is_instance_valid(b["sk"]):
+			if is_instance_valid(b["sk"]) and b.has("group"):
 				groups[(b["sk"] as Object).get_instance_id()] = b["group"]  # (the group holds its bodies: no key)
 		elif is_instance_valid(b["node"]):
 			_write_node(b)
-		if b.get("done", false):
-			continue
 		if b.has("sk") and not is_instance_valid(b["sk"]) or not b.has("sk") and not is_instance_valid(b["node"]):
+			if b.has("group"):
+				_let_go(b["group"])
+			continue
+		if b.get("done", false):
 			continue
 		keep.append(b)
 	for g: Dictionary in groups.values():
 		_write_bones(g)
+		if (g["bodies"] as Array).all(func(b: Dictionary) -> bool: return b.get("done", false)):
+			_let_go(g)
 	bodies = keep
 	jointed = jointed.filter(func(g: Dictionary) -> bool:
 		return is_instance_valid(g["sk"]) and (g["bodies"] as Array).any(func(b: Dictionary) -> bool: return not b.get("done", false)))
@@ -426,7 +439,16 @@ func _still_groups(delta: float) -> void:
 				x["resting"] = true
 
 
+## The steps a frame of `delta` seconds is cut into, none longer than STEP (by more than a rounding).
+static func steps_of(delta: float) -> int:
+	return ceili(delta / STEP - 0.01) if delta > 0.0001 else 0
+
+
 func _step(b: Dictionary, dt: float) -> void:
+	if not (b["at"] as Vector3).is_finite() or not (b["v"] as Vector3).is_finite():
+		b["done"] = true  # no place: a ray from there would try every triangle of the world, every step
+		b["resting"] = true
+		return
 	if float(b.get("wait", 0.0)) > 0.0:
 		b["wait"] = float(b["wait"]) - dt
 		return
@@ -589,14 +611,25 @@ static func _twist(axis: Vector3, pa: Vector3, pb: Vector3) -> float:
 ## The joints solved by the native module (D3Ragdoll) when it has it, the script's own otherwise: the same
 ## steps in the same order.
 var native := true
-var ragdoll: Object = null
+## One for each body, kept with it (it keeps what does not change).
+func _ragdoll(g: Dictionary) -> Object:
+	if native and not g.has("solver") and ClassDB.class_has_method(&"D3Ragdoll", &"write"):
+		g["solver"] = ClassDB.instantiate(&"D3Ragdoll")
+	return g.get("solver") if native else null
+
+
+## A body of bones that lies for good (or is gone) is let go of: it and its bones hold each other, and what
+## a fight's dead were counted with stayed in memory till the game ended.
+func _let_go(g: Dictionary) -> void:
+	for b: Dictionary in g["bodies"]:
+		b.erase("group")
+	g.erase("solver")
 
 
 func _solve(g: Dictionary, dt: float) -> void:
-	if native and ragdoll == null and ClassDB.class_exists(&"D3Ragdoll"):
-		ragdoll = ClassDB.instantiate(&"D3Ragdoll")
-	if native and ragdoll != null:
-		ragdoll.call("solve", g, dt)
+	var solver := _ragdoll(g)
+	if solver != null:
+		solver.call("solve", g, dt)
 		return
 	var live: Array = (g["joints"] as Array).filter(func(j: Dictionary) -> bool: return not j.get("broken", false))
 	for j: Dictionary in live:
@@ -709,9 +742,15 @@ func _write_node(b: Dictionary) -> void:
 
 
 func _write_bones(group: Dictionary) -> void:
+	var solver := _ragdoll(group)
+	if solver != null:
+		solver.call("write", group)
+		return
 	var sk: Skeleton3D = group["sk"]
 	var now := {}
 	for b: Dictionary in group["bodies"]:
+		if not (b["at"] as Vector3).is_finite() or not (b["turn"] as Basis).is_finite():
+			continue
 		var bone := int(b["bone"])
 		var basis := _turn(b)
 		var world := Transform3D(basis, (b["from_game"] as Transform3D) * (b["at"] as Vector3) - basis * (b["centre"] as Vector3))

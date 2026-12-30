@@ -717,6 +717,7 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 				var seconds := maxf(_tag(power, TAG_BUFF_MIN, BUFF_DEFAULT), 0.0)
 				_buff(best, power, seconds, _tag(power, TAG_DAMAGE_PERCENT, 0.0), 0.0, _tag(power, TAG_SHIELD_PERCENT, 0.0))
 				state(best)["enraged_until"] = _now() + seconds
+				main.call("power_rope", power, piece, best)
 		0xE4970:  # arm shields: a share of its damage taken off; when they lapse it enrages
 			var seconds := _seconds(power, TAG_BUFF_MIN, TAG_BUFF_DELTA, BUFF_DEFAULT)
 			s["reduce"] = _tag(power, TAG_SHIELD_PERCENT, 0.0)
@@ -907,6 +908,7 @@ func _summon(piece: Node3D, power: String, actor: String, at: Vector3, rise: boo
 	if no_reward:
 		kid.set_meta("no_reward", true)
 	_explode(power, kid.position)
+	main.call("power_rope", power, piece, kid)
 	if counted:
 		var s := state(piece)
 		s["made"] = int(s.get("made", 0)) + 1

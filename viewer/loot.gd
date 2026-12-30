@@ -477,6 +477,7 @@ func roll(treasure: String, level: int, gold_find := 0.0, no_drop_scale := 1.0) 
 	return out
 
 
+var in_bag := false  # a bag's contents: no bad-luck bonus (nor magic or gold find: main.gd _drop_treasure)
 var no_drop_power := 1.0  # the roll's no-drop scale (roll)
 
 
@@ -780,6 +781,8 @@ func legendary_scale() -> float:
 
 ## The pity bonus added to a legendary entry's chance.
 func pity_bonus() -> float:
+	if in_bag:
+		return 0.0
 	return unlucky_per_hour * maxf(0.0, unlucky_secs / 3600.0 - unlucky_min_hours)
 
 
@@ -902,7 +905,7 @@ func _read_drop_table() -> void:
 		if name.is_empty():
 			continue
 		var w := PackedInt32Array()
-		for k in DROP_TABLE_LEVELS:
+		for k in DROP_TABLE_LEVELS * 2:
 			w.append(b.decode_s32(row + 0x18 + 4 * k))
 		drop_weights[name] = w
 	var by_name := {}  # the rows found again by the items' names
@@ -913,13 +916,18 @@ func _read_drop_table() -> void:
 	drop_weights = by_name
 
 
+## Rolled for a vendor's goods: the drop table's second half, its vendor weights (0: never sold).
+var for_vendor := false
+
+
 ## An item's drop table weight at the loot `level` (index level - 1, clamped); 0 when it has no row.
 func drop_weight(it: Dictionary, level: int) -> int:
 	var w: Variant = drop_weights.get(String(it.get("name", "")).to_lower())
 	if w == null:
 		return 0
 	var list: PackedInt32Array = w
-	return maxi(0, list[clampi(level, 1, list.size()) - 1]) if not list.is_empty() else 0
+	var at := clampi(level, 1, DROP_TABLE_LEVELS) - 1 + (DROP_TABLE_LEVELS if for_vendor else 0)
+	return maxi(0, list[at]) if at < list.size() else 0
 
 
 ## A balance row's name (the pair at the row's start, offset from the 16-byte header), "" when unreadable.
@@ -1103,6 +1111,16 @@ func _read_affixes() -> void:
 				continue
 			if int(a["frequency"]) > 0 and not (a["allowed_types"] as PackedInt32Array).is_empty():
 				affixes.append(a)
+
+
+## The Mystic's level an item type needs to be enchanted: that of the highest type above it that names
+## one (0: none does).
+func enchant_level_needed(type_gbid: int) -> int:
+	var out := 0
+	for t: int in type_chain(type_gbid):
+		var need := int((item_types[t] as Dictionary).get("enchant_level", 0))
+		out = need if need > 0 else out
+	return out
 
 
 ## An item type and the types above it, as gbids.

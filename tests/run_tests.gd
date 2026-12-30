@@ -128,6 +128,23 @@ func _item_roll_checks() -> void:
 			"an item's own damage and armour: " + str([seen.size(), once, made["damage_min"], high["damage_min"], low["damage_min"], primal["armor"]]))
 
 
+func _item_table_checks() -> void:
+	var l: Object = load("res://viewer/loot.gd").new(NoGame.new())
+	l.item_types = {1: {"gbid": 1, "parent": -1, "enchant_level": 2}, 2: {"gbid": 2, "parent": 1, "enchant_level": 0},
+			3: {"gbid": 3, "parent": 2, "enchant_level": 7}, 4: {"gbid": 4, "parent": -1}}
+	check(l.enchant_level_needed(2) == 2 and l.enchant_level_needed(3) == 2 and l.enchant_level_needed(4) == 0,
+			"the Mystic's level by the highest type naming one")
+	var w := PackedInt32Array()
+	w.resize(220)
+	w[4] = 7
+	w[114] = 9
+	l.drop_weights = {"axe": w}
+	var axe := {"name": "Axe"}
+	var fallen := [l.drop_weight(axe, 5), l.drop_weight(axe, 6), l.drop_weight(axe, 200)]
+	l.for_vendor = true
+	check(fallen == [7, 0, 0] and l.drop_weight(axe, 5) == 9 and l.drop_weight(axe, 6) == 0, "a vendor's own weights")
+
+
 func _streak_checks() -> void:
 	var K := preload("res://viewer/streaks.gd")
 	check(K.tier_of(9) == -1 and K.tier_of(10) == 0 and K.tier_of(74) == 4 and K.tier_of(5000) == 9, "a streak's tier by its count")
@@ -247,6 +264,7 @@ func _run() -> void:
 	_power_rule_checks()
 	_streak_checks()
 	_item_roll_checks()
+	_item_table_checks()
 	_buff_bar_checks()
 	_game_catalog_checks()
 	_attachment_checks()

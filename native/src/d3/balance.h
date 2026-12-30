@@ -59,6 +59,7 @@ struct Hireling {
 	int32_t actor = -1, proxy = -1, summoned = -1, inventory = -1, primary_attribute = -1;
 	float stats[4] = {};
 	float crit_damage_cap = 0, crit_base = 0, crit_cap = 0;
+	float looks[3] = {};  // +0x4C the hero's levels from which it wears its light, medium and heavy look
 };
 
 // Gold by level (type 12, loot distribution: slot 0xC8, 92-byte rows; LootDistEntry): the level
@@ -148,6 +149,7 @@ struct ItemType {
 	int32_t body_slots[4] = { 0, 0, 0, 0 };  // gBodySlots values
 	int32_t labels[5] = { -1, -1, -1, -1, -1 };  // +0x4C
 	int32_t max_sockets = 0;  // +0x24 MaxSockets
+	int32_t enchant_level = 0;  // +0x20 the Mystic's level needed to enchant one; 0: its parent's
 	// +0x3C InherentAffix1..3 (affix gbids) and +0x48 InherentAffixFamily1 (a family gbid); -1 or 0 none
 	int32_t inherent_affixes[3] = { -1, -1, -1 };
 	int32_t inherent_family = -1;

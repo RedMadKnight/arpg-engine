@@ -701,6 +701,7 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["body_slots"] = slots;
 			d["labels"] = PackedInt32Array({ t.labels[0], t.labels[1], t.labels[2], t.labels[3], t.labels[4] });
 			d["max_sockets"] = t.max_sockets;
+			d["enchant_level"] = t.enchant_level;
 			d["inherent_affixes"] = PackedInt32Array({ t.inherent_affixes[0], t.inherent_affixes[1], t.inherent_affixes[2] });
 			d["inherent_family"] = t.inherent_family;
 			types.push_back(d);
@@ -887,6 +888,7 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["crit_damage_cap"] = h.crit_damage_cap;
 			d["crit_base"] = h.crit_base;
 			d["crit_cap"] = h.crit_cap;
+			d["looks"] = PackedFloat32Array({ h.looks[0], h.looks[1], h.looks[2] });
 			rows.push_back(d);
 		}
 		out["hirelings"] = rows;

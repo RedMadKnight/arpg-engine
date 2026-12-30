@@ -135,6 +135,7 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 					t.labels[i] = v.i32(row + 0x4C + 4 * i);
 				}
 				t.max_sockets = v.i32(row + 0x24);
+				t.enchant_level = v.i32(row + 0x20);
 				for (int i = 0; i < 3; i++) {
 					t.inherent_affixes[i] = v.i32(row + 0x3C + 4 * i);
 				}
@@ -308,6 +309,9 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				h.crit_damage_cap = v.f32(row + 0x3C);
 				h.crit_base = v.f32(row + 0x40);
 				h.crit_cap = v.f32(row + 0x44);
+				for (int k = 0; k < 3; k++) {
+					h.looks[k] = v.f32(row + 0x4C + 4 * k);
+				}
 				out.hirelings.push_back(h);
 			}
 		} else if (out.type == BALANCE_HEROES) {

@@ -5,6 +5,7 @@
 ## material's own (texture slots 26 to 38). `material_overlay` holds this and whatever lies over it (the hit
 ## flash, the pointer's glow, the hero's silhouette: `put`). Ours: the projection taken in the model's space.
 ## Not done: zombified (Buff_Visual_Effect), sand, stoned and plague have no caller yet.
+## Beside them the effects its actor names for a state (_effects): burning, poisoned, frozen, and its rank's own.
 extends Node
 
 const SHADER := preload("res://viewer/skin_overlay.gdshader")
@@ -23,12 +24,17 @@ const DEATHS := {"arcane": ARCANE, "fire": FIRE, "lightning": LIGHTNING, "cold":
 const FIRST_SLOT := 25        # a kind's texture slot is this and the kind
 const TICKS := 60.0
 const OVER_SKIN := 1          # the priority over a see-through skin
+const TAG_BURNING := 0x120E7   # the actor's effect groups while such a damage over time runs on it
+const TAG_POISONED := 0x12021
+const TAG_ICE := 0x121DD      # while it is frozen
+const TAG_RARITY := 0x12130   # a champion's, rare's, minion's, unique's or boss's, from its coming to its death
 const LOOK_EVERY := 0.1       # seconds between looks at the states (ours)
 const SILHOUETTE := preload("res://viewer/silhouette.gdshader")
 
 var main: Node = null
 var worn := {}                # piece -> {"kind", "meshes", "until": the fade's end (0: held), "long"}
 var watched := {}             # piece -> true: may have a state
+var effects := {}             # piece -> {tag: its effect group's handle}
 var next_look := 0.0
 var times := {}               # actor -> _times
 static var skins := {}        # texture, tiling, axis and cut-out -> material
@@ -92,6 +98,7 @@ func clear() -> void:
 	worn.clear()
 	times.clear()
 	watched.clear()
+	effects.clear()  # (their nodes went with the world)
 	skins.clear()
 	pairs.clear()
 
@@ -104,6 +111,7 @@ func watch(piece: Node3D) -> void:
 ## An elemental death: stays on the body.
 func died(piece: Node3D, kind: String) -> void:
 	watched.erase(piece)
+	_show(piece, [])
 	if DEATHS.has(kind):
 		_lay(piece, int(DEATHS[kind]))
 	elif worn.has(piece):
@@ -140,6 +148,63 @@ func state_of(piece: Node3D) -> int:
 	return 0
 
 
+## The effect tags of the states a piece is in now.
+func _states(piece: Node3D) -> Array:
+	var now: float = main.call("_now")
+	var hero: bool = piece == main.get("walker")
+	if hero and bool(main.get("hero_dead")) or not hero and bool(piece.get_meta("dead", false)):
+		return []
+	var out := []
+	if state_of(piece) == FROZEN:
+		out.append(TAG_ICE)
+	var dots: Dictionary = main.get("hero_dots") if hero else piece.get_meta("dots", {})
+	for power: Variant in dots:
+		for d: Dictionary in dots[power]:
+			var tag: int = {"fire": TAG_BURNING, "poison": TAG_POISONED}.get(String(d["kind"]), 0)
+			if tag != 0 and float(d["until"]) > now and tag not in out:
+				out.append(tag)
+	if piece.has_meta("rarity"):
+		out.append(TAG_RARITY)
+	return out
+
+
+## A monster of a rank came: its actor's effect for that, if it names one.
+func ranked(piece: Node3D) -> void:
+	if not _group(piece, TAG_RARITY).is_empty():
+		piece.set_meta("rarity", true)
+		watch(piece)
+
+
+func _group(piece: Node3D, tag: int) -> String:
+	var g: Object = main.call("_native_game")
+	var actor := String(piece.get_meta("actor", "")) if piece != main.get("walker") else String(main.get("player_choice"))
+	if g == null or actor.is_empty() or not g.call("has", actor):
+		return ""
+	var handle := int(((g.call("actor_info", actor) as Dictionary).get("sno_tags", {}) as Dictionary).get(tag, -1))
+	return String(main.get("effect_groups").call("_group_name", g, handle)) if handle > 0 else ""
+
+
+## The effects of `tags` on a piece, one of each: those begun put on, those over taken off.
+func _show(piece: Node3D, tags: Array) -> void:
+	var mine: Dictionary = effects.get(piece, {})
+	if mine.is_empty() and tags.is_empty():
+		return
+	var groups: Object = main.get("effect_groups")
+	for tag: int in mine.keys():
+		if tag not in tags:
+			if int(mine[tag]) > 0:
+				groups.call("remove", int(mine[tag]))
+			mine.erase(tag)
+	for tag: int in tags:
+		if not mine.has(tag):
+			var group := _group(piece, tag)
+			mine[tag] = int(groups.call("play", group, piece, piece.position)) if not group.is_empty() else 0
+	if mine.is_empty():
+		effects.erase(piece)
+	else:
+		effects[piece] = mine
+
+
 func _process(_delta: float) -> void:
 	if main == null or watched.is_empty() and worn.is_empty():
 		return
@@ -159,12 +224,17 @@ func _process(_delta: float) -> void:
 	for piece: Variant in watched.keys():
 		if not is_instance_valid(piece):
 			watched.erase(piece)
+			effects.erase(piece)
 			continue
 		var kind := state_of(piece)
+		var states := _states(piece)
+		if not piece.has_meta("far") and (piece as Node3D).is_inside_tree():
+			_show(piece, states)
 		var is_worn: Dictionary = worn.get(piece, {})
 		if kind == 0:
-			watched.erase(piece)
-			if not is_worn.is_empty() and int(is_worn["kind"]) != BLOOD:
+			if states.is_empty():
+				watched.erase(piece)
+			if not is_worn.is_empty() and int(is_worn["kind"]) != BLOOD and float(is_worn["until"]) <= 0.0:
 				_fade(piece)
 		elif piece.has_meta("far"):
 			continue  # its model is not there yet

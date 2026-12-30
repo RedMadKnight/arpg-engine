@@ -411,6 +411,9 @@ func _ready() -> void:
 	grading = preload("res://viewer/grading.gd").new()
 	add_child(grading)
 	add_child(light_curves)
+	operate = OperateLib.new()
+	operate.main = self
+	add_child(operate)
 	skin_overlays = SkinOverlaysLib.new()
 	skin_overlays.main = self
 	add_child(skin_overlays)
@@ -1450,6 +1453,7 @@ func _show_native_world(name: String) -> void:
 	fade_cells.clear()
 	faded.clear()
 	clutter.clear()
+	operate.clear()
 	skin_overlays.clear()
 	var lines := ["World %s" % name]
 	var scenes: Array = w.get("scenes", [])
@@ -1682,6 +1686,8 @@ func _show_native_world(name: String) -> void:
 			piece.set_meta("team", team_index)
 		add_named(root, piece)  # its actor's name; the second and later ones numbered (Name2)
 		entry["piece"] = piece
+		if actor_apps[actor][4] and not own_size and not _rank(piece).is_empty():
+			skin_overlays.ranked(piece)
 		if own_size and actor_apps[actor][4]:
 			scale *= _enlarge_rank(piece)  # a unique or boss sized by its actor: its Rare Scale Factor
 		_note_broadcaster(g, piece, actor, m)  # (braki2 354)
@@ -3304,6 +3310,8 @@ var script_view: Node = null        # the scripts' camera and fades (script_view
 var effect_groups: Node = null      # the scripts' effect groups (effect_groups.gd)
 var weather: Node = null            # the world's weather (weather.gd)
 var ropes: Node = null              # ropes between actors (ropes.gd)
+const OperateLib := preload("res://viewer/operate.gd")
+var operate: Node = null          # the hero at work at a thing, and the chests that open near it (operate.gd)
 const SkinOverlaysLib := preload("res://viewer/skin_overlays.gd")
 const ClutterLib := preload("res://viewer/clutter.gd")
 const ClothLib := preload("res://viewer/cloth.gd")
@@ -3544,7 +3552,12 @@ func _open_treasure_bag(item: Dictionary) -> void:
 		_status("%s: %s" % [_item_name(item), _word("Cannot use this item")])
 		return
 	_take_from_bag(item, false)
-	if not _drop_treasure(g, of[0], walker.position + walker.basis.x.normalized() * 4.0):
+	# its drop level: its treasure class's forced one, else the bag's own legendary level (ours: the
+	# hero's for a bag that keeps none)
+	var bag := int((g.call("treasure_class_info", of[0]) as Dictionary).get("forced_level", 0))
+	if bag < 1:
+		bag = int(item["item_level"]) if int(item.get("item_level", 0)) > 0 else monster_level()
+	if not _drop_treasure(g, of[0], walker.position + walker.basis.x.normalized() * 4.0, 1.0, false, {}, bag):
 		_drop_shards(g, CACHE_SHARDS.x + randi() % (CACHE_SHARDS.y - CACHE_SHARDS.x + 1), walker.position + walker.basis.x.normalized() * 4.0)
 	_status(_item_name(item))
 
@@ -6440,6 +6453,7 @@ func _during(tag: int) -> bool:
 
 ## A stun's interrupt: the channel ends, the queue empties, the hero stands.
 func _hero_interrupted() -> void:
+	operate.stop()
 	if not channel.is_empty():
 		_end_channel()
 	attack_target = null
@@ -7150,8 +7164,7 @@ func add_dot(piece: Node3D, total: float, seconds: float, kind: String, power: S
 		return  # killed by what the old ones owed
 	dots[power] = list
 	piece.set_meta("dots", dots)
-	if kind == "poison":
-		skin_overlays.watch(piece)
+	skin_overlays.watch(piece)
 	if piece not in dot_pieces:
 		dot_pieces.append(piece)
 
@@ -10021,6 +10034,7 @@ func _hero_recoil(lost: float, by: Variant = null) -> void:
 		hero_get_hit = current
 		return
 	hero_get_hit = 0.0
+	operate.stop()
 	var holding := not channel.is_empty()
 	if _hero_busy() and not holding:
 		return
@@ -10896,6 +10910,8 @@ func _enlarge_rank(piece: Node3D) -> float:
 		var spec: Array = monster_specs[actor]
 		if spec.size() > 13 and bool(spec[0]) and int(spec[13]) != TEAM_PLAYERS:
 			rank = ElitesLib.rank_of_flags(int(spec[4]))
+	if not rank.is_empty():
+		skin_overlays.ranked(piece)
 	if not rank in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.UNIQUE, ElitesLib.BOSS]:
 		return 1.0
 	var g := _native_game()
@@ -13078,6 +13094,7 @@ func _gain_xp(g: Object, amount: int) -> void:
 ## "Level 12: Strength +3, Dexterity +1, ...", the attributes that grew.
 const LEVEL_UP_STATS := ["strength", "dexterity", "intelligence", "vitality"]
 func _level_up_line(before: Dictionary, extra: Array = []) -> void:
+	_dress_follower()
 	var grew: Array = []
 	for stat: String in LEVEL_UP_STATS:
 		var up := int(hero_stats.get(stat, 0)) - int(before.get(stat, 0))
@@ -13103,9 +13120,12 @@ func _magic_find_total(hard: Dictionary) -> float:
 ## or boss, whose white, blue and yellow wearables may turn to gold (_trash_gold). Every gold pile is
 ## then times the globals' gold reduction scalar (when below 1), one of 0 left out.
 ## True when Blood Shards are among it.
-func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash := false, of := {}) -> bool:
+## `bag`: the drop level of an opened bag's contents (0: a kill's or a chest's, at the monsters' level).
+func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash := false, of := {}, bag := 0) -> bool:
 	var hard := _difficulty_row()
-	loot.set("magic_find", _magic_find_total(hard))
+	var level := bag if bag > 0 else monster_level()
+	loot.set("in_bag", bag > 0)
+	loot.set("magic_find", _magic_find_total(hard) if bag <= 0 else 0.0)
 	# the legendary entries' factors: x2 in any rift; a greater rift's tier bonus (loot.gd legendary_scale)
 	loot.set("in_rift", not rift.is_empty() and String(current_hero.get("world", "")) == String(rift.get("world", "")))
 	loot.set("rift_legendary_bonus", float(hard.get("legendary_bonus", 0.0)) if in_greater_rift() else -1.0)
@@ -13116,8 +13136,9 @@ func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash :=
 	var find: float = own_find + float(hard.get("gold_find", 0.0)) if in_greater_rift() \
 			else (1.0 + own_find) * (1.0 + float(hard.get("gold_find", 0.0))) - 1.0
 	loot.set("lootee", of)
-	var found: Array = loot.call("roll", tc, monster_level(), find, no_drop)
+	var found: Array = loot.call("roll", tc, level, find if bag <= 0 else 0.0, no_drop)
 	loot.set("lootee", {})
+	loot.set("in_bag", false)
 	found = found.filter(func(d: Dictionary) -> bool:  # a greater rift's gem is _drop_legendary_gem's, one not had yet
 			return tc != GREATER_GUARDIAN_TREASURE or not LegendaryGemsLib.is_legendary_gem(d.get("item", {})))
 	for d: Dictionary in found:  # Blood Shards are a count, not an item
@@ -13129,7 +13150,7 @@ func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash :=
 		current_hero["targeted_legendary"] = int(loot.get("targeted_legendary"))
 	for d: Dictionary in found:  # a wearable item's quality and affixes rolled (loot.gd enchant)
 		if d.has("item") and not d.has("shards"):
-			d["item"] = loot.call("enchant", d["item"], monster_level(), int(d.get("quality_class", -1)))
+			d["item"] = loot.call("enchant", d["item"], level, int(d.get("quality_class", -1)))
 			if int(d["item"].get("quality", 0)) == 3:  # a legendary falls unidentified
 				d["item"] = (d["item"] as Dictionary).duplicate()
 				d["item"]["unidentified"] = 1
@@ -18275,6 +18296,21 @@ func _take_out_piece(piece: Node3D) -> void:
 	piece.queue_free()
 
 
+## The follower's look by the hero's level against its row's light, medium and heavy levels (its worn
+## items play no part); an appearance without that look keeps its own.
+const FOLLOWER_LOOKS := [121193, 122134, 117271]  # "lit", "med", "hvy" as hashes
+
+
+func _dress_follower() -> void:
+	if not is_instance_valid(follower_piece) or not FOLLOWER_CLASS.has(follower_kind):
+		return
+	var from: PackedFloat32Array = _hireling_row(FOLLOWER_CLASS[follower_kind]).get("looks", PackedFloat32Array())
+	for k in range(from.size() - 1, -1, -1):
+		if from[k] > 0.0 and hero_level >= from[k]:
+			_set_look(follower_piece, FOLLOWER_LOOKS[k])
+			return
+
+
 ## The hired follower is put out beside the hero once a world stands (and again when it is gone).
 func _keep_follower() -> void:
 	if _now() < follower_down_until:
@@ -18287,6 +18323,7 @@ func _keep_follower() -> void:
 	if follower_piece != null:
 		follower_piece.set_meta("follow", true)
 		follower_piece.set_meta("hireling", follower_kind)
+		_dress_follower()
 	else:
 		follower_kind = ""  # its actor is missing: no follower
 
@@ -19539,7 +19576,10 @@ func _roll_stock(tc: String, level: int, special: bool) -> Array:
 		if sub.is_empty():
 			continue
 		var goods: Array = []
-		for d: Dictionary in loot.call("roll", sub, maxi(1, level)):
+		loot.set("for_vendor", true)
+		var stock: Array = loot.call("roll", sub, maxi(1, level))
+		loot.set("for_vendor", false)
+		for d: Dictionary in stock:
 			if d.has("item") and String((d["item"] as Dictionary).get("name", "")) != SHARD_ITEM:
 				goods.append(d["item"])
 		if goods.is_empty():
@@ -20542,6 +20582,13 @@ func _arrive_to_use() -> void:
 	if piece.has_meta("hero_portal"):  # the hero's town portal: to the town, or back and closed
 		_through_town_portal(piece)
 		return
+	if operate.begins(piece):
+		return  # used when its animation or its time is done
+	_use_now(piece)
+
+
+## The hero uses a thing: near enough and done with what it takes (operate.gd).
+func _use_now(piece: Node3D) -> void:
 	var worn: bool = shrines != null and shrines.call("used_up", piece)
 	if shrines != null and shrines.call("use", piece):  # a shrine's buff, a health well
 		if not worn:  # (a used shrine, an empty well: nothing happens, and no script hears of it)

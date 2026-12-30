@@ -1215,7 +1215,12 @@ func _show_enchant() -> void:
 		return
 	var affixes: Array = item.get("affixes", [])
 	var locked := int(item.get("enchanted_slot", -1))
-	var ok: bool = int(main.get("gold")) >= enchant_cost(item) and _has_all(_enchant_ingredients(item))
+	var need := int(_loot().call("enchant_level_needed", int(row.get("type", -1))))
+	if level() < need:  # (too low a Mystic for this kind of item)
+		var low := Label.new()
+		low.text = "%s: %s %d" % [_word("Mystic"), _word("Level"), need]
+		list.add_child(low)
+	var ok: bool = level() >= need and int(main.get("gold")) >= enchant_cost(item) and _has_all(_enchant_ingredients(item))
 	for i in affixes.size():
 		if (locked >= 0 and i != locked) or _inherent(item, int(affixes[i])):
 			continue
@@ -1232,6 +1237,8 @@ func enchant(item: Dictionary, i: int) -> bool:
 	var by_affix: Dictionary = loot.get("affix_by_gbid")
 	if not can_enchant(item) or i >= affixes.size() or _inherent(item, int(affixes[i])):
 		note.text = _word("That item cannot be enchanted.")
+		return false
+	if level() < int(loot.call("enchant_level_needed", int(item.get("type", -1)))):
 		return false
 	var old := int(affixes[i])
 	var families := {}

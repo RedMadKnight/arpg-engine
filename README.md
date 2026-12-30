@@ -572,6 +572,14 @@ Greed's portal (no world for it), the Blackrock ledger. The window's
 words are the game's (Console_Kanais_Cube.stl); the recipes' titles are KanaisRecipes.stl's (found by
 their English words, its keys not being the rows' names), ours for the Blackrock ledger.
 
+**Using things** (viewer/operate.gd). The hero plays the animation the thing's actor names and the thing works
+at its contact; one with a use time takes that long, with a bar if it asks for one, and walking off or losing
+life stops it. Chests and lore books marked so open as the hero comes near (their reach is ours). Vendors'
+goods are picked by the drop tables' vendor weights, a bag's contents fall at its own or its treasure class's
+forced level without magic or gold find, and the Mystic enchants a kind of item from the level its type names.
+A follower is dressed lightly, middling or heavily by the hero's level. Actors that name an effect for burning,
+poison, frost or their rank (mostly bosses) wear it while the state lasts.
+
 **An item's own damage and armour** (loot.gd vary). Rolled from the item's seed: the least damage plus 0 to its
 variance, the spread plus 0 to its own, the armour plus 0 to its delta, each to the nearest whole; a crafted
 weapon's damage is not varied and a primal has the whole armour. An item naming a base item (every legendary)

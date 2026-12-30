@@ -85,10 +85,18 @@ static func look_events(perm: Dictionary) -> Array:
 	var out := []
 	for e: Dictionary in perm.get("events", []):
 		var file := String(e.get("file", ""))
-		if file.ends_with(".efg") or file.ends_with(".prt"):
+		if file.get_extension() in ["shk", "xpl", "trl", "lit", "acr"] or e.has("flash") or int(e.get("trigger", -1)) == 7:  # the event itself, after the rest
+			out.append([float(e.get("time", 0.0)), file, int(e.get("hardpoint", 0)), int(e.get("attach", 0)),
+					_chance(e), float(e.get("delay_min", 0.0)), float(e.get("delay_delta", 0.0)), 1.0, e])
+		elif file.ends_with(".efg") or file.ends_with(".prt"):
 			out.append([float(e.get("time", 0.0)), file, int(e.get("hardpoint", 0)), int(e.get("attach", 0)),
 					_chance(e), float(e.get("delay_min", 0.0)), float(e.get("delay_delta", 0.0)), float(e.get("particle_scalar", 1.0))])
 	return out
+
+
+## An actor that is there as long as the animation plays (main.gd _animation_event): not too late for it.
+static func _lasting(e: Array) -> bool:
+	return e.size() > 8 and String(e[1]).ends_with(".acr") and int((e[8] as Dictionary).get("trigger", -1)) == 0
 
 
 ## An event's chance (0..1). The keyed attachment's chance is one byte at +8 (three padding bytes after
@@ -170,7 +178,7 @@ func keys_passed(piece: Node3D, anim: Animation, from: float, now: float, fresh 
 		for e: Array in anim.get_meta("looks", []):
 			var due: float = e[0]
 			if not ((due > from and due <= now) if now >= from else (due > from or due <= now)) \
-					or fresh and now - due > LOOK_LATE or float(e[4]) <= 0.0 or randf() >= float(e[4]):
+					or fresh and now - due > LOOK_LATE and not _lasting(e) or float(e[4]) <= 0.0 or randf() >= float(e[4]):
 				continue
 			var hold := _delay(float(e[5]), float(e[6]))
 			if hold <= 0.0:

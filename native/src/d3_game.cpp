@@ -2727,7 +2727,7 @@ Dictionary D3Game::effect_item(const d3::EffectItem &it) const {
 	// system 1, light 2, sound 3, explosion 6, shake 11; an actor or particle item may name another
 	// effect group (group 14) or a rope (group 32) instead
 	d["file"] = from_latin1(e.trigger == 4 && e.group == 45 ? path_of(45, "Trail", "trl", e.handle)
-			: (e.attach == 0 || e.attach == 1) && e.group == 14 ? path_of(14, "EffectGroup", "efg", e.handle)
+			: e.group == 14 ? path_of(14, "EffectGroup", "efg", e.handle)
 			: (e.attach == 0 || e.attach == 1) && e.group == d3::ROPE_GROUP ? path_of(d3::ROPE_GROUP, "Rope", "rop", e.handle)
 			: e.attach == 0 && e.group == 1 ? path_of(1, "Actor", "acr", e.handle)
 			: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
@@ -2947,7 +2947,7 @@ Dictionary D3Game::read_actor_info(const String &name) {
 		// the target file by its attach kind: a particle system (1), a light (2), a sound (3), an
 		// explosion (6) or a camera shake (11); an actor or particle one may name an effect group instead
 		d["file"] = from_latin1(e.trigger == 4 && e.group == 45 ? path_of(45, "Trail", "trl", e.handle)
-			: (e.attach == 0 || e.attach == 1) && e.group == 14 ? path_of(14, "EffectGroup", "efg", e.handle)
+			: e.group == 14 ? path_of(14, "EffectGroup", "efg", e.handle)
 				: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
 				: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle)
 				: e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle)
@@ -3160,8 +3160,10 @@ Array D3Game::animation_info(const String &ani_name) {
 			ev["attach"] = e.attach;
 			ev["group"] = e.group;
 			ev["file"] = from_latin1(e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle)
-					: (e.attach == 0 || e.attach == 1) && e.group == 14 ? path_of(14, "EffectGroup", "efg", e.handle)
+					: e.group == 14 ? path_of(14, "EffectGroup", "efg", e.handle)
+					: e.attach == 0 && e.group == 1 ? path_of(1, "Actor", "acr", e.handle)
 					: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
+					: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle)
 					: e.attach == 5 && e.group == d3::AMBIENT_GROUP ? path_of(d3::AMBIENT_GROUP, "AmbientSound", "ams", e.handle)
 					: e.attach == 6 && e.group == 17 ? path_of(17, "Explosion", "xpl", e.handle)
 					: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle)
@@ -3176,6 +3178,18 @@ Array D3Game::animation_info(const String &ani_name) {
 			ev["particle_scalar"] = e.particle_scalar;
 			ev["hardpoint"] = int64_t(e.hardpoint);
 			ev["hardpoint2"] = int64_t(e.hardpoint2);
+			ev["scale"] = e.scale;
+			ev["trigger_flags"] = int64_t(e.trigger_flags);
+			ev["ignore_owner_scale"] = e.ignore_owner_scale;
+			ev["actor_life"] = e.actor_life / 60.0;
+			if (e.trigger == 32) {
+				d3::ActorEvent f;
+				f.flash_add = e.flash_add;
+				f.flash_add_ticks = e.flash_add_ticks;
+				f.flash_mul = e.flash_mul;
+				f.flash_mul_ticks = e.flash_mul_ticks;
+				ev["flash"] = flash_array(f);
+			}
 			events.push_back(ev);
 		}
 		d["events"] = events;

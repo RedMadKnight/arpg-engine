@@ -125,6 +125,16 @@ void read_switch_data(const View &view, const View &r, AniPermutation &perm) {
 		e.group = events.i32(at + 0x30);
 		e.handle = events.i32(at + 0x34);
 		e.footstep = events.i32(at + 0xA4);
+		e.trigger_flags = events.u32(at + 0x80);
+		e.ignore_owner_scale = events.i32(at + 0x84) != 0;
+		e.scale = events.f32(at + 0x8C);
+		e.actor_life = events.i32(at + 0xAC);
+		if (e.trigger == 32) {
+			e.flash_add = events.u32(at + 0xB0);
+			e.flash_add_ticks = events.i32(at + 0xB4);
+			e.flash_mul = events.u32(at + 0xB8);
+			e.flash_mul_ticks = events.i32(at + 0xBC);
+		}
 		perm.events.push_back(e);
 	}
 	sized(view, r, 0x138, NONLINEAR_SIZE * perm.keyframes, "nonlinear offsets");

@@ -243,8 +243,12 @@ func _process(_delta: float) -> void:
 # --- the hero's artisans ---
 
 func level() -> int:
+	return level_of(crafter)
+
+
+func level_of(kind: int) -> int:
 	var levels: Dictionary = (main.call("account_crafters") as Dictionary).get("levels", {})
-	return maxi(int(levels.get(str(crafter), START_LEVEL)), START_LEVEL)
+	return maxi(int(levels.get(str(kind), START_LEVEL)), START_LEVEL)
 
 
 func _set_level(n: int) -> void:
@@ -255,6 +259,7 @@ func _set_level(n: int) -> void:
 	own[str(crafter)] = n
 	hero["artisans"] = own
 	_save_stash()
+	main.call("show_workshops")
 
 
 func _stash() -> Object:

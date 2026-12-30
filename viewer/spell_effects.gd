@@ -384,6 +384,21 @@ func _burrow_in(piece: Node3D, power: String, hide := false) -> void:
 	s["burrow"] = true
 	if hide:
 		_hide(piece, true)
+	# its Burrowed Effect Group (a sand shark's, a scavenger's trail in the ground) till it comes out
+	var trail := _burrow_trail(piece)
+	if not trail.is_empty() and main.effect_groups != null:
+		main.effect_groups.keep_next = true
+		piece.set_meta("burrow_trail", int(main.effect_groups.call("play", trail, piece, piece.position)))
+		main.effect_groups.keep_next = false
+
+
+const TAG_BURROWED_EFFECT := 0x121D6
+func _burrow_trail(piece: Node3D) -> String:
+	var g: Object = main.call("_native_game")
+	if g == null:
+		return ""
+	var sno := int(((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("sno_tags", {}) as Dictionary).get(TAG_BURROWED_EFFECT, -1))
+	return "EffectGroup\\%s.efg" % g.call("sno_name", 14, sno) if sno > 0 else ""
 
 
 func _burrow_out(piece: Node3D) -> void:
@@ -391,6 +406,8 @@ func _burrow_out(piece: Node3D) -> void:
 	if not s.has("burrow"):
 		return
 	s.erase("burrow")
+	if main.effect_groups != null:
+		main.effect_groups.call("end_burrow_trail", piece)
 	_hide(piece, false)
 
 

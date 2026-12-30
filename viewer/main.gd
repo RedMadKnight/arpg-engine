@@ -2111,6 +2111,8 @@ func _glow_materials(piece: Node3D, only_fx := false, keep_alpha := false) -> in
 		if made == null or made is StandardMaterial3D and (made as StandardMaterial3D).albedo_texture == null:
 			mi.visible = false  # no texture of it is known: a solid white shape (ours: not shown)
 			continue
+		if shader_map.contains("_opaque") and not shader_map.contains("unlit") and not _effect_shader(shader_map):
+			continue  # flesh, wood, stone (what is left of a broken thing): lit like any other
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var slots: Dictionary = mi.get_meta("slots", {})
 		var scrolls: Dictionary = mi.get_meta("scrolling", {})
@@ -9278,7 +9280,7 @@ func lay_trail(file: String, piece: Node3D, points: Array, h1: int, h2: int, las
 func _swing_trails(fast := 1.0) -> void:
 	if walker == null:
 		return
-	var stroke: Array = _ani_looks(String(walker.get_meta("attack_ani", "")))[4]
+	var stroke: Array = _ani_looks(String(walker.get_meta("attack_ani", "")))[2]
 	for t: Array in walker.get_meta("weapon_trails", []):
 		if not is_instance_valid(t[0]):
 			continue
@@ -12445,6 +12447,8 @@ func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, tu
 	piece.set_meta("holds", hold)
 	piece.set_meta("state_anim", false)
 	player.active = true
+	if sfx != null:
+		sfx.awake[player] = true  # looked at from its first frame: a pose is over before the next look round
 	if piece.get_meta("posed", false) and String(key).begins_with("pose_"):
 		player.stop()  # a pose animation starts from the pose shown now by itself
 		player.play(StringName("act/" + key))
@@ -12554,12 +12558,52 @@ func _mount_on_hardpoint(g: Object, piece: Node3D, app: String, hash: int, node:
 ## A look of an actor's animation as its key passes (sfx.gd look_events): an effect group on the actor (a
 ## monk's kick, a barbarian's revenge, a monster's blow), or a particle.
 func _animation_look(piece: Node3D, e: Array) -> void:
-	if not String(e[1]).ends_with(".efg"):
+	if e.size() > 8:
+		_animation_event(piece, e[8])
+	elif not String(e[1]).ends_with(".efg"):
 		_spray(_native_game(), piece, e)
 	elif effect_groups != null:
 		var handle := int(effect_groups.call("play", String(e[1]), piece, piece.position))
 		if handle != 0:  # an endless item would stay, one more at every loop
 			get_tree().create_timer(ANIM_SPRAY_LASTS).timeout.connect(func() -> void: effect_groups.call("remove", handle))
+
+
+## Any other event of an animation: a trail; a shake, a blast, a light, a hit flash, an actor left there (a
+## broken thing's pieces, a goblin's pack) or one that is on it as long as the animation plays (a workshop's
+## bench), not once more at each loop.
+const TRIGGER_DELETE := 7
+const BLAST_AFTER := 0.12  # seconds
+func _animation_event(piece: Node3D, e: Dictionary) -> void:
+	var file := String(e.get("file", ""))
+	if effect_groups == null:
+		return
+	if int(e["trigger"]) == TRIGGER_DELETE:  # what the animation has put on so far goes
+		for held: Array in (piece.get_meta("animation_actors", {}) as Dictionary).values():
+			effect_groups.call("remove", held[0])
+		piece.remove_meta("animation_actors")
+		return
+	var item := e.duplicate()
+	item.erase("delay_delta")  # (waited for already)
+	var stays := file.ends_with(".acr") and int(e["trigger"]) == TRIGGER_ADD_ATTACHMENT
+	var on: Dictionary = piece.get_meta("animation_actors", {})
+	var key := "%s|%d|%.3f" % [file, int(e.get("hardpoint", 0)), float(e.get("time", 0.0))]
+	if stays:
+		var player: AnimationPlayer = effect_groups.call("_player_of", piece)
+		var now: String = EffectGroupsLib._animation_of(player)
+		if on.has(key):  # [handle, animation]
+			if on[key][1] == now and effect_groups.playing.has(on[key][0]) and effect_groups.call("_loops", player, now):
+				return
+			effect_groups.call("remove", on[key][0])
+		item["stays"] = now
+		item["trigger_flags"] = int(item.get("trigger_flags", 0)) | EffectGroupsLib.ENDS_WITH_ANIMATION
+	if file.ends_with(".xpl"):  # once the pieces put down by the same key are there to be thrown (ours)
+		item["delay"] = BLAST_AFTER
+	var handle := int(effect_groups.call("play_event", item, piece))
+	if stays:
+		on[key] = [handle, item["stays"]]
+		piece.set_meta("animation_actors", on)
+	elif file.ends_with(".lit") and handle != 0:
+		get_tree().create_timer(ANIM_SPRAY_LASTS).timeout.connect(func() -> void: effect_groups.call("remove", handle))
 
 
 ## One particle of an animation (`s`: sfx.gd look_events' [time, file, hardpoint hash, attach type..]) put out on
@@ -14575,6 +14619,7 @@ func _play_hero(hero: Dictionary) -> void:
 	var come: Array = scripting.call("companions_arrive", script_entries, current_hero.get("companions", []),
 			arrival_by_way or not arrival_waypoint.is_empty() or new_game, String(current_hero.get("world", "")))
 	scripting.call("world_ready", script_entries)
+	show_workshops()
 	scripting.call("companions_follow", come)
 	scripting.call("scenes_resume", current_hero.get("scenes_away", []))
 	quests.call("happened", "world", String(current_hero.get("world", "")))  # objective 6, Enter World
@@ -15151,7 +15196,7 @@ func _fight_work() -> void:
 		var job: Array = fight_queue.pop_front()
 		ahead_lock.unlock()
 		var made: Variant = _read_ragdoll(h, job[0]) if job.size() > 2 \
-				else _looks_of(h.call("animation_info", job[0])) if String(job[1]).is_empty() \
+				else _looks_of(h.call("animation_info", job[0]), String(job[0]).get_file().get_basename().to_lower()) if String(job[1]).is_empty() \
 				else [ModelLoader.parse_glb_buffer(h.call("animation_glb", job[0], job[1])), h.call("animation_info", job[0])]
 		ahead_lock.lock()
 		ahead[_fight_key(job)] = made
@@ -18984,6 +19029,8 @@ func _dismiss_hero_pet(e: Dictionary, dies := false) -> void:
 	piece.set_meta("dead", true)
 	if piece.has_meta("spell"):
 		SpellEffectsLib.died(piece)
+	if effect_groups != null:
+		effect_groups.call("end_burrow_trail", piece)
 	for w: Dictionary in wanderers.duplicate():
 		if w["piece"] == piece:
 			wanderers.erase(w)
@@ -19692,11 +19739,39 @@ func unlock_follower(name: String) -> void:
 		scripting.call("apply_ranges")
 
 
+## The artisans' workshops in the world (actors with a crafter type, tag 0x10912): each in the gizmo state of
+## its artisan's level (animation tags Gizmo State 1 to 10, whose event puts that level's bench there), 0 (its
+## idle) while the artisan is not the hero's. (The Transition between two, tags 0x11500 on, is left out: its golden
+## wipe is not drawn as the game's.)
+const TAG_CRAFTER_TYPE := 0x10912
+const WORKSHOP_LEVELS := 10
+func show_workshops() -> void:
+	var g := _native_game()
+	if g == null or artisan_panel == null or current_hero.is_empty():
+		return
+	for piece: Variant in world_actors:
+		if not is_instance_valid(piece) or not (piece as Node3D).has_meta("actor"):
+			continue
+		var tags: Dictionary = (g.call("actor_info", String(piece.get_meta("actor"))) as Dictionary).get("tags", {})
+		var kind := int(tags.get(TAG_CRAFTER_TYPE, -1))
+		if kind < 0 or _act_animation(g, piece, TAG_GIZMO_STATE_1).is_empty():
+			continue
+		var level := clampi(int(artisan_panel.call("level_of", kind)), 1, WORKSHOP_LEVELS) if crafter_unlocked(kind) else 0
+		if int(piece.get_meta("workshop", 0)) == level:
+			continue
+		piece.set_meta("workshop", level)
+		if level > 0:
+			_act_once(g, piece, TAG_GIZMO_STATE_1 + 0x10 * (level - 1), true, 0.0, false)
+		else:
+			_rest(piece)
+
+
 func unlock_crafter(kind: int) -> void:
 	if kind < 0 or crafter_unlocked(kind):
 		return
 	(current_hero["crafters"] as Array).append(kind)
 	_save_hero()
+	show_workshops()
 	if scripting != null:
 		scripting.call("apply_ranges")
 	var name: String = ArtisanLib.CRAFTERS.get(kind, "")
@@ -22591,32 +22666,29 @@ func _ani_looks(ani: String) -> Array:
 		var ready: Variant = _ahead_take("looks:" + ani)  # (_prepare_fights)
 		var g := _native_game()
 		ani_looks[ani] = ready if ready is Array \
-				else _looks_of(g.call("animation_info", ani) if g != null and not ani.is_empty() else [])
+				else _looks_of(g.call("animation_info", ani) if g != null and not ani.is_empty() else [], ani.get_file().get_basename().to_lower())
 	return ani_looks[ani]
 
 
 ## _ani_looks' row of an animation, from its animation_info (no table of ours is touched: a thread's too).
-static func _looks_of(perms: Array) -> Array:
+## Of the permutation that plays: the one named as its file, else the first (_chosen_animation).
+static func _looks_of(perms: Array, stem := "") -> Array:
+	var main_one := perms.filter(func(p: Dictionary) -> bool: return String(p["name"]).to_lower() == stem)
+	if not main_one.is_empty():
+		perms = main_one
 	var events := []
 	var length := 0.0
-	var jolts := []
-	var laid := []  # its trails: [[time (s), file, hardpoint hash, hardpoint hash]]
 	var stroke := []  # its weapon's stroke: [start, end] (s), from the TRIGGER_TRAIL events
 	for perm: Dictionary in perms:
 		length = maxf(length, float(perm["keyframes"]) / maxf(float(perm["fps"]), 1.0))
 		for e: Dictionary in perm["events"]:
 			if int(e["trigger"]) == TRIGGER_CHANGE_LOOK and int(e.get("look", 0)) != 0:
 				events.append([float(e["time"]), int(e["look"])])
-			var file := String(e.get("file", ""))
-			if file.ends_with(".shk") or file.ends_with(".xpl"):
-				jolts.append([float(e["time"]), file])
-			elif file.ends_with(".trl"):
-				laid.append([float(e["time"]), file, int(e.get("hardpoint", 0)), int(e.get("hardpoint2", 0))])
 			if int(e["trigger"]) == TRIGGER_TRAIL:
 				stroke.append(float(e["time"]))
-		break  # the first permutation
+		break
 	stroke.sort()
-	return [events, length, jolts, laid, [stroke[0], stroke[stroke.size() - 1]] if stroke.size() >= 2 else []]
+	return [events, length, [stroke[0], stroke[stroke.size() - 1]] if stroke.size() >= 2 else []]
 
 
 ## An animation begins on `piece`: its change-look events happen at their times (all at once when
@@ -22631,20 +22703,6 @@ func _watch_looks(piece: Node3D, ani: String, at_end := false) -> void:
 	if g == null or not is_instance_valid(piece) or ani.is_empty():
 		return
 	var info: Array = _ani_looks(ani)
-	if not at_end:
-		for j: Array in info[2]:
-			if float(j[0]) <= 0.0:
-				jolt(String(j[1]), piece)
-			else:
-				get_tree().create_timer(float(j[0])).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
-					if is_instance_valid(piece) and piece.is_inside_tree():
-						jolt(String(j[1]), piece)))
-		if not (info[3] as Array).is_empty() and piece.has_meta("app"):
-			var points: Array = Attachments.native_json(g.call("appearance_info", String(piece.get_meta("app")))) \
-					.get("hardpoints", [])
-			for t: Array in info[3]:
-				get_tree().create_timer(maxf(float(t[0]), 0.0)).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
-					lay_trail(String(t[1]), piece, points, int(t[2]), int(t[3]))))
 	var steps: Array = (info[0] as Array).duplicate()
 	var opening := _act_animation(g, piece, TAG_OPENING)
 	if ani == opening:
@@ -30512,9 +30570,10 @@ func _shatter(g: Object, piece: Node3D, as_it_stands := false, throw := true, la
 			return
 		player.stop(true)
 		player.active = false
-		physics.space = piece.get_parent() as Node3D
+		physics.space = (walker if walker != null and is_instance_valid(walker) else piece).get_parent() as Node3D
 		var to_game := physics.to_game_of(sk)
-		var from_hero := piece.position - walker.position if walker != null else Vector3.ZERO
+		var stood := physics.space.to_local(piece.global_position)  # (an effect's own stands in its node)
+		var from_hero := stood - walker.position if walker != null else Vector3.ZERO
 		from_hero.z = 0.0
 		var parts: Array = []
 		for b: int in order:
@@ -30522,7 +30581,7 @@ func _shatter(g: Object, piece: Node3D, as_it_stands := false, throw := true, la
 			var centre: Vector3 = info.get("centre", Vector3.ZERO)
 			var pose := sk.get_bone_global_pose(b)
 			var at: Vector3 = to_game * (pose * centre)
-			var out := Vector3(at.x - piece.position.x, at.y - piece.position.y, 0.0)
+			var out := Vector3(at.x - stood.x, at.y - stood.y, 0.0)
 			out = out.normalized() if out.length() > 0.01 else Vector3(randf_range(-1, 1), randf_range(-1, 1), 0).normalized()
 			var axis := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)).normalized()
 			var part := {"bone": b, "centre": centre}
@@ -30543,6 +30602,33 @@ func _shatter(g: Object, piece: Node3D, as_it_stands := false, throw := true, la
 			parts.append(part)
 		physics.drop_bones(sk, parts, 0.25, landed, rd.get("mat", {}), rd.get("joints", []) if not shaped.is_empty() else [])))
 	return true
+
+
+## An actor put down by an event (what is left of a broken thing: `root` is effect_at's) whose own animation
+## sets its ragdoll going (trigger 27) and that has more than one bone with a shape: its pieces are let go, for
+## its blast to throw. The animation's later keys come then too (it plays no more).
+const LOOSE_AFTER := 0.05  # seconds: its animation's first keys have passed by then (ours)
+func loose_pieces(root: Node3D, actor: String) -> void:
+	var piece := root.get_child(0) as Node3D if root.get_child_count() > 0 else null
+	var player := piece.get_node_or_null("Idle") as AnimationPlayer if piece != null else null
+	if player == null or player.assigned_animation == &"":
+		return
+	var anim := player.get_animation(player.assigned_animation)
+	if (anim.get_meta("ragdoll_at", []) as PackedFloat32Array).is_empty():
+		return
+	piece.set_meta("actor", actor)
+	var loose := (_ragdoll_of(piece).get("bones", []) as Array).filter(func(b: Dictionary) -> bool: return bool(b.get("piece", false)))
+	if loose.size() < 2:
+		return
+	if root.has_meta("effect_life"):  # (it lies there for its event's own time, not its animation's)
+		root.remove_meta("effect_life")
+	get_tree().create_timer(maxf(anim.get_meta("ragdoll_at")[0], LOOSE_AFTER)).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
+		if not is_instance_valid(piece) or not piece.is_inside_tree() or walker == null:
+			return
+		var at := player.current_animation_position if player.is_playing() else anim.length
+		_shatter(_native_game(), piece, true, false)
+		if sfx != null and at < anim.length:
+			sfx.call("keys_passed", piece, anim, at, anim.length)))
 
 
 ## An actor's ragdoll and physics, read once: per bone {piece (a shape with mass), centre (its main

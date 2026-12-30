@@ -34,6 +34,12 @@ struct AniEvent {
 	uint32_t look = 0;  // tLookLink.dwLookHash (TriggerEvent +0x5c): a change-look event's look
 	// the two hardpoint links' hashes (TriggerEvent +0x44, +0x50): a trail (eType 4) runs between them
 	uint32_t hardpoint = 0, hardpoint2 = 0;
+	uint32_t flash_add = 0, flash_mul = 0;  // a hit flash (trigger 32), as an actor's event has it
+	int32_t flash_add_ticks = 0, flash_mul_ticks = 0;
+	int32_t actor_life = 0;  // dwSpawnedActorLife, ticks
+	uint32_t trigger_flags = 0;
+	float scale = 1;
+	bool ignore_owner_scale = false;
 };
 
 struct AniPermutation {

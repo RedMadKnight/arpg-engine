@@ -170,6 +170,14 @@ func end_buffs_on(piece: Node3D) -> void:
 			buff_on.erase(key)
 			buff_until.erase(key)
 			remove(h)
+	end_burrow_trail(piece)
+
+
+## What spell_effects.gd puts on one that goes under the ground.
+func end_burrow_trail(piece: Node3D) -> void:
+	if piece.has_meta("burrow_trail"):
+		remove(int(piece.get_meta("burrow_trail")))
+		piece.remove_meta("burrow_trail")
 
 
 ## The buff looks of a power on an actor: of its buff `n`, -1 of every one. How many were there; `end` takes
@@ -460,6 +468,7 @@ func play_event(item: Dictionary, piece: Node3D) -> int:
 	_next += 1
 	playing[handle] = []
 	born[handle] = Time.get_ticks_msec()
+	_prune()
 	var wait := float(item.get("delay", 0.0)) + randf() * float(item.get("delay_delta", 0.0))
 	if wait <= 0.0:
 		_event_now(g, handle, item, piece)
@@ -473,8 +482,9 @@ func play_event(item: Dictionary, piece: Node3D) -> int:
 
 
 func _event_now(g: Object, handle: int, item: Dictionary, piece: Node3D) -> void:
-	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
-	var app := String(info.get("appearance", ""))
+	var app := String(piece.get_meta("app", ""))
+	if app.is_empty():
+		app = String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("appearance", ""))
 	if int(item.get("trigger", 0)) != TRIGGER_SPAWN or not int(item.get("attach", -1)) in [ATTACH_PARTICLE, ATTACH_LIGHT]:
 		_item(g, handle, item, piece, app, piece.position)
 		return
@@ -632,11 +642,13 @@ func _actor(g: Object, file: String, item: Dictionary, piece: Node3D, app: Strin
 	var by := 1.0 if spawned else _attachment_scale(piece, hash)  # (only what is attached)
 	var own := 1.0 if bool(item.get("ignore_owner_scale", false)) else _scale_in(world, piece) * by
 	var at := world.global_transform.affine_inverse() * (main.call("_hardpoint_now", g, piece, app, hash) as Transform3D)
-	var node: Node3D = main.call("effect_at", file, at.origin, 0.0, 1.0, false, true, null if spawned else piece,
+	var node: Node3D = main.call("effect_at", file, at.origin, 0.0, 1.0, false, not item.has("stays"), null if spawned else piece,
 			size * own, at.basis.orthonormalized())
 	if node != null and not spawned:  # it stands in the world, not in its owner: no part of its body to light or break
 		following.append([node, main.call("_hardpoint_follower", g, piece, app, hash), piece, size * (1.0 if bool(item.get("ignore_owner_scale", false)) else by),
 				bool(item.get("ignore_owner_scale", false))])
+	elif node != null:
+		main.call("loose_pieces", node, file)
 	return node
 
 
@@ -962,6 +974,8 @@ func _make(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 			if file.ends_with(".acr"):
 				if _put_off("actor", g, handle, item, piece, app, at, other, ends):
 					return
+				if item.has("stays") and piece != null and _animation_of(_player_of(piece)) != String(item["stays"]):
+					return  # its owner has gone on to another animation meanwhile
 				var deep: int = main.effect_depth  # (put off, it is still as deep as the look it is on)
 				main.effect_depth = maxi(deep, int(piece.get_meta("effect_deep", 0)) if piece != null else 0)
 				var node: Node3D = _actor(g, file, item, piece, app, place)
@@ -969,7 +983,8 @@ func _make(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 				if node != null:
 					playing[handle].append(node)
 					var life := float(item.get("actor_life", 0.0))  # (a spawned one's own; ours: its animation's length, at most that)
-					main.call("effect_release", node, life if life > 0.0 and int(item.get("trigger", 0)) == TRIGGER_SPAWN else ACTOR_LINGER)
+					if not item.has("stays"):  # (else: till its owner's animation ends, _bind)
+						main.call("effect_release", node, life if life > 0.0 and int(item.get("trigger", 0)) == TRIGGER_SPAWN else ACTOR_LINGER)
 		ATTACH_VIBRATION:  # a Vibration SNO (group 68) for the pad
 			main.call("vibrate", int(item.get("handle", 0)), place, piece)
 		ATTACH_SHAKE, ATTACH_EXPLOSION:

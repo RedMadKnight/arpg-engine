@@ -18,6 +18,21 @@ const RECOIL_IMMUNE := 0x50290
 const KNOCKBACK_IMMUNE := 0x502A0
 const INVULNERABLE := 0x503A1        # Is Invulnerable During
 const UNINTERRUPTABLE := 0x503A2     # Is Uninterruptable During
+const CANCELLABLE := 0x50360         # Is Cancellable (default 1)
+const CANCELS_OTHERS := 0x50370      # Cancels Other Powers: begun over another power's animation
+const NO_RECAST := 0x50381           # No Recast Until Last Anim Frame
+const TAKES_FOES := [0x501B0, 0x501B1]  # TargetEnemies, CastTargetEnemies
+const NEEDS_TARGET := 0x502F0        # RequiresTarget: someone or a place; none: it is cast where the hero stands
+const NEEDS_ACTOR := 0x50230         # RequiresActorTarget
+const NEEDS_CORPSE := 0x503AF        # CastTargetNecroCorpsesOnly
+const STAYS := 0x50240               # DontWalkCloserIfOutOfRange
+const EXTENDS := 0xA7331             # Extends Target To Attack Radius
+const PATH_CLIP := 0xA7332           # Check Path Then Clip To Pathable Attack Radius
+const PAD_AUTO := 0x98000            # Controller Auto Targets
+const PAD_AUTO_ON := 0xAE200         # Controller Auto Targeting Enabled (default 1)
+const PAD_MIN_RANGE := 0x98001       # Controller Min Range
+const PAD_OFFSET := 0x98005          # Controller Offset From Auto Target
+const PAD_RADIAL := 0xAE203          # Controller Prefers Radial Targetting
 const ITEM_TYPE := 0x50500           # Item Type Requirement (an item type's gbid, -1 none)
 const COMBO_PROC := 0x50864          # Combo Level 1..3 On Hit Proc Coefficient
 const RUNE_PROC := 0xB0100           # NoRune, RuneA .. RuneE Proc Scalar
@@ -54,6 +69,16 @@ static func number(g: Object, power: String, tag: int, fallback: float) -> float
 
 static func has(g: Object, power: String, tag: int, fallback := 0.0) -> bool:
 	return number(g, power, tag, fallback) != 0.0
+
+
+## Whether a power may be aimed at a foe at all; one that may not goes to the place it stands on.
+static func takes_foes(g: Object, power: String) -> bool:
+	return power.is_empty() or TAKES_FOES.any(func(tag: int) -> bool: return has(g, power, tag))
+
+
+## Whether the hero walks nearer to a foe out of the power's range before it is used.
+static func walks_up(g: Object, power: String) -> bool:
+	return power.is_empty() or takes_foes(g, power) and has(g, power, NEEDS_TARGET) and not has(g, power, STAYS)
 
 
 ## The share of on-hit effects a blow of the power brings: its On Hit Proc Coefficient, times its rune's Proc

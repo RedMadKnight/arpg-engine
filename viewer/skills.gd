@@ -27,10 +27,20 @@ const COLOURS := {"c_gold": "#e6c35c", "c_green": "#4cd964", "c_yellow": "#f2e94
 static var tag_names := {}  # name -> tag (POWER_TAGS, then d3sno's table when d3sno is set)
 
 
+## The class of a hero actor, a word of RESOURCES, whatever stands before it in the name ("Barbarian_Male",
+## "X1_Crusader_Female", "p6_Necro_Male" -> "necromancer"); the name's first word for no class.
+static func class_word(hero: String) -> String:
+	var base := hero.get_file().get_basename().to_lower()
+	for word: String in RESOURCES:
+		if base.contains(word):
+			return word
+	return "necromancer" if base.contains("necro") else base.get_slice("_", 0)
+
+
 ## The skill kit of a hero actor ("Barbarian_Male" -> SkillKit\Barbarian.skl, "Crusader_Female" ->
-## SkillKit\X1_Crusader.skl): the kit whose name ends in the actor's first word. "" when none.
+## SkillKit\X1_Crusader.skl): the kit whose name ends in the actor's class. "" when none.
 static func kit_for(g: Object, hero: String) -> String:
-	var word := hero.get_file().get_basename().get_slice("_", 0).to_lower()
+	var word := class_word(hero)
 	for n: String in g.call("list", "SkillKit" + char(92) + "*"):
 		var base := n.get_file().get_basename().to_lower()
 		if base == word or base.ends_with("_" + word):
@@ -416,7 +426,7 @@ static var icon_frames := {}  # frame hash -> [texture name, Rect2 in 0..1], fro
 
 
 static func resource_of(hero: String) -> Array:
-	return RESOURCES.get(hero.get_file().get_basename().get_slice("_", 0).to_lower(),
+	return RESOURCES.get(class_word(hero),
 			["Resource", 100.0, Color(0.5, 0.5, 0.5), false, ""])
 
 

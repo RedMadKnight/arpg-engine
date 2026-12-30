@@ -137,7 +137,7 @@ const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 
 
 func _class_index() -> int:
-	return HERO_CLASSES.get(hero_name.get_file().get_basename().get_slice("_", 0).to_lower(), -1)
+	return HERO_CLASSES.get(preload("res://viewer/skills.gd").class_word(hero_name), -1)
 
 
 func _hero_gender() -> String:

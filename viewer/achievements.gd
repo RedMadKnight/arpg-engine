@@ -503,9 +503,9 @@ func holds_all(conditions: Array, of: Dictionary) -> bool:
 
 
 func _class() -> int:
-	var name := String(main.get("player_choice")).get_file().get_basename()
+	var word: String = preload("res://viewer/skills.gd").class_word(String(main.get("player_choice")))
 	for i in CLASSES.size():
-		if name.containsn(CLASSES[i]):
+		if word == String(CLASSES[i]).to_lower():
 			return i
 	return -1
 

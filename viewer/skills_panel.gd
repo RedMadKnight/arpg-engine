@@ -278,7 +278,7 @@ func _word(english: String) -> String:
 
 ## Category names of the hero's kit: number -> word.
 func _category_names(powers: Array) -> Dictionary:
-	var hero := String(main.get("player_choice")).get_file().get_basename().get_slice("_", 0).to_lower()
+	var hero: String = preload("res://viewer/skills.gd").class_word(String(main.get("player_choice")))
 	var own: Array = CLASS_CATEGORIES.get(hero, [])
 	var extra := []
 	for s: Dictionary in powers:

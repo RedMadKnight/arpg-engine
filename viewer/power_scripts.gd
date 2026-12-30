@@ -1197,6 +1197,10 @@ func killed(piece: Node3D) -> void:
 				_remove_record(r, REASON_DEATH, true)
 	for r: Dictionary in _listening(HERO, "OnKillEffect"):
 		_buff_event(r, "OnKillEffect", [HERO, victim])
+
+
+## A foe fell to the hero or one of the hero's own (a pet, a follower): a necromancer's leaves a corpse.
+func fell(piece: Node3D) -> void:
 	if is_instance_valid(piece) and String(_class_row()[0] if not _class_row().is_empty() else "") == "Necromancer":
 		if bool(main.call("_leaves_no_corpse", String(piece.get_meta("actor", "")))):
 			return
@@ -3899,7 +3903,7 @@ func _hydra_power() -> void:
 
 ## The hero's class row of CLASSES ([] for none).
 func _class_row() -> Array:
-	return CLASSES.get(String(main.player_choice).get_file().get_basename().get_slice("_", 0).to_lower(), [])
+	return CLASSES.get(SkillsLib.class_word(String(main.player_choice)), [])
 
 
 ## Actors: life, resource, place, kind.

@@ -3710,7 +3710,7 @@ func _entry_holds(e: Dictionary, piece: Node3D = null) -> bool:
 ## The hero's class index (talk.gd HERO_CLASSES, the class flags' bits), -1 unknown.
 func _hero_class() -> int:
 	var choice := String(main.get("player_choice")) if main != null else ""
-	return int(preload("res://viewer/talk.gd").HERO_CLASSES.get(choice.get_file().get_basename().get_slice("_", 0).to_lower(), -1))
+	return int(preload("res://viewer/talk.gd").HERO_CLASSES.get(preload("res://viewer/skills.gd").class_word(choice), -1))
 
 
 ## Quest assigned / complete in an entry: a quest of the current act by its state (assigned: it left

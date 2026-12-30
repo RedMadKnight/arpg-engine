@@ -375,6 +375,9 @@ func _check_animation(game: RefCounted) -> void:
 	check(skills.resource_of("Barbarian_Male")[0] == "Fury" and skills.resource_of("Wizard_Female")[3] == false
 			and skills.int_tag(game, pow_name, 0x40200, -1) == -1 and skills.icon(game, pow_name, func(_n): return null) == null,
 			"a class's resource; a missing tag and icon")
+	check(skills.class_word("Actor" + char(92) + "X1_Crusader_Female.acr") == "crusader" and skills.class_word("p6_Necro_Male") == "necromancer"
+			and skills.resource_of("p6_Necro_Male")[0] == "Essence" and skills.class_word("Monk_Male") == "monk",
+			"a class whatever stands before it in the actor's name")
 	var desc_key: int = skills.label_hash("TA_Bash_desc")
 	var shares := [
 		skills.weapon_share(game, pow_name, {desc_key: "Smash for [{Script Formula 0}*100]% weapon damage over 2 seconds."}),

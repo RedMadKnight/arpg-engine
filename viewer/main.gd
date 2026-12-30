@@ -1307,7 +1307,7 @@ func _film_hero(of_actor := "") -> Array:
 	var actor := (of_actor if not of_actor.is_empty() else String(current_hero.get("actor", player_choice))).get_file().to_lower()
 	var word := ""
 	for pair: Array in [["barbarian", "Barb"], ["crusader", "Crusader"], ["demonhunter", "DHunter"],
-			["monk", "Monk"], ["necromancer", "Necromancer"], ["witchdoctor", "WitchDoc"], ["wizard", "Wiz"]]:
+			["monk", "Monk"], ["necro", "Necromancer"], ["witchdoctor", "WitchDoc"], ["wizard", "Wiz"]]:
 		if actor.replace("_", "").contains(String(pair[0])):
 			word = String(pair[1])
 	return [word, "F" if actor.contains("female") else "M"]
@@ -5663,12 +5663,12 @@ func _generator_slot() -> int:
 func _go_attack(piece: Node3D, slot: int) -> void:
 	if hero_dead:
 		return
-	if _hero_busy():
+	if _hero_busy() and not _may_cut(slot_power(slot) if slot >= 0 else ""):
 		return
 	use_target = null
 	attack_target = piece
 	attack_slot = slot
-	if _in_use_range(piece, slot):
+	if _in_use_range(piece, slot) or slot >= 0 and not PowerRules.walks_up(_native_game(), slot_power(slot)):
 		_attack_now()
 		return
 	_path_to_attack()
@@ -5867,8 +5867,9 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if not skill_unlocked(power):  # a skill the hero's level has not reached
 		_cast_status(power, "%s: %s" % [_skill_name(power), _word_filled("Required Level {c_white}{s1}{/c}", [skill_level(power)])], WARN_CANT)
 		return
-	if _hero_busy():
-		return  # a cast plays until its earliest interrupt (braki2 108)
+	var cuts := _hero_busy()  # a cast plays until its earliest interrupt (braki2 108)
+	if cuts and not _may_cut(power):
+		return
 	if _hero_held() and PowerRules.has(g, power, PowerRules.FAILS_IF_ROOTED):
 		_cast_status(power, _word("You cannot do that right now."), WARN_CANT)
 		return
@@ -5910,6 +5911,22 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if life_cost > 0.0 and life - life_cost < 1.0:
 		_cast_status(power, _word("Not enough %s to use this skill." % "Life"), WARN_LIFE)
 		return
+	if target != null and not PowerRules.takes_foes(g, power):  # one no foe can be aimed at: where it stands
+		at = _pad_screen_point(target.position)
+		target = null
+	var corpse := Vector3(NAN, 0, 0)
+	if PowerRules.has(g, power, PowerRules.NEEDS_CORPSE):  # the fallen nearest to what is pointed at, within its reach
+		corpse = _corpse_for(g, power, target.position if target != null else _ground_under(at))
+		if is_nan(corpse.x):
+			_cast_status(power, _word("This skill requires a corpse."), WARN_TARGET)
+			return
+	elif target == null and PowerRules.has(g, power, PowerRules.NEEDS_ACTOR):
+		target = _foe_for(power, _ground_under(at))
+		if target == null:
+			_cast_status(power, _word("This skill requires a target."), WARN_TARGET)
+			return
+	if cuts:
+		_cut_cast()
 	var stages := SkillsLib.combo_stages(g, power)
 	var stage := -1
 	var key: StringName
@@ -5975,18 +5992,20 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	var radius := SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
 	var aim := Vector3(NAN, 0, 0)
 	if radius > HIT_REACH * AREA_BEYOND:
-		aim = target.position if target != null else _ground_under(at)
+		aim = corpse if not is_nan(corpse.x) else target.position if target != null else _ground_under(at)
 		var facing := walker.rotation.z
 		if is_nan(aim.x):
 			aim = walker.position + Vector3(cos(facing), sin(facing), 0.0) * radius * 0.5
 		var off := aim - walker.position
-		if Vector2(off.x, off.y).length() > radius:
+		if Vector2(off.x, off.y).length() > radius or PowerRules.has(g, power, PowerRules.EXTENDS) and Vector2(off.x, off.y).length() > 0.01:
 			aim = walker.position + Vector3(off.x, off.y, 0.0).normalized() * radius
 		if walk_map != null:
 			aim = walk_map.centre_of(walk_map.nearest_walkable(aim, 8))
+			if PowerRules.has(g, power, PowerRules.PATH_CLIP):
+				aim = _pathable(aim)
 	# where the power is aimed (the target, the ground under the pointer, else ahead within its radius):
 	# its payload's shape points there
-	var point: Vector3 = target.position if target != null else _ground_under(at)
+	var point: Vector3 = corpse if not is_nan(corpse.x) else target.position if target != null else _ground_under(at)
 	if is_nan(point.x):
 		var ahead := walker.rotation.z
 		point = walker.position + Vector3(cos(ahead), sin(ahead), 0.0) * maxf(radius, HIT_REACH)
@@ -5998,6 +6017,13 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	pace = _scaled_pace(g, power, pace, point if is_nan(aim.x) else aim) * _speed_roll(walker_player)
 	_pace_player(walker_player, pace)
 	_set_interruptible(pace)
+	var whole := walker_player.current_animation_length / maxf(pace, 0.01)
+	if not PowerRules.has(g, power, PowerRules.CANCELLABLE, 1.0):
+		hero_free = [walker_player.current_animation, now + whole]
+	if PowerRules.has(g, power, PowerRules.NO_RECAST):
+		skill_ready[power] = maxf(float(skill_ready[power]), now + whole)
+	var cut_of := cast_cuts  # (its blows to come are dropped when another power cuts it)
+	cast_run = {}
 	var contact := _first_contact(walker_player) / pace
 	var walks := power_scripts != null and bool(power_scripts.call("runs", power)) and bool(power_scripts.call("is_walk", power))
 	if not walks and not is_nan(aim.x) and SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0:
@@ -6012,18 +6038,88 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		_special_walk(g, power, run, target.position if target != null else point)
 		return
 	if not run.is_empty():
+		cast_run = run
 		for moment: Array in _contact_moments(walker_player):
 			if stage >= 0 and int(moment[0]) != 0:
 				continue  # a combo stage uses only its animation's contact 0 (braki2 108)
 			if bool(power_scripts.call("contact_enabled", power, int(moment[0]))):
-				get_tree().create_timer(float(moment[1]) / pace).timeout.connect(
-						_script_lands.bind(power, name, run, int(moment[0])))
+				get_tree().create_timer(float(moment[1]) / pace).timeout.connect(func() -> void:
+					if cut_of == cast_cuts:
+						_script_lands(power, name, run, int(moment[0])))
 		get_tree().create_timer(maxf(walker_player.current_animation_length / pace, contact)).timeout.connect(
-				func() -> void: power_scripts.call("finish", run))
+				func() -> void:
+					if cut_of == cast_cuts:
+						power_scripts.call("finish", run))
 		return
 	listed_foe = target.get_instance_id() if target != null \
 			and _gap(target, Vector2(walker.position.x, walker.position.y)) <= (radius if radius > 0.0 else HIT_REACH) + 1.0 else 0
-	get_tree().create_timer(contact).timeout.connect(_skill_lands.bind(power, name, aim, reach, stage, point, target))
+	get_tree().create_timer(contact).timeout.connect(func() -> void:
+		if cut_of == cast_cuts:
+			_skill_lands(power, name, aim, reach, stage, point, target if is_instance_valid(target) else null))
+
+
+# --- what a power is aimed at, and one power cutting another ---
+const WARN_TARGET := 0x10227          # Invalid Target
+const FOE_NEAR_POINTER := 15.0        # ours: how near the pointer a foe is taken when the power needs one
+var cast_cuts := 0                    # how many casts were cut short
+var cast_run := {}                    # the script of the cast playing, {} for none
+
+
+## Whether `power` may begin over the one still playing: it cancels others, and that one is another that can be
+## cancelled and is not uninterruptable.
+func _may_cut(power: String) -> bool:
+	var g := _native_game()
+	var other := String(acting[0])
+	return not other.is_empty() and other != power and walker_player != null \
+			and walker_player.current_animation == StringName(acting[1]) and not _rolling() \
+			and PowerRules.has(g, power, PowerRules.CANCELS_OTHERS) \
+			and PowerRules.has(g, other, PowerRules.CANCELLABLE, 1.0) \
+			and not PowerRules.has(g, other, PowerRules.UNINTERRUPTABLE)
+
+
+func _cut_cast() -> void:
+	cast_cuts += 1
+	if not cast_run.is_empty() and power_scripts != null:
+		power_scripts.call("interrupt", cast_run)
+	cast_run = {}
+
+
+## The hero's corpse nearest to `p` (the hero, when nothing is pointed at) within the power's reach of the hero.
+func _corpse_for(g: Object, power: String, p: Vector3) -> Vector3:
+	var reach := SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
+	var best := Vector3(NAN, 0, 0)
+	var from := walker.position if is_nan(p.x) else p
+	for c: Variant in power_scripts.get("necro_corpses") if power_scripts != null else []:
+		if not is_instance_valid(c) or reach > 0.0 and _flat_distance(walker.position, (c as Node3D).position) > reach:
+			continue
+		if is_nan(best.x) or _flat_distance(from, (c as Node3D).position) < _flat_distance(from, best):
+			best = (c as Node3D).position
+	return best
+
+
+## The foe nearest to `p` for a power that needs one, within the power's range.
+func _foe_for(power: String, p: Vector3) -> Node3D:
+	if is_nan(p.x):
+		return null
+	var best: Node3D = null
+	var range_of := _use_range(power)
+	for foe: Node3D in world_actors:
+		if not is_instance_valid(foe) or not foe.get_meta("creature", false) or not foe.visible or foe.get_meta("dead", false) \
+				or not _target_foe(foe) or _flat_distance(walker.position, foe.position) > range_of:
+			continue
+		var far := _flat_distance(p, foe.position)
+		if far <= FOE_NEAR_POINTER and (best == null or far < _flat_distance(p, best.position)):
+			best = foe
+	return best
+
+
+## `aim` when there is a way to it on foot, else the farthest place towards it that there is one to.
+func _pathable(aim: Vector3) -> Vector3:
+	for k in 6:
+		var spot := walk_map.centre_of(walk_map.nearest_walkable(walker.position.lerp(aim, 1.0 - k / 6.0), 4))
+		if not walk_map.find_path(walker.position, spot).is_empty():
+			return spot
+	return walker.position
 
 
 ## --- Special walk (Template 30 and 41: a charge, a leap; the clean-room description of templates 30
@@ -6163,7 +6259,7 @@ func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> vo
 	var reach := SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
 	if SkillsLib.int_tag(g, power, TAG_CHARGE_STEERING, 0) != 0 and way.length() > WALK_REACH_MOST:
 		way = way.normalized() * WALK_REACH_MOST  # a steered charge's limit
-	elif reach > 0.0 and way.length() > maxf(reach, least):
+	elif reach > 0.0 and (way.length() > maxf(reach, least) or way.length() > 0.01 and PowerRules.has(g, power, PowerRules.EXTENDS)):
 		way = way.normalized() * maxf(reach, least)  # the point clipped to the power's reach (ours: always)
 	to = from + way
 	if walk_map != null and not walk_map.is_empty():
@@ -13808,6 +13904,8 @@ func _difficulty_row() -> Dictionary:
 ## A foe the hero killed: its experience (with the difficulty's bonus), levels gained, and its loot
 ## falling DROP_DELAY seconds later.
 func _reward(g: Object, piece: Node3D) -> void:
+	if power_scripts != null:
+		power_scripts.call("fell", piece)
 	if piece.get_meta("illusion", false) or piece.get_meta("no_reward", false):
 		return  # an Illusionist's copy gives nothing, nor a zombie's crawler
 	if loot == null:
@@ -30323,7 +30421,22 @@ func _pad_skill(slot: int, point := Vector3(NAN, 0, 0)) -> void:
 	pad_used = true
 	var dir := _pad_direction()
 	if is_nan(point.x):
-		var target: Node3D = pad_locked if _pad_lock_alive() else _pad_target(dir, false)
+		var g := _native_game()
+		var power := slot_power(slot)
+		# who is aimed at is the power's own rule: nobody for one that does not target by itself (its place is ahead)
+		var seeks := PowerRules.has(g, power, PowerRules.PAD_AUTO) and PowerRules.has(g, power, PowerRules.PAD_AUTO_ON, 1.0)
+		var target: Node3D = pad_locked if _pad_lock_alive() else null
+		if target == null and seeks:
+			if PowerRules.has(g, power, PowerRules.PAD_RADIAL):  # the nearest on any side first
+				target = _pad_nearest(_pad_candidates(), dir if dir != Vector2.ZERO else Vector2(cos(walker.rotation.z), sin(walker.rotation.z)),
+						minf(_use_range(power), _pad_value("target_search_range")), 360.0, 0.0, _pad_hostile)
+			if target == null:
+				target = _pad_target(dir, false)
+		var offset := PowerRules.number(g, power, PowerRules.PAD_OFFSET, 0.0)
+		if target != null and offset != 0.0:  # beside it, along the way from the hero
+			var way := Vector3(target.position.x - walker.position.x, target.position.y - walker.position.y, 0.0)
+			_cast(slot, _pad_screen_point(target.position + way.normalized() * maxf(offset, -way.length())))
+			return
 		if target != null:
 			if _foe(target) and walk_map != null and walker_player != null and not _in_use_range(target, slot):
 				_go_attack(target, slot)
@@ -30331,9 +30444,9 @@ func _pad_skill(slot: int, point := Vector3(NAN, 0, 0)) -> void:
 				_cast(slot, Vector2.ZERO, target)
 			return
 		var aim := dir if dir != Vector2.ZERO else Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
-		var g := _native_game()
-		var reach := SkillsLib.value(g, String(skill_slots[slot]), SkillsLib.TAG_ATTACK_RADIUS, 1, []) if g != null else 0.0
-		point = walker.position + Vector3(aim.x, aim.y, 0.0) * maxf(reach, HIT_REACH)
+		# (Controller Min Range: how far ahead a press alone puts it)
+		var ahead := PowerRules.number(g, power, PowerRules.PAD_MIN_RANGE, 0.0)
+		point = walker.position + Vector3(aim.x, aim.y, 0.0) * maxf(ahead, HIT_REACH)
 	_cast(slot, _pad_screen_point(point))
 
 

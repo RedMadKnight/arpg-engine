@@ -32,6 +32,7 @@ struct CollisionShape {
 };
 
 struct Constraint {
+	uint32_t name_hash = 0;
 	int32_t type = -1;      // 0 revolute (hinge), 1 ragdoll (cone + twist), 2 spherical, 3 weld, 4 breakable
 	int32_t bone1 = -1, bone2 = -1;  // the other bone, the owner
 	uint32_t flags = 0;

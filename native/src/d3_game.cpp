@@ -530,6 +530,13 @@ Dictionary D3Game::appearance_info(const String &name) {
 		Dictionary d;
 		d["hash"] = int64_t(b.name_hash);
 		d["parent"] = b.parent;
+		if (!b.constraints.empty()) {  // its joints' own names (an ambient sound may go by one's turning)
+			Array joints;
+			for (const d3::Constraint &c : b.constraints) {
+				joints.push_back(int64_t(c.name_hash));
+			}
+			d["joints"] = joints;
+		}
 		d["particle"] = from_latin1(b.particle == 0 ? std::string() : path_of(27, "Particle", "prt", b.particle));
 		bones.push_back(d);
 	}
@@ -800,6 +807,16 @@ Dictionary D3Game::balance_info(const String &name) {
 				looks.push_back(t);
 			}
 			d["recipes_granted"] = granted;    // recipe gbids a plan teaches
+			if (it.skill0 > 0) {
+				d["skill0"] = from_latin1(path_of(29, "Power", "pow", it.skill0));
+			}
+			if (it.start_effect > 0 || it.main_effect > 0) {
+				d["start_effect"] = it.start_effect;  // effect group handles
+				d["main_effect"] = it.main_effect;
+			}
+			if (it.portrait[0] || it.portrait[1] || it.portrait[2] || it.portrait[3]) {
+				d["portrait"] = Array::make(it.portrait[0], it.portrait[1], it.portrait[2], it.portrait[3]);
+			}
 			d["transmogs_granted"] = looks;   // item gbids whose look it unlocks
 			d["enchant_ingredients"] = pairs_array(it.enchant_ingredients);
 			d["enchant_ingredients_x1"] = pairs_array(it.enchant_ingredients_x1);
@@ -1698,6 +1715,12 @@ Dictionary D3Game::ambient_info(const String &name) {
 	out["fixed"] = from_latin1(path_of(d3::SOUND_GROUP, "Sound", "snd", a.fixed));
 	out["interval_offset"] = a.interval_offset * tick;
 	out["interval_length"] = a.interval_length * tick;
+	if (a.flags & 1) {  // by the turning of a joint
+		out["joint"] = int64_t(a.joint);
+		out["joint_volume"] = Vector2(a.joint_volume[0], a.joint_volume[1]);
+		out["joint_pitch"] = Vector2(a.joint_pitch[0], a.joint_pitch[1]);
+		out["joint_semitones"] = a.joint_semitones;
+	}
 	return out;
 }
 

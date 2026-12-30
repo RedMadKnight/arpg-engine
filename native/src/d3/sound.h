@@ -108,8 +108,12 @@ bool parse_music(const uint8_t *data, size_t size, const std::string &build, Mus
 
 // An .ams file (Switch AmbientSoundDefinition; record at 0x10): the background sound (+16), two
 // random sounds (+20, +40: sound, radius min, delta, period min, delta), a sound at a fixed interval
-// (+60, offset +64, length +68).
+// (+60, offset +64, length +68). Flag 0 (+12): the background is controlled by how fast a joint turns: the
+// bone (+72, its name's hash), the speeds its volume (+76 least, +80 more) and its pitch (+84, +88) go by,
+// and the pitch's whole change (+92, semitones).
 struct Ambient {
+	uint32_t flags = 0, joint = 0;
+	float joint_volume[2] = { 0, 0 }, joint_pitch[2] = { 0, 0 }, joint_semitones = 0;
 	int32_t background = -1;
 	RandomSound random[2];
 	int32_t fixed = -1, interval_offset = 0, interval_length = 0;

@@ -24,6 +24,10 @@ class Spot extends Node3D:
 	var fixed_wait := -1.0
 	var event := false          # a sound by itself: at once and from its start, ended over its fade-out
 	var was := Vector3.INF      # where it was heard last frame, for its Doppler
+	var bone := -2              # the joint its sound goes by (scene_info "joint"): -2 not looked for, -1 none
+	var skeleton: Skeleton3D = null
+	var turned := Quaternion.IDENTITY
+	var speed := 0.0            # radians a second
 	var near := false           # within FAR and its range holds, at the last look
 
 	## The point of the capsule nearest to `p`.
@@ -146,13 +150,15 @@ func _process(delta: float) -> void:
 		if not p.playing:
 			continue
 		var goal := float(p.get_meta("goal", AudioLib.SILENT_DB))
-		p.volume_db = move_toward(p.volume_db, goal,
+		p.volume_db = move_toward(float(p.get_meta("level", p.volume_db)), goal,
 				float(p.get_meta("glide_out" if goal <= AudioLib.SILENT_DB else "glide", GLIDE)) * delta)
 		if goal <= AudioLib.SILENT_DB and p.volume_db <= AudioLib.SILENT_DB:
 			p.stop()
 	for id: int in on:
 		if is_instance_id_valid(id):
 			_go_along(instance_from_id(id), on[id], hero, delta)
+			if ((instance_from_id(id) as Spot).info).has("joint"):
+				_swing(instance_from_id(id), on[id], delta)
 	for s in spots:
 		if is_instance_valid(s) and s.near and s.known:
 			_tick(s, hero, delta)
@@ -171,6 +177,50 @@ func _go_along(s: Spot, p: AudioStreamPlayer3D, hero: Vector3, delta: float) -> 
 		var nearer := clampf((s.was.distance_to(hero) - at.distance_to(hero)) / delta, -FASTEST, FASTEST)
 		p.pitch_scale = lerpf(p.pitch_scale, float(p.get_meta("pitch", 1.0)) * AudioLib.doppler_pitch(factor, nearer), 0.3)
 	s.was = at
+
+
+## A swinging thing's creak (a sign, a cage, a shutter): as loud and as high as its joint turns fast, between the
+## file's two speeds each (radians a second: our reading of the unit). Its volume is a share of the sound's own.
+func _swing(s: Spot, p: AudioStreamPlayer3D, delta: float) -> void:
+	p.set_meta("level", p.volume_db)  # what the glide goes on from; the turning only takes off it
+	if s.bone >= 0 and not is_instance_valid(s.skeleton):
+		s.bone = -2
+	if s.bone == -2:
+		var piece := s.get_parent()
+		var app := String(piece.get_meta("app", "")) if piece != null else ""
+		var g: Object = main.call("_native_game")
+		var skeletons: Array = piece.find_children("*", "Skeleton3D", true, false) if piece != null else []
+		if g != null and not app.is_empty() and not skeletons.is_empty():
+			var bones: Array = (g.call("appearance_info", app) as Dictionary).get("bones", [])
+			for sk: Skeleton3D in skeletons:
+				if sk.get_bone_count() == bones.size():
+					s.skeleton = sk
+					break
+			if s.skeleton != null:
+				for i in bones.size():
+					if int(s.info["joint"]) in (bones[i].get("joints", []) as Array):
+						s.bone = i
+			if s.bone < 0:
+				s.bone = -1  # it has no such joint
+		if s.bone >= 0:
+			s.turned = s.skeleton.get_bone_pose_rotation(s.bone)
+	if s.bone < 0 or delta <= 0.0:  # (its model not in yet: still)
+		p.volume_db = AudioLib.SILENT_DB + 0.5 if s.bone < 0 else p.volume_db
+		return
+	var now := s.skeleton.get_bone_pose_rotation(s.bone)
+	s.speed = lerpf(s.speed, minf(now.angle_to(s.turned) / delta, 20.0), minf(1.0, delta * 8.0))
+	s.turned = now
+	var loud := _between(s.info["joint_volume"], s.speed)
+	p.volume_db = maxf(minf(p.volume_db, float(p.get_meta("goal", 0.0)) + linear_to_db(maxf(loud, 0.0001))), AudioLib.SILENT_DB + 0.5)
+	p.pitch_scale = float(p.get_meta("pitch", 1.0)) * pow(2.0, float(s.info["joint_semitones"]) * _between(s.info["joint_pitch"], s.speed) / 12.0)
+
+
+static func _between(least_more: Vector2, speed: float) -> float:
+	if least_more.y <= 0.0:
+		return 1.0 if speed >= least_more.x else 0.0
+	return clampf((speed - least_more.x) / least_more.y, 0.0, 1.0)
+
+
 const FASTEST := 300.0  # units a second: faster is a jump (ours)
 
 
@@ -269,6 +319,8 @@ func _look(hero: Vector3) -> void:
 			p.stream = pick["stream"]
 			p.pitch_scale = float(pick["pitch"])
 			p.volume_db = AudioLib.SILENT_DB
+			if p.has_meta("level"):
+				p.remove_meta("level")
 			var into := float(pick.get("fade_in", 0.0))
 			var out_of := float(pick.get("fade_out", 0.0))
 			p.set_meta("glide", GLIDE if not s.event else -AudioLib.SILENT_DB / maxf(into, 0.05))

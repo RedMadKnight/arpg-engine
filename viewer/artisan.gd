@@ -490,9 +490,13 @@ func _use_dialog() -> bool:
 		home.set_meta("anchor", "left")
 		pages["VanityPets"].call("_layout")
 		pages["VanityPets"].on("vanitypet_summonbutton", func() -> void:
-			if pet_picked != -1:
+			var row: Dictionary = (_loot().get("by_gbid") as Dictionary).get(pet_picked, {})
+			var kind := String(main.call("cosmetic_kind", row))
+			if not kind.is_empty():
+				main.call("wear_cosmetic", row, int((main.get("current_hero") as Dictionary).get(kind, -1)) != pet_picked)
+			elif not row.is_empty():
 				main.call("call_pet", -1 if int((main.get("current_hero") as Dictionary).get("pet", -1)) == pet_picked else pet_picked)
-				refresh())
+			refresh())
 	if pages.has("Transmogrify"):
 		pages["Transmogrify"].show_node("transmog_button", false)  # ours: the list's rows do it
 	list_scroll = ScrollContainer.new()
@@ -1191,8 +1195,11 @@ var pet_picked := -1  # the item (gbid) of the pet chosen in the list
 func _show_pets() -> void:
 	var by: Dictionary = _loot().get("by_gbid")
 	var page: Control = pages.get("VanityPets")
-	var known: Array = (main.call("account_crafters") as Dictionary).get("pets", [])
-	var out := int((main.get("current_hero") as Dictionary).get("pet", -1))
+	var account: Dictionary = main.call("account_crafters")
+	var known: Array = (account.get("pets", []) as Array) + (account.get("cosmetics", []) as Array)
+	var hero: Dictionary = main.get("current_hero")
+	var kind := String(main.call("cosmetic_kind", by.get(pet_picked, {})))
+	var out := int(hero.get("pet" if kind.is_empty() else kind, -1))
 	if pet_picked == -1:
 		pet_picked = out
 	for gbid: Variant in known:
@@ -1202,11 +1209,12 @@ func _show_pets() -> void:
 				refresh(), int(gbid) == pet_picked)
 	if known.is_empty():
 		var l := Label.new()
-		l.text = "Nie masz jeszcze żadnego zwierzaka."  # ours
+		l.text = "Nie masz jeszcze żadnych zwierzaków ani ozdób."  # ours
 		list.add_child(l)
 	if page != null:
 		page.show_node("vanitypet_summonbutton", by.has(pet_picked))
-		page.set_text("vanitypet_summonbutton", "Odeślij" if out == pet_picked else "Przywołaj")  # ours: the file's text is missing
+		page.set_text("vanitypet_summonbutton", ("Odeślij" if out == pet_picked else "Przywołaj") if kind.is_empty()
+				else "Zdejmij" if out == pet_picked else "Załóż")  # ours: the file's text is missing
 		_icon_in(page.node("vanitypet_3dmodel"), (main.get("inventory_panel") as Object).call("icon", by[pet_picked]) if by.has(pet_picked) else null)
 
 

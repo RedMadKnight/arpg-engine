@@ -179,13 +179,22 @@ bool parse_ambient(const uint8_t *data, size_t size, const std::string &build, A
 		if (build == "ps3") {
 			bin::raise("ps3 ambience is not read");
 		}
-		bin::View v = open_view(data, size, build, RECORD + 72);
+		bin::View v = open_view(data, size, build, RECORD + 76);
+		out.flags = v.u32(RECORD + 12);
+		out.joint = v.u32(RECORD + 72);
 		out.background = v.i32(RECORD + 16);
 		out.random[0] = random_at(v, RECORD + 20, true);
 		out.random[1] = random_at(v, RECORD + 40, true);
 		out.fixed = v.i32(RECORD + 60);
 		out.interval_offset = v.i32(RECORD + 64);
 		out.interval_length = v.i32(RECORD + 68);
+		if (size >= size_t(RECORD) + 96) {
+			for (int i = 0; i < 2; i++) {
+				out.joint_volume[i] = v.f32(RECORD + 76 + 4 * i);
+				out.joint_pitch[i] = v.f32(RECORD + 84 + 4 * i);
+			}
+			out.joint_semitones = v.f32(RECORD + 92);
+		}
 	} catch (const bin::FormatError &e) {
 		error = e.what();
 		return false;

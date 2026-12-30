@@ -186,6 +186,12 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				it.durability_variance = v.i32(row + 0x68);
 				it.transmog_level = v.i32(row + 0x74);
 				it.set = v.i32(row + 0x80);
+				it.start_effect = v.i32(row + 0x9C);
+				it.main_effect = v.i32(row + 0x298);
+				it.skill0 = v.i32(row + 0xE8);
+				for (int i = 0; i < 4; i++) {
+					it.portrait[i] = v.i32(row + 0xA4 + 4 * i);
+				}
 				for (int i = 0; i < 10; i++) {
 					const int32_t r = v.i32(row + 0x11C + 4 * i);
 					if (r != -1 && r != 0) {

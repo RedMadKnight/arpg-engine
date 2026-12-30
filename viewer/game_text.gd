@@ -9,7 +9,7 @@ const LISTS := ["ConsolePause", "GameOptions", "General", "ConsoleInventory", "C
 		"Bnet_Strings", "Bnet_Profile", "HeroDetails", "SkillsUI", "X1_ConsoleParagon",
 		"UIToolTips", "UIPowers", "Achievements", "Errors", "Vendor", "ConsoleHeroCreate", "Tutorials",
 		"ConsoleArtisan", "Gizmos", "ConsoleLeaderboards", "Bnet_HeroSelect", "ItemQuality",
-		"Bnet_GameSettings", "ConsoleGameSettings", "WaypointMap"]
+		"Bnet_GameSettings", "ConsoleGameSettings", "WaypointMap", "Pets"]
 
 var g: Object = null
 var locale := "enUS"

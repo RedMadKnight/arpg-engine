@@ -73,12 +73,13 @@ func _process(delta: float) -> void:
 		s["t"] = float(s["t"]) + delta
 		var held: bool = info["loops"] and is_instance_valid(s["source"]) and float(s["t"]) < LOOP_MOST
 		var u := float(s["t"]) / duration
+		var at := {}  # curve -> its time: each has its own loop points
 		var weight := 1.0
 		if info["loops"]:
 			if held:
-				var loop: Vector2 = info["position"]["loop"]
-				if u > loop.y and loop.y > loop.x:
-					u = loop.x + fmod(u - loop.x, loop.y - loop.x)
+				for c: String in CURVES:
+					var loop: Vector2 = info[c]["loop"]
+					at[c] = loop.x + fmod(u - loop.x, loop.y - loop.x) if u > loop.y and loop.y > loop.x else u
 			else:
 				if float(s["fade"]) < 0.0:
 					s["fade"] = float(s["t"])
@@ -97,16 +98,16 @@ func _process(delta: float) -> void:
 			if d > near and far > near:
 				weight *= 1.0 - (d - near) / (far - near)
 		var v: Dictionary = s["values"]
-		var rate: Vector3 = _at(v["position_rate"], u, Vector3.ZERO)
+		var rate: Vector3 = _at(v["position_rate"], at.get("position_rate", u), Vector3.ZERO)
 		var ph: Array = s["phase"]
 		for k in 3:
 			ph[k] = float(ph[k]) + TAU * rate[k] * delta
-		var amp: Vector3 = _at(v["position"], u, Vector3.ZERO)
+		var amp: Vector3 = _at(v["position"], at.get("position", u), Vector3.ZERO)
 		offset += Vector3(amp.x * sin(ph[0]), amp.y * sin(ph[1]), amp.z * sin(ph[2])) * weight
 		var k2 := 3
 		for pair in [["roll", "roll_rate"], ["pitch", "pitch_rate"], ["yaw", "yaw_rate"]]:
-			ph[k2] = float(ph[k2]) + TAU * float(_at(v[pair[1]], u, 0.0)) * delta
-			turn[k2 - 3] += float(_at(v[pair[0]], u, 0.0)) * sin(ph[k2]) * weight
+			ph[k2] = float(ph[k2]) + TAU * float(_at(v[pair[1]], at.get(pair[1], u), 0.0)) * delta
+			turn[k2 - 3] += float(_at(v[pair[0]], at.get(pair[0], u), 0.0)) * sin(ph[k2]) * weight
 			k2 += 1
 	playing = keep
 	var unit := 1.0  # world units a game unit

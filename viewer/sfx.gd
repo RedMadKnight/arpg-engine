@@ -338,12 +338,14 @@ func play_at(sound: String, at: Vector3, offset := 0.0, impulse := 1.0, by: Vari
 		gain = AudioLib.falloff_gain(info, d)
 		v.attenuation_model = AudioStreamPlayer3D.ATTENUATION_DISABLED
 		v.attenuation_filter_db = 0.0
-		v.max_distance = maxf(0.0, float(info["falloff_max"]))
-	else:
-		v.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
-		v.attenuation_filter_db = -24.0
-		v.unit_size = UNIT_SIZE
-		v.max_distance = MAX_DISTANCE
+		v.max_distance = 0.0  # (the falloff is the hero's; the microphone stands farther off)
+	else:  # no rules of its own (ours): by its distance from the hero too
+		if d > MAX_DISTANCE:
+			return
+		gain = minf(1.0, UNIT_SIZE / maxf(d, 0.1))
+		v.attenuation_model = AudioStreamPlayer3D.ATTENUATION_DISABLED
+		v.attenuation_filter_db = 0.0
+		v.max_distance = 0.0
 	var gain_db := linear_to_db(maxf(gain, 0.0001))
 	v.set_meta("sound", sound)
 	v.set_meta("started", Time.get_ticks_msec())

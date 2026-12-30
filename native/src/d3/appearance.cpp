@@ -172,6 +172,7 @@ void read_constraints(const View &file, bool ps3, int32_t count, const Pair &pai
 		uint64_t at = uint64_t(i) * size;
 		Constraint c;
 		c.flags = raw.u32(at + 0x08);
+		c.name_hash = raw.u32(at);
 		c.type = raw.i32(at + 0x0C);
 		c.bone1 = raw.i32(at + 0x10);
 		c.bone2 = raw.i32(at + 0x14);

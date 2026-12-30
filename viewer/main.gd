@@ -436,7 +436,11 @@ func _ready() -> void:
 	cloth = ClothLib.new()
 	cloth.main = self
 	add_child(cloth)
+	sway = SwayLib.new()
+	sway.main = self
+	add_child(sway)
 	emitters = EmittersLib.new()
+	emitters.process_priority = 95  # after sway.gd: what swings creaks as it turns
 	emitters.main = self
 	emitters.audio = audio
 	add_child(emitters)
@@ -451,6 +455,9 @@ func _ready() -> void:
 	notices = NoticesLib.new()
 	notices.main = self
 	add_child(notices)
+	portraits = PortraitsLib.new()
+	portraits.main = self
+	add_child(portraits)
 	shrines = ShrinesLib.new()
 	shrines.main = self
 	add_child(shrines)
@@ -605,6 +612,7 @@ func _bob_tick() -> void:
 
 
 func _process(_delta: float) -> void:
+	_place_mic()
 	_bob_tick()
 	_check_range_portals(_delta)
 	_dot_tick()
@@ -643,6 +651,7 @@ func _process(_delta: float) -> void:
 		_fade_between()
 		_keep_follower()
 		_keep_pet()
+		_keep_cosmetic()
 		_pets_arrive()
 	loading_input_off = false  # a frame of the main loop: the build is over
 	if worker != null:
@@ -865,6 +874,7 @@ func _clear_model() -> void:
 		sfx.call("clear")
 	if emitters != null:
 		emitters.call("clear")
+		sway.clear()
 	sound_zones.clear()
 	sound_zone = {}
 	if weather != null:
@@ -1627,6 +1637,8 @@ func _show_native_world(name: String) -> void:
 				quests.get("laid")[("Quest\\%s.qst" % String(g.call("sno_name", QUEST_GROUP, int(m["handle"])))).to_lower()] = true
 			if int(m.get("type", -1)) == MARKER_MINIMAP:
 				map_marks.append(m)
+			if int(m.get("type", -1)) == MARKER_SCRIPT and not _of_other_mode(m.get("tags", {}), adventure_mode):
+				script_entries.append({"m": m, "piece": null})  # a script of the place itself (scripting.gd)
 			var kind := _marker_kind(int(m.get("type", -1)))
 			if not gizmos.has(kind):
 				gizmos[kind] = []
@@ -1778,6 +1790,7 @@ func _show_native_world(name: String) -> void:
 			listed = true
 		for e: Array in actor_apps[actor][7]:
 			_attach_stand_in(g, piece, app, e, true)  # the world's own: a stand-in where it cannot be drawn
+		sway.put_on(g, piece, app, actor)
 		if not (actor_apps[actor][16] as Array).is_empty():
 			emitters.call("put_on", g, piece, app, actor_apps[actor][16])
 		if actor_apps[actor][14]:
@@ -1923,6 +1936,7 @@ const MARKER_KINDS := {
 ## The game's particle systems at the particle markers (ParticleSystem, read natively), our own fire,
 ## embers, smoke, glow and mist (StandIns) where a file cannot be drawn, under one switch.
 const MARKER_PARTICLE := 7
+const MARKER_SCRIPT := 13  # its handle: a script (group 35)
 const MARKER_MINIMAP := 28  # MARKERTYPE_MINIMAP (d3sno): a map mark (minimap.gd)
 var map_marks: Array = []   # the world's minimap markers
 var event_stand_ins: Array[Node3D] = []  # stand-ins an actor's events put on it
@@ -3532,6 +3546,8 @@ var operate: Node = null          # the hero at work at a thing, and the chests 
 const SkinOverlaysLib := preload("res://viewer/skin_overlays.gd")
 const ClutterLib := preload("res://viewer/clutter.gd")
 const ClothLib := preload("res://viewer/cloth.gd")
+const SwayLib := preload("res://viewer/sway.gd")
+var sway: SwayLib = null
 var streaks: Node = preload("res://viewer/streaks.gd").new()  # kills and smashed things in a row
 var cloth: Node = null          # capes, skirts and banners moved near the hero
 var clutter: Node = null        # the grass strewn over the ground
@@ -4321,6 +4337,8 @@ var _skill_english := {}                # power -> its English name (the powers'
 var rift_window: Control = null         # the obelisk's, Urshi's and the finished greater rift's (rift_window.gd)
 const NoticesLib := preload("res://viewer/notices.gd")
 var notices: NoticesLib = null         # GameNotify.ui (notices.gd)
+const PortraitsLib := preload("res://viewer/portraits.gd")
+var portraits: PortraitsLib = null     # Portraits.ui (portraits.gd)
 var cube_panel: PanelContainer = null   # Kanai's Cube (kanai_cube.gd)
 var _bonus_game: Object = null          # the game the paragon and set tables were read from
 var _paragon_stats := {}                # what the paragon points give the hero now
@@ -5338,10 +5356,10 @@ const USE_RANGE_MARGIN := 0.5
 func _use_range(power: String) -> float:
 	var g := _native_game()
 	if power.is_empty() or g == null:
-		return HIT_REACH
+		return _weapon_range()
 	var radius := 0.0
 	if SkillsLib.value(g, power, TAG_USES_WEAPON_RANGE, 1, []) > 0.0:
-		radius = HIT_REACH
+		radius = _weapon_range()
 	else:
 		var stage := _next_combo_stage(g, power)
 		if stage >= 0:  # the stage's own radius replaces the Attack Radius, a 0 too (unlimited)
@@ -5349,6 +5367,21 @@ func _use_range(power: String) -> float:
 		else:
 			radius = SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
 	return radius if radius > 0.000001 else INF
+
+
+## The held weapon's own attack (the item's Skill0: Weapon_Melee_Instant, Weapon_Ranged_Projectile, Weapon_Ranged_Wand),
+## "" bare-handed.
+func _weapon_power() -> String:
+	return String(_hand_weapon().get("skill0", ""))
+
+
+## The plain attack's reach: a bow's, a crossbow's or a wand's own Attack Radius, else HIT_REACH (the user's choice).
+func _weapon_range() -> float:
+	var g := _native_game()
+	var power := _weapon_power()
+	if g == null or power.is_empty():
+		return HIT_REACH
+	return maxf(HIT_REACH, SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, []))
 
 
 ## The stage a combo power's next use plays (as _cast picks it), -1 for a power that is no combo.
@@ -5373,13 +5406,16 @@ func _in_use_range(piece: Node3D, slot: int) -> bool:
 	var far := _flat_distance(walker.position, piece.position)
 	if maxf(0.0, far - _actor_radius(walker) - _actor_radius(piece)) > maxf(range_of - USE_RANGE_MARGIN, 0.0):
 		return false
-	if is_inf(range_of):
+	if is_inf(range_of) or power.is_empty() and range_of > HIT_REACH:  # (a bow's own shot)
 		return true
 	var reach := HIT_REACH
 	var g := _native_game()
 	if g != null and not power.is_empty():
 		if SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, []) > HIT_REACH * AREA_BEYOND:
 			return true  # aimed at the creature where it is
+		if SkillsLib.value(g, power, TAG_USES_WEAPON_RANGE, 1, []) > 0.0 and _weapon_range() > HIT_REACH \
+				and not _skill_missile(g, power).is_empty():
+			return true  # shot from as far as the weapon shoots
 		var stage := _next_combo_stage(g, power)
 		if stage >= 0:
 			reach = maxf(HIT_REACH, SkillsLib.value(g, power, SkillsLib.TAG_COMBO_RADIUS + stage, 1, []))
@@ -5476,7 +5512,7 @@ func _attack_now() -> void:
 	if attack_slot >= 0 and not slot_power(attack_slot).is_empty():
 		_cast(attack_slot, Vector2.ZERO, piece)
 	else:
-		_swing(piece.position)
+		_swing(piece.position, piece)
 
 
 ## The hero's animation for a power (its Animation Tag, else the anim set's Normal Attack 1 when
@@ -10208,13 +10244,18 @@ func _on_world_right_click(at: Vector2) -> void:
 		_swing(p)
 
 
+var swing_at: Array = [Vector3.ZERO, null]  # where the swing is aimed, and at whom
+
+
 ## The plain weapon swing (Normal Attack 1), turned toward `toward`.
-func _swing(toward: Vector3) -> void:
+func _swing(toward: Vector3, target: Node3D = null) -> void:
 	if walker == null or walk_map == null or walker_player == null or not walker_player.has_animation(&"hero/attack"):
 		return
 	if _hero_busy():
 		return  # a swing is cut short only from its earliest interrupt on (braki2 108)
-	_face_toward(_aim(toward))
+	toward = _aim(toward)
+	swing_at = [toward, target]
+	_face_toward(toward)
 	walk_path = PackedVector3Array()
 	use_target = null
 	attack_target = null
@@ -10255,6 +10296,12 @@ func _swing_lands() -> void:
 		damage += _weapon_hit()
 		dual_hand = kept
 	swing_both = false
+	if _weapon_range() > HIT_REACH:  # a bow, a crossbow, a wand: its shot (Skill0)
+		var missile := _skill_missile(_native_game(), _weapon_power())
+		if not missile.is_empty():
+			_fly_missile(missile, damage * _damage_scale(), _blow_kind(), _weapon_power(), swing_at[0],
+					swing_at[1] if is_instance_valid(swing_at[1]) else null)
+			return
 	var hit := _strike(damage)
 	if hit > 0 and current_hero.is_empty():  # the viewer's count; a game says nothing
 		_status("the swing reaches %d %s" % [hit, "creature" if hit == 1 else "creatures"])
@@ -11574,6 +11621,8 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 	_move_body(piece)
 	for e: Array in _standing_particles(info):  # its glow, flames, smoke, as a placed one has them
 		_attach_stand_in(g, piece, app, e)
+	if not piece.has_meta("creature"):
+		sway.put_on(g, piece, app, String(piece.get_meta("actor", "")))
 	emitters.call("put_on", g, piece, app, EmittersLib.standing(info))
 	if _starts_effects(info):
 		_start_effects.call_deferred(piece)  # (once it stands where the caller puts it)
@@ -19582,6 +19631,80 @@ func _step_pet(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: flo
 	_step_follower(w, piece, player, delta)
 
 
+## The play observer's microphone: it hears for the player, its height over the hero and its XY offset behind it along
+## the view (ours: the side it stands on; the file has the numbers only). So far back (130 units) that a sound at the
+## screen's edge comes from a little to the side, not from one ear. How loud a sound is stays the hero's distance.
+var mic: AudioListener3D = null
+
+
+func _place_mic() -> void:
+	var back := float((camera.observer as Dictionary).get("mic_xy_offset", 0.0)) if camera != null else 0.0
+	var on: bool = back > 0.0 and camera.following and camera.iso and walker != null and is_instance_valid(walker) and walker.is_inside_tree()
+	if mic == null:
+		if not on:
+			return
+		mic = AudioListener3D.new()
+		add_child(mic)
+	if on != mic.is_current():
+		if on:
+			mic.make_current()
+		else:
+			mic.clear_current()
+	if on:
+		var ahead: Vector3 = -camera.global_basis.z
+		ahead.y = 0.0
+		if ahead.length() > 0.01:
+			ahead = ahead.normalized()
+			mic.global_transform = Transform3D(Basis.looking_at(ahead), walker.global_position - ahead * back
+					+ Vector3.UP * float(camera.observer.get("mic_height", 0.0)))
+
+
+## --- Wings, pennants and portrait frames: the account's, learned by a right click, chosen in the mystic's pets page
+## (ours: the wardrobe's own window is not in the files). Wings and pennants share one place, the hero's Cosmetic
+## Effect: the item's StartEffect is played as it is put on, its MainEffect as long as it is worn. A frame is the
+## portrait's (portraits.gd).
+const COSMETIC_EFFECT_TYPES := [294578015, -1933735925]  # the item types of wings and of pennants
+var cosmetic_handle := 0
+var cosmetic_on: Node3D = null
+var cosmetic_shown := -1
+
+
+static func cosmetic_kind(item: Dictionary) -> String:
+	if item.has("portrait"):
+		return "frame"
+	return "cosmetic" if item.has("main_effect") and int(item.get("type", 0)) in COSMETIC_EFFECT_TYPES else ""
+
+
+func wear_cosmetic(item: Dictionary, on: bool) -> void:
+	var kind := cosmetic_kind(item)
+	current_hero[kind] = int(item["gbid"]) if on else -1
+	if kind == "cosmetic":
+		_keep_cosmetic(on)
+	_save_hero()
+
+
+func _keep_cosmetic(start := false) -> void:
+	var gbid := int(current_hero.get("cosmetic", -1))
+	var hero: Node3D = walker if walker != null and is_instance_valid(walker) and walker.is_inside_tree() else null
+	if effect_groups == null or loot == null or gbid == cosmetic_shown and (hero == null or hero == cosmetic_on):
+		return
+	if cosmetic_handle != 0:
+		effect_groups.call("remove", cosmetic_handle)
+	cosmetic_handle = 0
+	cosmetic_shown = gbid
+	cosmetic_on = hero
+	var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(gbid, {})
+	if hero == null or row.is_empty():
+		return
+	for k: String in ["start_effect", "main_effect"]:
+		var name := String(_native_game().call("sno_name", 14, int(row.get(k, -1))))
+		if name.is_empty() or k == "start_effect" and not start:
+			continue
+		var h := int(effect_groups.call("play" if k == "start_effect" else "play_held", name, hero, hero.position))
+		if k == "main_effect":
+			cosmetic_handle = h
+
+
 ## --- The armoury's sets (armory.gd), kept with the hero ("loadouts": five of {} or {"equipped": {slot: "gbid|seed"},
 ## "skills", "runes", "passives", "cube"}). An item is known again by its row and its seed.
 const ARMORY_ACTOR := "EquipmentManagerTest"
@@ -20856,7 +20979,7 @@ func account_crafters() -> Dictionary:
 		return {"levels": current_hero.get("artisans", {}), "recipes": current_hero.get("recipes", []),
 				"looks": current_hero.get("looks", [])}
 	var c: Dictionary = stash_panel.call("partition", hero_hardcore())["crafters"]
-	for k: String in ["recipes", "looks", "pets", "merged"]:
+	for k: String in ["recipes", "looks", "pets", "cosmetics", "merged"]:
 		if not c.get(k) is Array:
 			c[k] = []
 		c[k] = (c[k] as Array).map(func(x: Variant) -> Variant: return String(x) if k == "merged" else int(x))
@@ -21454,6 +21577,13 @@ func use_carried(item: Dictionary) -> void:
 	if not socket_gem.is_empty():
 		socket_gem = {}
 		_status(_word("Cancel"))
+		return
+	if not cosmetic_kind(item).is_empty():
+		if not (account_crafters().get("cosmetics", []) as Array).has(int(item["gbid"])):
+			_account_learn("cosmetics", [int(item["gbid"])])
+			_take_from_bag(item, false)
+		wear_cosmetic(item, true)
+		_status("%s!" % _item_name(item))
 		return
 	if pet_actor_of(item) > 0:  # a pet: the account's from now on, and with the hero at once
 		if not (account_crafters().get("pets", []) as Array).has(int(item["gbid"])):
@@ -28519,6 +28649,7 @@ func _hero_respawns(how := "checkpoint") -> void:
 	if not resource_spec[3]:  # the gained ones (Fury, Wrath) are kept as they were
 		resource = _resource_top()
 	hero_dead = false
+	cosmetic_on = null  # (the worn effects end with a life: put on again)
 	_follower_learns()  # (its passives' buffs on the hero ended too)
 	_apply_passives(true)  # at the revive the passives start again (their buffs ended at the death)
 	var g := _native_game()

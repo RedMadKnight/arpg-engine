@@ -209,6 +209,10 @@ struct Item {
 	// TransmogsToGrant +0x144 (8 item gbids)
 	int32_t identify_cost = 0, crafter_level = 0, durability = 0, durability_variance = 0, transmog_level = 0;
 	std::vector<int32_t> recipes_granted, transmogs_granted;
+	// StartEffect +0x9C and MainEffect +0x298 (group 14, effect groups; -1 none) and the portrait's
+	// pictures as image hashes: background +0xA4, health bar +0xA8, banner +0xAC, frame +0xB0
+	int32_t skill0 = -1;  // +0xE8: a weapon's own attack (a power, group 29)
+	int32_t start_effect = -1, main_effect = -1, portrait[4] = { 0, 0, 0, 0 };
 	std::vector<std::pair<int32_t, int32_t>> enchant_ingredients, enchant_ingredients_x1;
 };
 // An artisan's recipe (type 32, recipes: slot 0x1B8, 96-byte rows; d3sno RecipeEntry): its recipe

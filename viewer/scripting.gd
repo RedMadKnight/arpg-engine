@@ -1065,6 +1065,10 @@ func world_ready(entries: Array) -> void:
 					var path := "Script\\" + name + ".scr"
 					if _vm(path) != null:
 						hosts.append(path)
+		if int(m.get("type", -1)) == 13:  # a script marker: it bears the script itself
+			var placed := "Script\\" + String(g.call("sno_name", 35, int(m.get("handle", -1)))) + ".scr"
+			if bool(g.call("has", placed)) and not _vm(placed).is_empty():
+				hosts.append(placed)
 		var own := _own_script(String(m.get("actor", "")))
 		if not own.is_empty() and not hosts.has(own):
 			hosts.append(own)
@@ -2905,7 +2909,7 @@ func _conversation_event(conversation: String, event: int) -> void:
 		var a: Dictionary = actors[id]
 		if (a["hosts"].is_empty() and not a.has("conductor")) or not _active(id):
 			continue
-		var is_npc: bool = not npcs.is_empty() and String(npcs[0]) == a["actor"]
+		var is_npc: bool = not npcs.is_empty() and not String(npcs[0]).is_empty() and String(npcs[0]) == a["actor"]
 		_fire(id, event, [id if is_npc else said_by, PLAYER, conversation.get_file().get_basename()], func(msg: Dictionary) -> bool:
 			for f: Dictionary in msg["filters"]:
 				if int(f["kind"]) == FILTER_CONVERSATION:

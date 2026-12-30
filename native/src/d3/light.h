@@ -95,6 +95,7 @@ struct Weather {
 	WeatherParams params[2];                // not raining, raining
 	float blend_speed = 0;
 	int32_t grading[3] = { -1, -1, -1 };    // tColorCorrection: snoTexSaturationVignette, snoTexCorrectionA, B
+	int32_t retro = 0;  // tColorCorrection.fRetro (+0x190)
 	std::vector<int32_t> random;            // arRandomWeatherSNOs
 	int32_t weather_group = 0;
 	float wind_duration = 0;                // dwWindDuration, seconds

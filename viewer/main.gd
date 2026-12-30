@@ -701,6 +701,7 @@ func _process(_delta: float) -> void:
 	_let_go_step()
 	_update_world_players(_delta)
 	_step_wanderers(_delta)
+	_tilt_bodies(_delta)
 	_step_scenes(_delta)
 	_step_start_effects(_delta)
 	_step_hero_pets(_delta)
@@ -13713,6 +13714,45 @@ func _step_turns(delta: float) -> void:
 		piece.basis = Basis(Vector3(0, 0, 1), yaw).scaled(piece.basis.get_scale())
 		if absf(left) < 0.005:
 			turn_targets.erase(piece)
+
+
+## The long bodies that lie along the slope they are on (actor tag Tilt Type 1, Quadruped: eels, lampreys, rippers;
+## none has another): pitched by the ground's heights under their two ends, a body's radius each way, the turn
+## smoothed (ours). Their heading is kept: a pitch about the body's own side leaves it as it is.
+const TAG_TILT := 0x10045
+const TILT_MOST := 0.7   # radians (ours)
+const TILT_RATE := 8.0
+var tilts := {}          # actor -> how far its ends are from its middle (0: it stays upright)
+
+
+func _tilt_bodies(delta: float) -> void:
+	var g := _native_game()
+	if g == null or walk_map == null:
+		return
+	for w: Dictionary in awake_wanderers:
+		if not is_instance_valid(w["piece"]):
+			continue
+		var piece: Node3D = w["piece"]
+		var actor := String(piece.get_meta("actor", ""))
+		if not tilts.has(actor):
+			var info: Dictionary = g.call("actor_info", actor) if not actor.is_empty() else {}
+			tilts[actor] = maxf(float(info.get("cylinder_radius", 0.0)), 2.5) \
+					if int((info.get("tags", {}) as Dictionary).get(TAG_TILT, 0)) != 0 else 0.0
+		var reach: float = tilts[actor]
+		if reach <= 0.0 or not piece.is_visible_in_tree():
+			continue
+		var size := piece.basis.get_scale()
+		reach *= size.x
+		var yaw := atan2(piece.basis.x.y, piece.basis.x.x)
+		var ahead_of := Vector3(cos(yaw), sin(yaw), 0.0) * reach
+		var front := walk_map.height_at(piece.position + ahead_of)
+		var back := walk_map.height_at(piece.position - ahead_of)
+		var want := 0.0
+		if not is_nan(front) and not is_nan(back) and not piece.get_meta("dead", false):
+			want = clampf(atan2(front - back, 2.0 * reach), -TILT_MOST, TILT_MOST)
+		var pitch := lerpf(float(piece.get_meta("pitch", 0.0)), want, 1.0 - exp(-delta * TILT_RATE))
+		piece.set_meta("pitch", pitch)
+		piece.basis = (Basis(Vector3(0, 0, 1), yaw) * Basis(Vector3(0, 1, 0), -pitch)).scaled_local(size)
 
 
 ## Plays an animation with a cross-fade from the one shown (the same one again starts over).

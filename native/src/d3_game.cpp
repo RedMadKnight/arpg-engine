@@ -4780,6 +4780,7 @@ Dictionary D3Game::weather_info(const String &name) {
 		grading.push_back(from_latin1(h > 0 ? path_of(44, "Textures", "tex", h) : std::string()));
 	}
 	out["grading"] = grading;
+	out["retro"] = w.retro != 0;
 	Array random;
 	for (int32_t h : w.random) {
 		random.push_back(from_latin1(path_of(d3::WEATHER_GROUP, "Weather", "wth", h)));

@@ -210,7 +210,7 @@ func _show(g: Object, path: String) -> void:
 	if shown != path:
 		info = g.call("weather_info", shown)
 	if main.get("grading") != null:
-		main.grading.call("show_look", g, info.get("grading", []), starting)
+		main.grading.call("show_look", g, info.get("grading", []), starting, bool(info.get("retro", false)))
 	if info.is_empty():
 		seen = {}
 		blend = 1.0

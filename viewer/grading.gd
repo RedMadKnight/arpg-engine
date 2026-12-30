@@ -2,7 +2,9 @@
 ## table's texel (red, green, blue) is the colour that one becomes) and the Saturation Vignette that mixes
 ## them, white (the picture's middle) the first, black (its edges) the second: read off the files, whose
 ## second tables are the darker and paler. Drawn over the 3D picture, under the interface. Ours: a change of
-## weather fades the old look out and the new one in; the retro flag (9 weathers) is not used.
+## weather fades the old look out and the new one in, and a retro weather (fRetro: the 9 of the anniversary's dungeon) shows the picture in the coarse dots
+## of an old screen, RETRO_LINES of them in its height (what the flag does is not in the files: its name and the
+## first game's screen).
 extends CanvasLayer
 
 const FADE := 1.0  # seconds each way
@@ -14,6 +16,8 @@ var masks := {}
 var shown: Array = []  # the three files on the picture ([] none)
 var wanted: Array = []
 var strength := 0.0
+const RETRO_LINES := 480.0
+var retro := false         # the wanted look's
 var game: Object = null
 
 
@@ -31,7 +35,8 @@ func _init() -> void:
 
 ## The look of a weather (weather_info "grading": [mask, first table, second table]; [] or a missing one:
 ## none), at once with `now`.
-func show_look(g: Object, files: Array, now := false) -> void:
+func show_look(g: Object, files: Array, now := false, dots := false) -> void:
+	retro = dots
 	game = g
 	wanted = files if files.size() == 3 and files.all(func(f: String) -> bool: return not f.is_empty()) else []
 	if now or shown.is_empty():
@@ -69,6 +74,7 @@ func _put_on() -> void:
 		wanted = []
 		return
 	var m := rect.material as ShaderMaterial
+	m.set_shader_parameter("lines", RETRO_LINES if retro else 0.0)
 	m.set_shader_parameter("mask", mask)
 	m.set_shader_parameter("middle", first)
 	m.set_shader_parameter("edge", second)

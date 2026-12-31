@@ -926,6 +926,26 @@ func _blow_event_checks() -> void:
 	s.told.clear()
 	s.hero_hit(5.0, foe, "fire")
 	check(s.told == [["OnGetHitEffect", [id, s.HERO], false]] and s.applied.is_empty(), "a foe strikes the hero (%s)" % [s.told])
+	# the cast paid for keeps its number and the bonus a buff gives it; a cast that is over is forgotten
+	s.told.clear()
+	s.live.clear()
+	s.files = {"Power\\C.pow": {"ok": true, "handle": 7}, "Power\\A.pow": {"ok": true, "handle": 8}}
+	var first: Dictionary = s._instance("Power\\A.pow", s.HERO, -1.0, Vector3.ZERO)
+	var id_paid: int = s._paid_instance("Power\\C.pow")
+	var other: Dictionary = s._instance("Power\\A.pow", s.HERO, -1.0, Vector3.ZERO)
+	s.paid["Power\\C.pow"][1] = 0.5
+	var made: Dictionary = s._instance("Power\\C.pow", s.HERO, -1.0, Vector3.ZERO)
+	first["ended"] = true
+	s._drop_instances()
+	check(int(made["id"]) == id_paid and int(other["id"]) != id_paid and float(made.get("damage_bonus", 0.0)) == 0.5
+			and s.paid.is_empty() and not s.instances.has(int(first["id"])) and s.instances.has(id_paid),
+			"a cast paid for: its number, its bonus (%s)" % [s.instances.keys()])
+	s.current = made
+	check(s.dealing(foe, 10.0, "", false, "Power\\C.pow") == 15.0 and s.dealing(foe, 10.0, "", false, "Power\\A.pow") == 10.0
+			and s._paid_instance("Power\\C.pow") == id_paid, "the bonus of the cast that strikes, no other's")
+	s.current = {}
+	check(s._paid_instance("Power\\C.pow", false) == 0 and s.paid.is_empty(), "a tick with no cast under way keeps no number")
+	s.instances.clear()
 	# what the buffs give is kept between askings: a buff put on, one more, and both taken off are seen
 	s.live.clear()
 	var inst: Dictionary = {"id": 1, "power": "Power\\A.pow", "owner": s.HERO, "templates": {}}
@@ -2256,6 +2276,8 @@ class OnlyHero extends Node:
 	var current_hero := {"world": "Worlds\\Tower.wrl"}
 	var used_things := {}
 	var walker: Node3D = null
+	var blow_power := "Power\\Spear.pow"
+	var channel := {}
 	func _hero_act() -> int: return 0
 
 

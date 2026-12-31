@@ -337,6 +337,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		for id: float in actors:
 			if actors[id].get("spawned", false) and actors[id]["alive"]:
 				h.get_value("ActorKill").call([id])
+		main.call("kill_all_foes")  # and those the world itself is peopled with (a set dungeon whose time is up)
 		return [])
 
 	# --- moving, facing, animations (the queued ones go at once: ours have no queue but the walk) ---

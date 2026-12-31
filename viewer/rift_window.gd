@@ -342,7 +342,7 @@ func open_set_result() -> bool:
 	var full := flags.has(mark + "_Won_Full")
 	dialog.show_node("BasicHeader", not full)
 	dialog.show_node("MasteryHeader", full)
-	dialog.show_node("MasteryNotification", full)
+	dialog.show_node("MasteryNotification", not full)  # (its words urge to master the dungeon)
 	for row: Array in [["SetObjective1", "_Bonus1", flags.has(mark + "_Obj1_Complete")], ["SetObjective2", "_Bonus2", flags.has(mark + "_Obj2_Complete")],
 			["GeneralObjective", "_Kill", won], ["GeneralObjectiveMasteryKill", "_Master", full]]:
 		dialog.set_text(row[0] + ".Description", String(tracker.call("set_text_of", path + String(row[1]) + ".qst")))

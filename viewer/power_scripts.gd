@@ -179,6 +179,8 @@ var hydra := Lua.LuaTable.new()
 var files := {}          # power path -> {"ok", "template", "missing": [names], "vm", "handle", "late"}
 var instances := {}      # instance id -> instance
 var next_instance := 1
+var instances_due := 0.0  # when the casts that are over are next forgotten
+var paid := {}           # power -> [the id its cast to come will have, its Damage Percent Bonus], from its cost paid to that cast
 var current: Dictionary = {}  # the instance whose handler runs
 var threads: Array = []  # [{"thread", "vm", "inst", "until" (s)}]
 var given := {}          # holder -> [its stats (stats_of), attribute -> sum], until a buff of its comes or goes
@@ -384,13 +386,73 @@ func _load_library(vm: Lua) -> void:
 
 func _instance(power: String, owner: float, target: float, point: Vector3) -> Dictionary:
 	var f := _file(power)
-	var inst := {"id": next_instance, "power": power, "handle": int(f["handle"]), "owner": owner, "target": target,
+	var known: Array = paid.get(power, []) if owner == HERO else []
+	paid.erase(power if owner == HERO else "")
+	var id: int = next_instance if known.is_empty() else int(known[0])
+	var inst := {"id": id, "power": power, "handle": int(f["handle"]), "owner": owner, "target": target,
 			"point": point, "from": _pos(owner), "from_facing": _facing(owner), "passive": false, "item": false, "value": 0.0, "runes_of": power, "cursors": [], "areas": [], "payloads": [],
 			"templates": {}, "made": 0, "stored": {}, "tracked": [], "enemies": true, "allies": false,
 			"wreckables": false, "hits": 0, "formulas": {}, "ended": false, "interrupted": false}
-	instances[next_instance] = inst
-	next_instance += 1
+	if not known.is_empty():
+		inst["damage_bonus"] = float(known[1])
+	inst["born"] = _now()
+	instances[id] = inst
+	next_instance = maxi(next_instance, id + 1)
 	return inst
+
+
+## Whether a cast is still in the game: under way (for INSTANCE_LONGEST at most, but the channel held: ours, some
+## are never told their end), or kept by what it left: a buff, a waiting handler, a projectile, a beam.
+const INSTANCE_LONGEST := 30.0
+func _instance_lives(inst: Dictionary, kept := {}) -> bool:
+	if not bool(inst["ended"]) and not bool(inst["passive"]) \
+			and (_now() - float(inst["born"]) < INSTANCE_LONGEST or (float(inst["owner"]) == HERO
+			and String((main.get("channel") as Dictionary).get("power", "")) == String(inst["power"]))):
+		return true
+	return (_kept_instances() if kept.is_empty() else kept).has(int(inst["id"]))
+
+
+func _kept_instances() -> Dictionary:
+	var kept := {0: true, int(current.get("id", 0)): true}
+	for t: Dictionary in threads:
+		kept[int(t["inst"]["id"])] = true
+	for key: String in live:
+		for r: Dictionary in live[key]:
+			kept[int(r["inst"]["id"])] = true
+	for id: Variant in projectiles:
+		kept[int(projectiles[id]["inst"]["id"])] = true
+	for id: Variant in beams:
+		kept[int(beams[id]["inst"]["id"])] = true
+	return kept
+
+
+## The casts that are over forgotten.
+func _drop_instances() -> void:
+	var kept := _kept_instances()
+	for id: int in instances.keys():
+		if not _instance_lives(instances[id], kept):
+			instances.erase(id)
+
+
+## The instance of `power` the hero pays for: the one whose script pays, the channel under way, else (`to_come`) the
+## cast to come in the same moment (its number kept for it, so that a buff's OnCostEffect may mark it); 0 for none.
+func _paid_instance(power: String, to_come := true) -> int:
+	if String(current.get("power", "")) == power and float(current.get("owner", NO_ACTOR)) == HERO:
+		return int(current["id"])
+	if String((main.get("channel") as Dictionary).get("power", "")) == power:
+		var newest := 0
+		for id: int in instances:
+			var inst: Dictionary = instances[id]
+			if float(inst["owner"]) == HERO and String(inst["power"]) == power and not bool(inst["ended"]):
+				newest = maxi(newest, id)
+		if newest > 0:
+			return newest
+	if not to_come or not bool(_file(power)["ok"]):
+		return 0
+	if not paid.has(power):
+		paid[power] = [next_instance, 0.0]
+		next_instance += 1
+	return int(paid[power][0])
 
 
 ## A hero's cast of `power` at `target` (or the ground `point`): its instance after OnStart, {} when the
@@ -621,6 +683,9 @@ func _process(_delta: float) -> void:
 	for id: float in proxies.keys():
 		if float(proxies[id]["until"]) < now:
 			_proxy_gone(id)
+	if now >= instances_due:
+		instances_due = now + 5.0
+		_drop_instances()
 	if now >= passives_due:
 		passives_due = INF
 		main.call("_apply_passives", true)
@@ -1153,11 +1218,13 @@ func hero_attribute(id: int, param := -1, fallback := 0.0) -> float:
 ## buffs, which may change it (PowerBuffAppliedDamageModifyByPercent). The blow as it now is.
 func dealing(piece: Node3D, amount: float, kind: String, crit: bool, power: String) -> float:
 	var list := _listening(HERO, "OnDoDamageEffect")
+	if String(current.get("power", "")) == power:
+		amount *= 1.0 + float(current.get("damage_bonus", 0.0))  # PowerInstanceSetDamagePercentBonus
 	if list.is_empty() or not applied.is_empty():
 		return amount  # none, or a blow a buff event itself dealt (no chain of procs, ours)
 	var outer := applied
 	applied = {"amount": amount, "factor": 1.0, "target": _id(piece), "kind": kind, "crit": crit, "power": power,
-			"mode": delivering_mode}
+			"mode": delivering_mode, "id": int(current.get("id", 0)) if String(current.get("power", "")) == power else 0}
 	for r: Dictionary in list:
 		_buff_event(r, "OnDoDamageEffect", [HERO, _id(piece)])
 	var out := amount * float(applied["factor"])
@@ -1278,7 +1345,8 @@ func hero_hit(amount: float, by: Variant, kind := "", over_time := false) -> voi
 	var before := applied
 	var mode := PDM_DOT if over_time else (PDM_THORNS if kind == "thorns" else PDM_MELEE)
 	# (and what they strike back sets off no more: two that reflect would not end)
-	applied = {"amount": amount, "factor": 1.0, "target": HERO, "kind": kind, "crit": false, "power": "", "mode": mode}
+	var power := "" if over_time else String(main.get("blow_power"))
+	applied = {"amount": amount, "factor": 1.0, "target": HERO, "kind": kind, "crit": false, "power": power, "mode": mode}
 	for r: Dictionary in _listening(HERO, "OnGetHitEffect"):
 		_buff_event(r, "OnGetHitEffect", [attacker, HERO, amount, mode])
 	applied = before
@@ -1344,7 +1412,7 @@ func attacking(power: String, target: Node3D) -> void:
 ## The hero paid `cost` of its resource for `power`: OnCostEffect of the hero's buffs (the class's
 ## primary resource, or `resource_type` when the power paid another, braki2 110; ours: the numbers 4
 ## and 7 the cost again).
-func spent(power: String, cost: float, resource_type := -1) -> void:
+func spent(power: String, cost: float, resource_type := -1, to_come := true) -> void:
 	var list := _listening(HERO, "OnCostEffect")
 	if list.is_empty() or cost <= 0.0:
 		return
@@ -1353,8 +1421,9 @@ func spent(power: String, cost: float, resource_type := -1) -> void:
 	if resource_type >= 0:
 		kind = float(resource_type)
 	var handle := float(_file(power)["handle"])
+	var cast_id := float(_paid_instance(power, to_come))
 	for r: Dictionary in list:
-		_buff_event(r, "OnCostEffect", [HERO, handle, cost, kind, cost, 0.0, 0.0, cost])
+		_buff_event(r, "OnCostEffect", [HERO, handle, cost, kind, cost, cast_id, 0.0, cost])
 
 
 ## The hero died: OnDeathEffect of its buffs, then every buff not kept after death goes (DEATH).
@@ -1719,6 +1788,8 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 			"always_get_hit": _flag([p.get("PowerPayloadSetAlwaysCauseGetHit", 0.0)], 0),
 			"crit_bonus": _num([p.get("PowerPayloadSetCritDamageBonusPercent", 0.0)], 0, 0.0),
 			"no_get_hit": _flag([p.get("PowerPayloadSetNeverCauseGetHit", 0.0)], 0)}
+	var outer_skill: String = main.blow_skill  # (the hero may have cast another since)
+	main.blow_skill = String(current["power"])
 	if float(p["scalar"]) > 0.0:
 		main.call("_hit_foes", [piece], weapon * float(p["scalar"]), String(p["kind"]), String(current["power"]), struck)
 	var over: Dictionary = main.dot_hit
@@ -1727,6 +1798,7 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 		var added := _rolled(e) * (float(p.get("pet_scalar", 1.0)) if by != null and by != main.walker else 1.0)
 		if added > 0.0 and is_instance_valid(piece) and not piece.get_meta("dead", false):
 			main.call("_hit_foes", [piece], added, String(e[0]), String(current["power"]), struck)
+	main.blow_skill = outer_skill
 	main.dot_hit = outer_dot
 	main.payload_flags = outer_flags
 	delivering_mode = outer_mode
@@ -1735,7 +1807,8 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 		return
 	for d: Array in p.get("periodic", []):  # PowerPayloadAddPeriodicDamage: its whole over its seconds
 		var kind := String(d[0]) if not String(d[0]).is_empty() else "physical"
-		main.call("add_dot", piece, float(d[2]) * float(main.call("_damage_scale")), float(d[1]), kind,
+		main.call("add_dot", piece, float(d[2]) * float(main.call("_damage_scale"))
+				* (1.0 + float(current.get("damage_bonus", 0.0))), float(d[1]), kind,
 				"%s|periodic" % String(current["power"]), SkillsLib.BUFF_STACK_ALWAYS, SkillsLib.DOT_MAX_STACK_DEFAULT)
 	for c: Array in p["cc"]:
 		if randf() < float(c[3]):
@@ -1805,6 +1878,8 @@ func _deliver_to_hero(p: Dictionary) -> void:
 		blow = {"physical": float(main.call("_weapon_hit"))}  # the hero's projectile a monster reflected: the hero's blow
 	if blow.is_empty():
 		blow = {"physical": float(main.call("monster_hit", true))}
+	var outer_blow: String = main.blow_power
+	main.blow_power = String(current.get("power", ""))
 	var by := float(current.get("reflect_scalar", 1.0))
 	for d: Array in p.get("periodic", []):  # its whole evenly over its seconds (part 3, 3.4)
 		_hero_dot(String(d[0]) if not String(d[0]).is_empty() else "physical", float(d[1]), float(main.call("unscaled", float(d[2]))))
@@ -1825,6 +1900,7 @@ func _deliver_to_hero(p: Dictionary) -> void:
 		main.call("hurt_hero_by", direct, _foe_or_none(owner))
 	else:
 		main.call("hurt_hero_by", dealt, _foe_or_none(owner))
+	main.blow_power = outer_blow
 	current["hits"] = int(current["hits"]) + 1
 
 
@@ -2800,7 +2876,11 @@ func _hydra_last() -> void:
 	_h("PowerGetPetTypeFromItemSlot", func(_a: Array) -> Array: return [ITEM_PET_KIND])
 	# --- the rest ---
 	_h("ReferenceParticle", func(a: Array) -> Array: return [_arg(a, 0)])
-	_h("GameHasHighScriptInstanceCount", func(_a: Array) -> Array: return [instances.size() > 128])
+	_h("GameHasHighScriptInstanceCount", func(_a: Array) -> Array:  # (128: ours)
+		if instances.size() <= 128:
+			return [false]
+		var kept := _kept_instances()
+		return [instances.values().filter(func(i: Dictionary) -> bool: return _instance_lives(i, kept)).size() > 128])
 
 
 func _hydra_rest() -> void:
@@ -3872,7 +3952,17 @@ func _hydra_power() -> void:
 	_h("PowerGetCasterLevel", func(_a: Array) -> Array: return [float(main.hero_level)])
 	_h("PowerGetSNO", func(_a: Array) -> Array: return [float(current.get("handle", -1))])
 	_h("PowerGetID", func(_a: Array) -> Array: return [float(current.get("id", 0))])
-	_h("PowerInstanceIsValid", func(a: Array) -> Array: return [instances.has(int(_num(a, 0)))])
+	_h("PowerInstanceIsValid", func(a: Array) -> Array:
+		var id := int(_num(a, 0))
+		return [instances.has(id) and _instance_lives(instances[id]) or paid.values().any(func(e: Array) -> bool: return int(e[0]) == id)])
+	_h("PowerInstanceSetDamagePercentBonus", func(a: Array) -> Array:  # (instance id, share): all it deals raised by it
+		var id := int(_num(a, 0))
+		if instances.has(id):
+			(instances[id] as Dictionary)["damage_bonus"] = _num(a, 1)
+		for e: Array in paid.values():
+			if int(e[0]) == id:
+				e[1] = _num(a, 1)
+		return [])
 	_h("PowerGetNameFromID", func(a: Array) -> Array:
 		var inst: Dictionary = instances.get(int(_num(a, 0)), {})
 		return [String(inst.get("power", "")).get_file().get_basename() if not inst.is_empty() else ""])
@@ -4005,6 +4095,9 @@ func _hydra_actors() -> void:
 	_h("ActorGetPetOwner", func(a: Array) -> Array:  # a hero's pet or summon: the hero
 		var p := _piece(_arg(a, 0))
 		return [HERO if p != null and p.has_meta("hero_pet") else NO_ACTOR])
+	_h("ActorIsGizmo", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		return [p != null and p != main.walker and int((_g().call("actor_info", String(p.get_meta("actor", ""))) as Dictionary).get("type", 0)) == int(main.ACTOR_GIZMO)])
 	_h("ActorIsElite", func(a: Array) -> Array:
 		var p := _piece(_arg(a, 0))
 		return [p != null and p != main.walker and not String(main.call("_rank", p)).is_empty()])
@@ -4875,7 +4968,7 @@ func _hydra_buffs() -> void:
 	_h("PowerBuffAppliedDamageGetPower", func(_a: Array) -> Array:
 		var power := String(applied.get("power", ""))
 		return [float(_file(power)["handle"]) if not power.is_empty() else -1.0])
-	_h("PowerBuffAppliedDamageGetPowerID", func(_a: Array) -> Array: return [0.0])
+	_h("PowerBuffAppliedDamageGetPowerID", func(_a: Array) -> Array: return [float(applied.get("id", 0))])
 	_h("PowerBuffAppliedDamageGetAttackSpeed", func(_a: Array) -> Array: return [float(main.call("attacks_per_second"))])
 	_h("PowerBuffAppliedDamageGetDamageTypeAmount", func(a: Array) -> Array:
 		var kind := String(applied.get("kind", ""))

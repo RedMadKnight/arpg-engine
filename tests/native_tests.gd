@@ -1207,12 +1207,13 @@ func _check_heroes(game: RefCounted) -> void:
 	hero["save_point"] = {"world": "Scene" + bs + "TA_Scene.scn", "number": 2}
 	hero["quests"] = [{"quest": "Actor" + bs + "TA_Box.acr", "step": 7}, {"quest": 4242, "step": 1}]
 	hero["played"] = 1700000500
+	hero["followers"] = ["Templar"]
 	hero["act"] = 1
 	check(HeroesLib.write(hero) == id, "write keeps the id")
 
 	var back: Dictionary = HeroesLib.read(id)
 	for key in ["name", "actor", "level", "xp", "gold", "difficulty", "world", "started", "created", "played",
-			"carried", "equipped", "skills", "passives", "save_point", "quests", "attributes", "act"]:
+			"carried", "equipped", "skills", "passives", "save_point", "quests", "attributes", "act", "followers"]:
 		check(back.get(key) == hero.get(key), "hero %s read back: %s, wrote %s" % [key, str(back.get(key)), str(hero.get(key))])
 
 	# the record itself

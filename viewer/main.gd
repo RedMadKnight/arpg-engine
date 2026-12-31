@@ -8349,7 +8349,7 @@ func channel_pay(power: String) -> bool:
 	var secondary := _pays_secondary(g, power)
 	var cost := _skill_cost(g, power, true, power_totals())
 	if power_scripts != null:
-		power_scripts.call("spent", power, cost, resource2_kind if secondary else -1)
+		power_scripts.call("spent", power, cost, resource2_kind if secondary else -1, false)
 	if cost <= 0.0:
 		return true
 	if cost > _pool(secondary) + 0.001:
@@ -10978,6 +10978,17 @@ func _strike(damage: float, kind := "", reach_of := HIT_REACH, arc := HIT_ARC, p
 	return hit
 
 
+## Every foe of the world dies, by no one's hand (GameKillAllMonstersInWorld): no experience, loot, quest count
+## or last blast of its affixes (ours: what the game gives for these is not known).
+func kill_all_foes() -> void:
+	for w: Dictionary in wanderers.duplicate():
+		var p: Variant = w["piece"]
+		if is_instance_valid(p) and not (p as Node3D).get_meta("dead", false) and _foe(p):
+			(p as Node3D).set_meta("nobodys_kill", true)
+			(p as Node3D).set_meta("no_reward", true)
+			kill_foe(p)
+
+
 ## A foe takes `damage` (a blow of the hero's when `by_hero`, else a trap's): its life, its bar, its
 ## death and reward, else its flinch and its pack woken.
 ## `from_gem`: a legendary gem's own damage (no crit, no gems' on-hit effects again).
@@ -12874,13 +12885,15 @@ func _die(g: Object, piece: Node3D) -> void:
 	_boss_died(piece)
 	if physics.gave_way_under(piece.position):  # the ground under it gave way (Cain's skeletons on the bridge)
 		_body_falls(piece)
-	if affix_powers != null:
+	var quiet := bool(piece.get_meta("nobodys_kill", false))  # (kill_all_foes)
+	if affix_powers != null and not quiet:
 		affix_powers.call("died", piece)  # Molten's blast, Avenger
-	if power_scripts != null and piece.has_meta("death_powers") and _rank(piece) == ElitesLib.RARE:
+	if power_scripts != null and not quiet and piece.has_meta("death_powers") and _rank(piece) == ElitesLib.RARE:
 		for power: String in piece.get_meta("death_powers"):  # a rare's affixes' On Death Powers (braki2 243)
 			if _death_proxy_tag(g, piece, power) > 0:
 				power_scripts.call("cast_by", power, piece, null, piece.position)
-	_death_actor_powers(g, piece)
+	if not quiet:
+		_death_actor_powers(g, piece)
 	_ally_died(piece)  # its allies' condition 7, and their flee rolls
 	_change_look(piece, MESSAGE_DEAD)  # message 17, dead: its look, its sounds (22 is "re-create dead")
 	_actor_sounds(piece, MESSAGE_DEAD)
@@ -12889,10 +12902,11 @@ func _die(g: Object, piece: Node3D) -> void:
 		scripting.call("killed", piece)
 		if not rift.is_empty():
 			_rift_kill(piece)
-		_world_cleared(piece)
+		if not quiet:
+			_world_cleared(piece)
 	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", "")) \
 			if g != null else ""
-	if not mon.is_empty():  # its kind's bestiary entry, learnt at the first kill
+	if not mon.is_empty() and not quiet:  # its kind's bestiary entry, learnt at the first kill
 		learn_lore(String((g.call("monster_info", mon) as Dictionary).get("lore", "")).get_file().get_basename(), true)
 	for i in range(wanderers.size() - 1, -1, -1):
 		if wanderers[i]["piece"] == piece:  # (its one row)
@@ -16171,6 +16185,8 @@ func _play_hero(hero: Dictionary) -> void:
 			_unwon_fights_afresh(g)
 		if not current_hero.has("crafters") and not adventure_mode:
 			current_hero["crafters"] = _crafters_from_story()  # a hero saved before the key: by its story
+		if not current_hero.has("followers") and not adventure_mode:  # the same of the followers given
+			current_hero["followers"] = FOLLOWER_RANGES.keys().filter(_follower_from_story)
 		for e: String in quests.call("act_ends_waiting"):  # a hero saved after Diablo's death: sent now
 			_act_end_due(e)
 		# the hero's own heard ones; a new game takes a quest back to its save step, so the quests' talks
@@ -21730,28 +21746,27 @@ func artisan_unlocked(actor: String) -> bool:
 
 
 const CRAFTER_PREFIXES := {"PT_Blacksmith": 0, "PT_Jeweler": 1, "PT_Mystic": 2}
-## The followers' unlocks by the story, for a hero who has no script's word (the Templar has no
-## script that makes him a hireling; heroes saved before the key): the step the quest range that
-## brings each in ends or starts on (TemplarIntro ends at SkeletonKing 56, Scoundrel_Intro at
-## Nephalem_Power 26, EnchantressFollow starts at CanyonBridge 61). Ours, after the ranges' data.
-const FOLLOWER_STORY := {"Templar": ["Quest\\SkeletonKing.qst", 56], "Scoundrel": ["Quest\\Nephalem_Power.qst", 26],
-		"Enchantress": ["Quest\\CanyonBridge.qst", 61]}
+## The quest ranges (QuestRange\*.qsr) from which a follower is the hero's, whatever scripts he saw: the Templar's
+## place in New Tristram opens in KorzakHired (after Jondar), the Enchantress's in the camp in
+## EnchantressCaravan (the bridge crossed), the Scoundrel's scene is over in FromEndOfScoundrelEvent. None ends.
+const FOLLOWER_RANGES := {"Templar": "KorzakHired", "Scoundrel": "FromEndOfScoundrelEvent", "Enchantress": "EnchantressCaravan"}
 const HIRELING_CLASSES := {"HC_TEMPLAR": "Templar", "HC_SCOUNDREL": "Scoundrel", "HC_ENCHANTRESS": "Enchantress"}
 
 
 ## A follower is unlocked once a script makes it a hireling (ActorMakeHireling, kept by the hero as
-## "followers") or the story has passed its introduction; in Adventure Mode all are.
+## "followers") or in its quest range; in Adventure Mode all are.
 func follower_unlocked(name: String) -> bool:
 	if adventure_mode or quests == null or (quests.get("state") as Dictionary).is_empty():
 		return true
 	if (current_hero.get("followers", []) as Array).has(name):
 		return true
-	var story: Array = FOLLOWER_STORY.get(name, [])
-	if story.is_empty():
-		return true
-	var quest := String(story[0])
-	return bool(quests.call("is_complete", quest)) or bool(quests.call("step_is_done", quest, int(story[1]))) \
-			or bool(quests.call("step_is_current", quest, int(story[1])))
+	return not FOLLOWER_RANGES.has(name) or _follower_from_story(name)
+
+
+## Whether the story has brought a follower to the hero (also for a hero saved before the "followers" key).
+func _follower_from_story(name: String) -> bool:
+	return String(current_hero.get("follower", "")) == name \
+			or bool(quests.call("range_active", "QuestRange" + char(92) + String(FOLLOWER_RANGES[name]) + ".qsr"))
 
 
 ## Whether an artisan or a follower standing in a town is the hero's already (scripting _there).
@@ -29305,7 +29320,10 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 	if not harmless:
 		if total > 0.0:
 			achieve(AchievementsLib.HURT_BY_POWER, sno_of_power(power), {"piece": piece})
+		var outer_blow := blow_power
+		blow_power = power
 		_hero_loses(total, kind, piece)
+		blow_power = outer_blow
 	for k: String in dot_over:
 		_hero_add_dot(power, k, float((dot_over[k] as Array)[0]), float((dot_over[k] as Array)[1]))
 	if thorny:
@@ -29336,6 +29354,9 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 ## difficulty's damage and the hero's armour count as for a blow.
 func _taken() -> float:
 	return shrines.call("taken") if shrines != null else 1.0  # a Blessed shrine's buff
+
+
+var blow_power := ""  # the power of the blow the hero is taking, for the scripts that ask (power_scripts.gd hero_hit)
 
 
 func hurt_hero(damage: float, kind := "physical") -> void:

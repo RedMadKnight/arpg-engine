@@ -3085,7 +3085,8 @@ func broke(piece: Node3D, by: float) -> void:
 ## left out of Kill Monster From Group, untargetable ones out of Kill Any Monster In Level Area.
 func killed(piece: Node3D) -> void:
 	var actor := String(piece.get_meta("actor", ""))
-	var counts := not bool(piece.get_meta("illusion", false))
+	var by_none := bool(piece.get_meta("nobodys_kill", false))  # (main.gd kill_all_foes)
+	var counts := not bool(piece.get_meta("illusion", false)) and not by_none
 	if counts:
 		quests.happened("monster", actor)
 		_group_members_killed(piece)
@@ -3105,7 +3106,7 @@ func killed(piece: Node3D) -> void:
 	if not a.is_empty():
 		a["alive"] = false
 	told_actor = actor
-	tell(EV_ACTOR_KILLED, [id, PLAYER])
+	tell(EV_ACTOR_KILLED, [id, -1.0 if by_none else PLAYER])
 	if not a.is_empty():
 		_leaves_groups(a, piece.position, PLAYER)
 

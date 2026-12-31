@@ -17854,9 +17854,10 @@ func _watch_boss(delta: float) -> void:
 		return
 	boss_clock = 0.25
 	var near := walker.position
-	for piece: Node3D in world_actors:
-		if not is_instance_valid(piece):
+	for one: Variant in _actors_near(walker.global_position, BOSS_NEAR):
+		if not is_instance_valid(one):
 			continue
+		var piece: Node3D = one
 		var at := piece.position  # the distance first: the cheapest test
 		if Vector2(at.x - near.x, at.y - near.y).length_squared() > BOSS_NEAR * BOSS_NEAR:
 			continue

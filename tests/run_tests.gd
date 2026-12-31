@@ -906,6 +906,10 @@ class HeardBuffs extends "res://viewer/power_scripts.gd":
 	var told := []
 	func _buff_event(_rec: Dictionary, name: String, args: Array) -> void:
 		told.append([name, args.slice(0, 2), applied.is_empty()])
+	func _alive(_holder: Variant) -> bool:
+		return true
+	func _piece(_holder: Variant) -> Node3D:
+		return null
 
 
 ## Who comes first in a blow's events: the one that struck, then the one hit.
@@ -921,6 +925,24 @@ func _blow_event_checks() -> void:
 	s.told.clear()
 	s.hero_hit(5.0, foe, "fire")
 	check(s.told == [["OnGetHitEffect", [id, s.HERO], false]] and s.applied.is_empty(), "a foe strikes the hero (%s)" % [s.told])
+	# what the buffs give is kept between askings: a buff put on, one more, and both taken off are seen
+	s.live.clear()
+	var inst: Dictionary = {"id": 1, "power": "Power\\A.pow", "owner": s.HERO, "templates": {}}
+	var t: Dictionary = s._template(inst, 0)
+	t["rule"] = 1
+	t["max"] = 2
+	t["attrs"] = [[77, -1, 2.0]]
+	var sums := [s.hero_attribute(77, -1, 9.0)]
+	for i in 2:
+		s._apply_buff(inst, 0, s.HERO)
+		sums.append(s.hero_attribute(77, -1, 9.0))
+	s._apply_buff(inst, 0, id)
+	sums.append(s.hero_attribute(77, -1, 9.0))
+	for key: String in s.live.keys():
+		for r: Dictionary in (s.live[key] as Array).duplicate():
+			s._remove_record(r, 0, false)
+	sums.append(s.hero_attribute(77, -1, 9.0))
+	check(sums == [9.0, 2.0, 4.0, 4.0, 9.0], "the buffs' attributes summed as they come and go (%s)" % [sums])
 	foe.free()
 	there.free()
 	s.free()

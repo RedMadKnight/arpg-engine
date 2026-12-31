@@ -181,6 +181,7 @@ var instances := {}      # instance id -> instance
 var next_instance := 1
 var current: Dictionary = {}  # the instance whose handler runs
 var threads: Array = []  # [{"thread", "vm", "inst", "until" (s)}]
+var given := {}          # holder -> [its stats (stats_of), attribute -> sum], until a buff of its comes or goes
 var live := {}           # "power|n|holder" -> [buff records] (skills.gd stack_buff lists)
 var looks := {}          # the same -> [the handle of its Buff n Effect Group (effect_groups.gd), the node it is on]
 var actor_ids := {}      # piece instance id -> actor number
@@ -853,6 +854,7 @@ func _apply_buff(inst: Dictionary, n: int, holder: float) -> bool:
 	if not SkillsLib.stack_buff(list, rec, int(t["rule"]), int(t["max"])):
 		return false
 	live[key] = list
+	given.erase(holder)
 	if not looks.has(key):
 		# its look (Buff n Effect Group) is on the holder while the buff is: the game's Power Buff n
 		# Visual Effect attribute, put by the buff itself (the clean-room description of buffs)
@@ -993,6 +995,7 @@ func _remove_record(rec: Dictionary, reason: int, tell: bool) -> void:
 	if at < 0:
 		return
 	list.remove_at(at)
+	given.erase(float(rec["holder"]))
 	if list.is_empty():
 		live.erase(key)
 		var held := _piece(rec["holder"])
@@ -1109,37 +1112,39 @@ var _stat_names := {}  # Vector2i(attribute, parameter) -> its stat's name
 ## The stats the script buffs on `holder` give (stat -> amount): each attribute by its engine name
 ## (set_bonuses.gd stat_name, EXTRA_STATS).
 func stats_of(holder: float) -> Dictionary:
+	return _given(holder)[0]  # (read only: kept)
+
+
+## What the buffs on `holder` give, summed once and kept until one comes or goes (_apply_buff,
+## _remove_record: the only places that change them): asked for several times a frame, over some
+## hundred live buffs of all the foes.
+func _given(holder: float) -> Array:
+	if given.has(holder):
+		return given[holder]
 	var out := {}
+	var sums := {}
 	for key: String in live:
 		for r: Dictionary in live[key]:
 			if float(r["holder"]) != holder:
 				continue
 			for a: Array in r["attrs"]:
 				var id := Vector2i(int(a[0]), int(a[1]))
+				sums[id] = float(sums.get(id, 0.0)) + float(a[2])
 				if not _stat_names.has(id):
 					var named := SetBonusesLib.stat_name({"attribute": id.x, "param": id.y})
 					_stat_names[id] = named if not named.is_empty() else String(EXTRA_STATS.get(id.x, ""))
 				var stat: String = _stat_names[id]
 				if not stat.is_empty():
 					out[stat] = float(out.get(stat, 0.0)) + float(a[2])
-	return out
+	given[holder] = [out, sums]
+	return given[holder]
 
 
 ## An attribute the script buffs on the hero give (Switch id `id`, with parameter `param`: -1 for one
 ## without, a power's SNO handle for a per-power one, a damage or resource type), summed; `fallback`
 ## when no buff gives it (braki2 111: the cost overrides and reductions the scripts set).
 func hero_attribute(id: int, param := -1, fallback := 0.0) -> float:
-	var found := false
-	var total := 0.0
-	for key: String in live:
-		for r: Dictionary in live[key]:
-			if float(r["holder"]) != HERO:
-				continue
-			for a: Array in r["attrs"]:
-				if int(a[0]) == id and int(a[1]) == param:
-					found = true
-					total += float(a[2])
-	return total if found else fallback
+	return float((_given(HERO)[1] as Dictionary).get(Vector2i(id, param), fallback))
 
 
 # --- the engine's events ---

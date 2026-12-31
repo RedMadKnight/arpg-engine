@@ -141,7 +141,7 @@ func _look_near() -> void:
 	var hero: Node3D = main.get("walker")
 	var more := NEAR_MORE + (NEAR_PAD if bool(main.get("pad_used")) else 0.0)
 	var now_near := {}
-	for piece: Variant in main.get("world_actors"):
+	for piece: Variant in main.call("_actors_near", hero.global_position, 20.0):
 		if not is_instance_valid(piece) or absf(piece.position.x - hero.position.x) > 20.0 or absf(piece.position.y - hero.position.y) > 20.0:
 			continue
 		if not _opens_near(piece) or main.call("_flat_distance", piece.position, hero.position) > float(main.call("_act_reach", piece)) + more:

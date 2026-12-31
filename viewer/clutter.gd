@@ -18,12 +18,16 @@ const MOST_KINDS := 8       # particle kinds a subgrid may hold
 const NONE := 0xFFFFFF
 const SHADE := 0.5          # a plant's brightness where the sun's bits are 0 (ours)
 const LOOK_EVERY := 0.1
+const CELL := 120.0
 
 var main: Node = null
 var on := true
 var grids := {}             # appearance -> sample_grids
 var spots: Array = []       # {"scene": node, "info": sample_grids, "grid", "seed", "node"}
 var made := {}              # index in spots -> its node
+var cells := {}             # a CELL square of the ground (global x, z) -> the spots that may reach into it
+var sorted_to := 0          # the spots sorted into them so far
+var unsorted: Array = []    # those whose scene was not in the tree then
 var lit_shaders := {}       # a particle shader -> the same one lit as the ground
 var looks := {}             # particle SNO -> {"material", "scale", "alpha", "stretch", "colour", "frames"}; {} when not drawn
 var todo: Array = []        # the spots to fill, one a frame
@@ -33,6 +37,9 @@ var next_look := 0.0
 func clear() -> void:
 	spots.clear()
 	made.clear()
+	cells.clear()
+	sorted_to = 0
+	unsorted.clear()
 	looks.clear()
 	grids.clear()
 	todo.clear()
@@ -81,7 +88,12 @@ func _process(_delta: float) -> void:
 	next_look = now + LOOK_EVERY
 	var hero: Vector3 = main.walker.global_position
 	todo.clear()
-	for i in spots.size():
+	_sort_spots()
+	var near: Array = made.keys()  # those filled (to be emptied when left) and those round the hero
+	for i: int in cells.get(Vector2i(floori(hero.x / CELL), floori(hero.z / CELL)), []):
+		if not made.has(i):
+			near.append(i)
+	for i: int in near:
 		var spot: Dictionary = spots[i]
 		var scene: Node3D = spot["scene"] if is_instance_valid(spot["scene"]) else null
 		if scene == null or not scene.is_inside_tree():
@@ -99,6 +111,31 @@ func _process(_delta: float) -> void:
 				made.erase(i)
 		elif on and far <= REACH:
 			todo.append(i)
+
+
+## The new spots into the cells their reach touches (a scene stays where it is): a town has thousands, a look
+## goes through the few of the hero's cell only.
+func _sort_spots() -> void:
+	var list := unsorted
+	unsorted = []
+	while sorted_to < spots.size():
+		list.append(sorted_to)
+		sorted_to += 1
+	for i: int in list:
+		var scene: Variant = spots[i]["scene"]
+		if not is_instance_valid(scene):
+			continue
+		if not (scene as Node3D).is_inside_tree():
+			unsorted.append(i)
+			continue
+		var box: AABB = spots[i]["grid"]["box"]
+		var on_ground: AABB = (scene as Node3D).global_transform * box.grow(REACH)
+		for z in range(floori(on_ground.position.z / CELL), floori(on_ground.end.z / CELL) + 1):
+			for x in range(floori(on_ground.position.x / CELL), floori(on_ground.end.x / CELL) + 1):
+				var at := Vector2i(x, z)
+				if not cells.has(at):
+					cells[at] = []
+				cells[at].append(i)
 
 
 func _fill(spot: Dictionary) -> Node3D:

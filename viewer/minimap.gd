@@ -534,6 +534,7 @@ func _draw() -> void:
 	var inside := func(p: Vector2) -> bool:
 		return absf(p.x - centre.x) <= edge.x and absf(p.y - centre.y) <= edge.y
 	# the actors' own icons, once their place is explored
+	var seen := edge.length() / k  # nothing farther from the map's middle is inside it
 	for e: Dictionary in _icon_entries():
 		var m: Dictionary = e["m"]
 		var piece: Variant = e.get("piece")
@@ -544,6 +545,9 @@ func _draw() -> void:
 		var rules := _rules_at(m)
 		var at: Vector3 = (piece as Node3D).position if piece != null else m["position"]
 		var off := Vector2(at.x, at.y).distance_to(hero)
+		if not bool(rules.get("arrow", false)) and off > float(rules.get("found", 0.0)) \
+				and Vector2(at.x, at.y).distance_to(view) > seen:
+			continue  # off the map, with no arrow and nothing to find: before the costly rules
 		var name := _icon_shown(String(m.get("actor", "")), piece, off, _range_holds(m), rules)
 		if name.is_empty():
 			continue

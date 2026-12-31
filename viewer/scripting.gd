@@ -3026,6 +3026,23 @@ func removed(piece: Node3D) -> void:
 	_leaves_groups(a, piece.position, -1.0)
 
 
+## A power turned `old` into an `actor` (spell_effects.gd turn): the new one stands in its place and in its
+## groups, the old one is off them without a death. Null when it cannot be put out.
+func turned_into(old: Node3D, actor: String) -> Node3D:
+	var id := adopt_piece(old, false)
+	var a: Dictionary = actors[id]
+	if not a["alive"] or a["deleted"]:
+		return null
+	var nid := _spawn_actor(actor, old.position, {"position": old.position, "tags": {}},
+			[group_of(a), group_of(a, TAG_SECONDARY_GROUP)], old, id)
+	if nid < 0.0:
+		return null
+	a["alive"] = false
+	a["deleted"] = true
+	_leaves_groups(a, old.position, -1.0, false, false)
+	return actors[nid]["piece"]
+
+
 ## A group as Group Killed tells it to the handlers: by its name (braki2 _opis_act1_script_calls 3; a
 ## cursed chest's scene compares it with its waves' before it calls the next one), looked for among the
 ## quests' and the running conductors' texts; its hash when none names it.

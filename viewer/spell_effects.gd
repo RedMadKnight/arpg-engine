@@ -41,7 +41,7 @@ const DONE := [0x6000, 0x4C000, 0xF3000, 0xF2001, 0x40000, 0xF3101, 0x8800, 0x42
 		0x2E210, 0xE4311, 0x51000, 0xE6300, 0xF0D00, 0x52000, 0xE6100, 0x2400, 0x52900, 0xE4971, 0x2C000, 0x2B000,
 		0xF2803, 0xE8000, 0xF3102, 0xC3000, 0x54100, 0xF2280, 0x2F000, 0x2F010, 0xE7000, 0xE4700, 0xE7001, 0xE4701,
 		0xE4300, 0xE4301, 0xE4320,
-		0x31000, 0x31008, 0x31010, 0x41000, 0x36500, 0xF0E00, 0x4B000, 0x2E000, 0xE4650,
+		0x31000, 0x31008, 0x31010, 0x41000, 0x36500, 0xF0E00, 0x4B000, 0x2E000, 0x2E001, 0xE4650,
 		0x4F100, 0xF2290, 0xF1001, 0xF1002,
 		0x55000, 0x55010, 0xE4500, 0x528B0, 0xE4970, 0x52800, 0x4A800, 0xF3100, 0xE4960, 0xE4962, 0xE8010,
 		0xF3302, 0xF3303, 0xE4972]
@@ -50,7 +50,8 @@ const POSTURES := {0x55000: 2, 0x55010: 0}
 ## Impacts of a monster's shot where it lands (main.gd _monster_shot).
 const IMPACTS := [0x22001]
 ## The summonings among them (a summon power that names one is cast in place: main.gd _casts_in_place).
-const SUMMONS := [0x31000, 0x31008, 0x31010, 0x41000, 0x36500, 0xF0E00, 0x4B000, 0x2E000, 0xE4650, 0x50000]
+const SUMMONS := [0x31000, 0x31008, 0x31010, 0x41000, 0x36500, 0xF0E00, 0x4B000, 0x2E000, 0x2E001, 0xE4650, 0x50000]
+const TURNS_IN_GROUP := 0x2E001
 ## The values that rewrite a leap's or a charge's landing (Create, Begin) or start a charge: such a power
 ## moves its monster (leap), as does a power of a special walk's template.
 const LANDINGS := [0x4F100, 0xF2290, 0xF1001, 0xF1002, 0xF0D00, 0x54100]
@@ -693,6 +694,8 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 					into.rotation.z = piece.rotation.z
 					into.remove_meta("summoner")
 					main.call("_take_out_piece", piece)
+		TURNS_IN_GROUP:
+			turn(piece, power)
 		0xE4650:  # a dead one of its own race near it rises again (one a cast; no loot, no experience)
 			_resurrect(piece, power)
 		0x4F100, 0xF2290, 0xF1001, 0xF1002:
@@ -938,6 +941,25 @@ func _near(piece: Node3D) -> Vector3:
 		base = atan2(hero.position.y - piece.position.y, hero.position.x - piece.position.x) + randf_range(-1.2, 1.2)
 	var r := randf_range(SUMMON_NEAR.x, SUMMON_NEAR.y)
 	return piece.position + Vector3(cos(base), sin(base), 0.0) * r
+
+
+## Whether a power turns its caster into another that takes over its groups (SpellFunc 0x2E001).
+func turns(power: String) -> bool:
+	return int(funcs(power).get(SLOT_CONTACT0, 0)) == TURNS_IN_GROUP
+
+
+## It turns into its summon slot 0 where it stands: the new one is of its groups and on its own kind's team
+## (a guard or a townswoman of Westmarch into a skeleton); the old one goes, its death told to no one.
+func turn(piece: Node3D, power: String) -> void:
+	var list := _summon_list(piece)
+	if list.is_empty() or main.scripting == null:
+		return
+	var into: Node3D = main.scripting.call("turned_into", piece, String(list[0]))
+	if into == null:
+		return
+	_explode(power, piece.position)
+	main.call("summoned_enters", power, into)
+	main.call("_take_out_piece", piece)
 
 
 func _facing(piece: Node3D) -> Vector3:

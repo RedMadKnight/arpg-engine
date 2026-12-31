@@ -2894,12 +2894,23 @@ func _position(id: float) -> Vector3:
 ## A conversation ended: the quests hear it; the scripts of its NPCs (and of filters naming it) too.
 ## A conversation began: the scripts of its NPCs (and of filters naming it) hear it.
 func conversation_started(conversation: String) -> void:
-	_conversation_event(conversation, EV_CONV_STARTED)
+	_conversation_event(conversation, EV_CONV_STARTED, _spoken_to())
 
 
 func conversation_played(conversation: String) -> void:
+	var with := _spoken_to()  # (a scene the quest starts now may begin the next talk)
 	quests.happened("conversation", conversation)
-	_conversation_event(conversation, EV_CONV_FINISHED)
+	_conversation_event(conversation, EV_CONV_FINISHED, with)
+
+
+## Whose the conversation told of is: the actor spoken to, or who was to say one too far off to be heard; -1
+## none (the hero's own words).
+var unheard_by: Variant = null
+func _spoken_to() -> float:
+	if unheard_by is float:
+		return unheard_by
+	var with: Variant = main.talk.get("listener")
+	return float((with as Node3D).get_meta("script_id", -1.0)) if is_instance_valid(with) and with != main.walker else -1.0
 
 
 ## The live actor nearest the hero that says a conversation (its SNO handle) first, -1 none.
@@ -2915,7 +2926,7 @@ func _npc_of(handle: int) -> float:
 	return best
 
 
-func _conversation_event(conversation: String, event: int) -> void:
+func _conversation_event(conversation: String, event: int, spoken_to: float) -> void:
 	var handle := int(g.call("sno_handle", 12, conversation.get_file().get_basename()))
 	if event == EV_CONV_FINISHED:
 		talks_done[handle] = true
@@ -2923,9 +2934,8 @@ func _conversation_event(conversation: String, event: int) -> void:
 	var npcs: Array = info.get("npcs", [])
 	var said_by := _npc_of(handle)
 	var nobodys: bool = npcs.is_empty() or String(npcs[0]).is_empty()
-	var with: Variant = main.talk.get("listener")
-	if nobodys and is_instance_valid(with) and with != main.walker:  # its file names no one: who was spoken to (the stranger of the crater)
-		said_by = float((with as Node3D).get_meta("script_id", -1.0))
+	if nobodys:  # its file names no one: who was spoken to (the stranger of the crater)
+		said_by = spoken_to
 	for id: float in actors.keys():
 		var a: Dictionary = actors[id]
 		if (a["hosts"].is_empty() and not a.has("conductor")) or not _active(id):
@@ -2942,6 +2952,8 @@ func _conversation_event(conversation: String, event: int) -> void:
 			# none named: any the actor of the first filter says (the stranger of the crater, linked to by that
 			# name), any at all when that names nobody
 			var kind := int(filters[0]["kind"]) if not filters.is_empty() else 0
+			if kind == FILTER_SELF and a.has("conductor"):  # a scene's own actor: its proxy
+				return said_by >= 0.0 and said_by == host
 			if is_npc or kind == FILTER_SELF:
 				return is_npc and (kind in [0, FILTER_SELF] or _param_fits(filters[0], host, id, vm))
 			if kind == 0:
@@ -5157,7 +5169,9 @@ func _out_of_earshot(conversation: String, id: Variant) -> bool:
 		return false
 	_note("%s: too far to be heard" % conversation.get_file().get_basename())
 	if kind in main.talk.GLOBAL_KINDS:
+		unheard_by = id
 		main.talk.played.emit(conversation)
+		unheard_by = null
 	return true
 
 

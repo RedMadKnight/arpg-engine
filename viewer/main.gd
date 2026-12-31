@@ -10518,6 +10518,8 @@ func _block_object(g: Object, b: Dictionary, meshes: Dictionary, taken: Dictiona
 	var span := _z_range(piece)
 	if span.x - top <= ROCK_HIGH:  # it stands on the ground (not a rock hanging over it)
 		physics.add_surface(piece, b["keys"], top)
+		if bool(b.get("gone", false)):  # broken on an earlier visit: nothing rests on it
+			physics.give_way(piece)
 	if span.y <= top + FLOOR_RISE:  # nothing of it stands above the floor: it is the floor (the
 		(b["keys"] as Array).clear()  # bridge to Cain, a breakable one): walked on, not round (ours)
 	if b.has("free"):
@@ -11300,7 +11302,7 @@ func _break_thing(g: Object, piece: Node3D, by_hero := true) -> void:
 		traps.spring(piece)
 		return
 	var spec: Array = breakable_cache.get(String(piece.get_meta("actor", "")), [])
-	if spec.size() > 7 and int(spec[5]) > 1:  # a door's damage states: each blow one, whatever its size
+	if spec.size() > 7 and int(spec[5]) > 1 and String(used_things.get(_thing_key(piece), "")) != "broken":  # a door's damage states: each blow one, whatever its size
 		var state := mini(int(piece.get_meta("damage_state", 0)) + 1, int(spec[5]))
 		piece.set_meta("damage_state", state)
 		if state < int(spec[5]):
@@ -15824,6 +15826,7 @@ func _play_hero(hero: Dictionary) -> void:
 		else:
 			quests.call("begin")
 		quests.set_block_signals(false)
+	used_things = (current_hero.get("used", {}) as Dictionary).duplicate()  # what it opened and broke stands so as the world is built
 	_show_native_world(world)
 	if begin_at >= 0:
 		arrival_entrance = -1
@@ -15854,7 +15857,6 @@ func _play_hero(hero: Dictionary) -> void:
 	dev_window.visible = false
 	menus.call("close_all")
 	save_clock = 0.0
-	used_things = (current_hero.get("used", {}) as Dictionary).duplicate()
 	scripting.call("set_scenes_done", current_hero.get("scenes_done", []))
 	scripting.call("leave_world")
 	if bool(current_hero.get("started", false)) and not (current_hero.get("quests", []) as Array).is_empty():
@@ -32444,8 +32446,10 @@ func kill_scripted(piece: Node3D) -> bool:
 	if not is_nan(under) and z.x - under > ROCK_HIGH:  # a thing hanging up high (the rocks over the bridge)
 		_let_go(piece, piece.position.z - z.x)
 		return true
+	if piece.get_meta("broken_before", false):  # on an earlier visit: it is gone already
+		return true
 	if _blocks_way(piece):
-		if _breakable(piece):
+		if _breakable(piece) and int(breakable_cache[String(piece.get_meta("actor"))][4]) != GIZMO_REFORMING:
 			_mark_used(piece, "broken")  # gone on the next visit too (its script does not kill it again)
 		if _foes_free_near(piece):
 			_break_when_reached(g, piece)

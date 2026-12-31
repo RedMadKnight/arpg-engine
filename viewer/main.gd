@@ -25871,6 +25871,8 @@ func warp_beside(piece: Node3D, to: Vector3) -> void:
 			spot = walk_map.centre_of(cell)
 	piece.position = spot
 	if piece == walker:
+		_hero_interrupted()  # an order given before is not walked on from the new place
+		way_target = {}
 		scripting.call("hero_placed")
 	actor_cells_at = -1000000  # its cell is another now
 	_move_body(piece)

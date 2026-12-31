@@ -2047,6 +2047,15 @@ func _near_target_checks() -> void:
 	check((main.blow_targets_near(true, Vector3.ZERO, 1.0e7) as Array).has(far), "a reach over all the world takes all of it")
 	main.warp_beside(far, Vector3(2, 0, 0))
 	check((main.blow_targets_near(true, Vector3.ZERO, 10.0) as Array).has(far), "one warped there is found at once")
+	main.operate = (load("res://viewer/operate.gd") as GDScript).new()
+	main.scripting = (load("res://viewer/scripting.gd") as GDScript).new()
+	main.walk_path = PackedVector3Array([Vector3(50, 0, 0)])
+	main.attack_target = near
+	main.warp_beside(hero, Vector3(0, 9, 0))
+	check(main.walk_path.is_empty() and main.attack_target == null and hero.position == Vector3(0, 9, 0),
+			"a hero warped by a script leaves his order behind")
+	main.operate.free()
+	main.scripting.free()
 	main.walker = null
 	space.free()
 	main.free()

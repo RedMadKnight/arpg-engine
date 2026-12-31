@@ -28,6 +28,15 @@ const EV_CONV_STARTED := 9
 const EV_CONV_FINISHED := 10
 const EV_HEART_BEAT := 11
 const EV_GIZMO := 21
+const EV_ENTERED_GAME := 13     # Player Entered Game: once the hero's first world stands (the player)
+const EV_LEFT_GAME := 14        # Player Left Game
+const EV_PICKED_ITEM := 15      # Player Picked Up Item (the player, the item: filter 19 its name's hash)
+const EV_QUEUE_EMPTY := 35      # the last of an actor's queued actions is over (the actor)
+const EV_GAINED_LEVEL := 49     # once a grant, however many levels (the player)
+const EV_SCENE_SKIPPED := 54    # the player asks to skip a scripted scene (the player)
+const EV_HIRED := 56            # a follower put out for the hero, also when it is back (the follower, the player)
+const EV_DISMISSED := 57        # one sent away, before it is gone
+const FILTER_ITEM := 19
 const EV_USER := 27
 const EV_STEP_COMPLETED := 29
 const EV_RANGE_CHANGED := 32
@@ -95,7 +104,8 @@ const PLAYER := 1.0
 const TRIGGER_REACH := 10.0
 const SPAWN_REACH := 70.0
 const WAVE_REACH := 100.0     # an idle spawner this near a group's last kill still keeps the group (ours)     # spawners put out their monsters when the hero is this near (ours)
-const TOLD_EVENTS := [EV_ACTOR_KILLED, EV_DAMAGED, EV_SPAWNED, EV_HEALTH_RANGE, EV_GIZMO, EV_CAN_OPERATE, EV_DOOR_OPENED, EV_GATE_OPENED, EV_USER]  # (tell)
+const TOLD_EVENTS := [EV_ACTOR_KILLED, EV_DAMAGED, EV_SPAWNED, EV_HEALTH_RANGE, EV_GIZMO, EV_CAN_OPERATE, EV_DOOR_OPENED, EV_GATE_OPENED, EV_USER,
+		EV_ENTERED_GAME, EV_LEFT_GAME, EV_PICKED_ITEM, EV_QUEUE_EMPTY, EV_GAINED_LEVEL, EV_HIRED, EV_DISMISSED]  # (tell)
 const FILTER_WORLD := 26
 const PLACE_EVENTS := [EV_TRIGGER_ENTERED, EV_IN_RANGE, EV_TRIGGER_EXITED, EV_TRIGGER_PULSE, EV_HEART_BEAT]
 
@@ -1156,6 +1166,51 @@ func world_ready(entries: Array) -> void:
 	_release("world")
 
 
+## What befalls the hero outside the world's own doings (main.gd): he enters or leaves the game, gains a level.
+var in_game := false  # Player Entered Game was told
+
+
+func player_event(event: int) -> void:
+	tell(event, [PLAYER])
+
+
+func entered_game() -> void:
+	if not in_game:
+		in_game = true
+		tell(EV_ENTERED_GAME, [PLAYER])
+
+
+func left_game() -> void:
+	if in_game:
+		in_game = false
+		tell(EV_LEFT_GAME, [PLAYER])
+
+
+func item_taken(gbid: int) -> void:
+	tell(EV_PICKED_ITEM, [PLAYER, float(gbid)], func(msg: Dictionary) -> bool:
+		return (msg["filters"] as Array).all(func(f: Dictionary) -> bool:
+			return int(f["kind"]) != FILTER_ITEM or _signed(int(f["value"])) == _signed(gbid)))
+
+
+## A follower comes to the hero's side (`here`), or is sent away.
+func follower_told(piece: Node3D, here: bool) -> void:
+	tell(EV_HIRED if here else EV_DISMISSED, [adopt_piece(piece), PLAYER])
+	if not here:
+		let_go(piece)
+
+
+## The player skips a scripted scene: the running scenes that hear it put everything where it would have come.
+## Whether any did.
+func skip_scene() -> bool:
+	var heard := conductors.values().any(func(c: Dictionary) -> bool:
+		return not c["stopped"] and (c["global"] + c["listen"]).any(func(l: Dictionary) -> bool:
+			return int(l["msg"]["event"]) == EV_SCENE_SKIPPED))
+	if heard:
+		_note("scene skipped")
+		tell(EV_SCENE_SKIPPED, [PLAYER])
+	return heard
+
+
 ## A scene hears that the hero came into the world (Player Entered World): one that waited for him to come
 ## back to it, and one of the world itself, whose marker stood there as he came (the inn's Black
 ## Soulstone). Not one an actor's script begins later: that one waits for the next time.
@@ -2077,6 +2132,34 @@ func _vm(path: String) -> Dictionary:
 	return v if v != null else {}
 
 
+## Whether condition `n` of a conversation holds: the function ConvConditional<n> of its own script, told its NPC,
+## the hero and its name (braki2 _opis_left_powers 9). No such function, an error or no yes or no: it holds.
+var conversation_vms := {}  # conversation -> its machine, null without a script
+
+
+func conversation_holds(conversation: String, n: int, npc: Node3D) -> bool:
+	if not conversation_vms.has(conversation):
+		var chunk: Variant = (g.call("conversation_script", conversation) as Dictionary).get("chunk")
+		conversation_vms[conversation] = null
+		if chunk is Dictionary:
+			var made := Lua.new()
+			made.globals.set_value("Hydra", hydra)
+			_load_library(made)
+			made.resume(made.start(made.load_chunk(chunk), [], conversation))
+			conversation_vms[conversation] = made
+	var vm: Lua = conversation_vms[conversation]
+	var fn: Variant = vm.globals.get_value("ConvConditional%d" % n) if vm != null else null
+	if fn == null:
+		return true
+	var who: Variant = float(npc.get_meta("script_id")) if npc != null and is_instance_valid(npc) and npc.has_meta("script_id") else null
+	var th := vm.start(fn, [who, PLAYER, conversation.get_file().get_basename()], conversation)
+	vm.resume(th)
+	if th.failed != "":
+		_note("%s: %s" % [conversation.get_file(), th.failed])
+		return true
+	return th.results[0] if not th.results.is_empty() and th.results[0] is bool else true
+
+
 ## The game's own script library (Script\\HydraInit.scr: EscortWarp, AllDead, CallOnTable, ...), run in
 ## every script's machine before the script: its globals are what the scripts call besides Hydra.
 const LIBRARY := "Script\\HydraInit.scr"
@@ -2169,6 +2252,13 @@ func way_off(at: Vector3, encounter := "") -> bool:
 				or _piece(id) != null and bool(main.call("_still_locked", String(_piece(id).get_meta("unlock_range", "")))))
 
 
+## Whether a script (or the hero) has operated a portal that stands at `at` and leads to `encounter`.
+func way_operated(at: Vector3, encounter: String) -> bool:
+	way_off(at, encounter)  # (its portals looked up there)
+	return (_way_ids.get([at, encounter], []) as Array).any(func(id: float) -> bool:
+		return _piece(id) != null and bool(_piece(id).get_meta("opened", false)))
+
+
 ## A Start Disabled portal is off until its scene enables it by name (the way out behind the Skeleton
 ## King's throne: SkeletonKing_PostFight). One no script or scene of this world names stays open (ours:
 ## what enables it is not known, and it may be the only way on).
@@ -2189,10 +2279,21 @@ func _shut_portals() -> void:
 			var path := "Conductor\\%s.con" % con
 			read["con|" + con] = _words_of("con|" + con, (g.call("conductor_info", path) as Dictionary).get("chunk", {})) \
 					if g.call("has", path) else {}
+	var groups := {}  # and of those in a script that asks for linked actors
 	for words: Dictionary in read.values():
+		var links := words.keys().any(func(word: String) -> bool: return word.contains("linkedbyactor"))
 		for text: String in words.values():
 			said[hash33(text)] = true
 			said[hash33_ci(text)] = true
+			if links:
+				groups[hash33(text)] = true
+				groups[hash33_ci(text)] = true
+	# one switched on through another marker's link of a group a script names (the Enchantress's maze: the
+	# "portal" of the last sister found)
+	for id: float in actors:
+		for link: Array in (actors[id]["marker"] as Dictionary).get("links", []):
+			if int(link[1]) != 0 and groups.has(int(link[1])):
+				said[int(link[0])] = true
 	for id: float in off:
 		if said.has(int(actors[id]["marker"].get("hash", 0))) and not _way_kept(id):
 			actors[id]["hidden"] = true
@@ -4027,6 +4128,8 @@ func _spawn_ready() -> void:
 				main.call("spawner_gives", piece, a["pack"], int(tags.get(TAG_SPAWN_RARITY, 0)),
 						int(tags.get(TAG_GIVE_LOOT, 0)) != 0, int(tags.get(TAG_GIVE_XP, 0)) != 0,
 						int(tags.get(ACTOR_TAG_SAFE_RISE, 0)) != 0, int(tags.get(TAG_SPAWN_EFFECT, -1)))
+				if int(tags.get(TAG_SPAWN_STATE, -1)) >= 0:
+					main.call("set_ai_state", piece, int(tags[TAG_SPAWN_STATE]))
 				if int(tags.get(TAG_SPAWN_SPECIAL, 0)) != 0:
 					piece.set_meta("special_state", true)
 		if int(a["batch"]) <= 0 and not _room_for_more(tags, most, int(spawned_count[id])):
@@ -4106,7 +4209,8 @@ const SPAWNER_NUMBERS := [[TAG_MAX_GENERATED, ACTOR_TAG_MAX_GENERATED, 0], [TAG_
 		[TAG_TIME_IS_DELAY, 0x1003f, 0], [TAG_DEATH_DELAY, 0x1ff80, 0], [TAG_TRIGGER_TYPE, ACTOR_TAG_TRIGGER_TYPE, 0],
 		[TAG_DETECTOR, ACTOR_TAG_DETECTOR, -1], [TAG_EXACT_PLACE, 0x1ff31, 0], [TAG_SPAWN_RARITY, 0x1ff39, 0],
 		[TAG_GIVE_LOOT, 0x1ff40, 0], [TAG_GIVE_XP, 0x1ff41, 0], [TAG_SPAWN_EFFECT, 0x1ff45, -1], [TAG_LINKED_PLACES, 0x1ff4d, 0],
-		[TAG_SPAWN_SPECIAL, 0x1ff42, 0], [TAG_STAY_OPEN, 0x1ff32, 60]]
+		[TAG_SPAWN_SPECIAL, 0x1ff42, 0], [TAG_STAY_OPEN, 0x1ff32, 60], [TAG_SPAWN_STATE, 0x1ff43, -1]]
+const TAG_SPAWN_STATE := 0x82033  # the AI state (0..7) what it puts out starts in
 const NO_LIMIT := 1 << 30
 const CROWD := 10  # ours: the most at once of a spawner that names neither a limit nor how many at once
 const CORPSE_MS := 1500  # a creature frees its place when it is gone, not as it dies (ours: so long after)
@@ -4381,6 +4485,11 @@ func let_go(piece: Node3D) -> void:
 			listed = true
 	if listed:
 		_worded -= 1
+	var at := actors.keys().find(id)
+	if at < _handled:
+		_handled -= 1
+		for list: Array in _of_handle.values():
+			list.erase(id)
 	actors.erase(id)
 
 
@@ -4720,7 +4829,9 @@ func _build_hydra() -> void:
 	# preload hints and calls on what we do not have: done as nothing
 	for hint in ["ReferenceEffectGroup", "ReferenceConversation", "ReferenceQuest"]:
 		h.set_value(hint, func(_a: Array) -> Array: return [])
-	h.set_value("PlayerGetCurrentHireling", func(_a: Array) -> Array: return [null])  # no hireling
+	h.set_value("PlayerGetCurrentHireling", func(_a: Array) -> Array:
+		var one: Variant = main.get("follower_piece")
+		return [adopt_piece(one) if is_instance_valid(one) else null])
 	h.set_value("PlayerLearnLore", func(a: Array) -> Array:  # (player, lore entry): kept as a flag
 		var lore := Lua.to_text(Lua._arg(a, 1))
 		_note("lore " + lore)
@@ -5386,7 +5497,16 @@ func _queue_calls(h: Lua.LuaTable) -> void:
 		return [queues.has(id) or (piece != null and piece.has_meta("go_to"))])
 
 
+## A queue that is empty still at the next look is told of (a script puts its orders in one by one).
+var queues_over := {}
+
+
 func _step_queues() -> void:
+	var over := queues_over
+	queues_over = {}
+	for id: float in over:
+		if not queues.has(id) and actors.has(id) and not actors[id]["deleted"] and actors[id]["alive"]:
+			tell(EV_QUEUE_EMPTY, [id])
 	for id: Variant in queues.keys():
 		_step_queue(id)
 
@@ -5426,7 +5546,10 @@ func _step_queue(id: Variant) -> void:
 		if busy:
 			return
 		q.pop_front()
-	queues.erase(id)
+	if queues.has(id):
+		queues.erase(id)
+		if id is float and id != PLAYER:
+			queues_over[id] = true
 
 
 ## A spawner marker: one named Spawner_.., or one whose actor is a spawner gizmo (28) naming what it

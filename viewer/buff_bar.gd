@@ -22,6 +22,7 @@ const MERGE_INTO := 0x42700
 const ON_BUTTON := 0x42900
 const TIME_ON_BUTTON := 0x43100
 const MOST := 32
+const PLACES := 14  # 2 rows of 7
 
 var looks := {}   # "power|n" -> {"icon", "harmful", "timed", "button", "button_time", "text"} ({} not shown)
 var texts := {}   # BuffTooltips.stl
@@ -84,6 +85,19 @@ func _merged_into(g: Object, held: Array, b: Dictionary, how: Dictionary, shown_
 	return last
 
 
+## Its kind on the bar (braki2 _opis_left_powers 7): a pet's, one of the hero's own skills, harmful, any other.
+static func _kind(power: String, harmful: bool) -> int:
+	var its := power.get_file().to_lower()
+	if its.begins_with("pet_") or its.contains("_pet"):
+		return 0  # (by its name: ours)
+	if harmful:
+		return 2
+	return 1 if CLASSES.any(func(c: String) -> bool: return its.begins_with(c)) else 3
+
+
+const CLASSES := ["barbarian_", "monk_", "wizard_", "witchdoctor_", "demonhunter_", "x1_crusader_", "p6_necro_"]
+
+
 ## The buffs of `held` ([{"power", "n", "from", "until", "count"}]) to show at `now`: {"frame": [{"icon", "left"
 ## (-1 no time), "count", "harmful", "text"}], "buttons": power -> {"count", "share", "on"}}.
 func shown(g: Object, held: Array, now: float, shown_in: String, else_in: String) -> Dictionary:
@@ -119,12 +133,19 @@ func shown(g: Object, held: Array, now: float, shown_in: String, else_in: String
 			e["harmful"] = bool(e["harmful"]) and bool(how["harmful"])
 			continue
 		by[key] = {"icon": how["icon"], "left": t, "count": int(b["count"]), "harmful": how["harmful"],
+				"kind": _kind(String(b["power"]), bool(how["harmful"])),
 				"text": how["text"] if other.is_empty() else other["text"]}  # (its own words are joined below)
 		order.append(by[key])
 	for m: Array in merged:
 		var e: Dictionary = by.get(m[0], {})
 		if not e.is_empty() and not String(m[1]).is_empty() and not String(e["text"]).contains(m[1]):
 			e["text"] = (String(e["text"]) + "\n" + String(m[1])).strip_edges()
+	if order.size() > PLACES:  # full: the lowest kinds, the last gained of them first, are left out
+		var kept := []
+		for kind in 4:
+			kept.append_array(order.filter(func(e: Dictionary) -> bool: return int(e["kind"]) == kind))
+		kept.resize(PLACES)
+		order = order.filter(func(e: Dictionary) -> bool: return kept.any(func(o: Dictionary) -> bool: return is_same(o, e)))
 	var frame: Array = order.filter(func(e: Dictionary) -> bool: return not e["harmful"])
 	frame.append_array(order.filter(func(e: Dictionary) -> bool: return e["harmful"]))
 	return {"frame": frame, "buttons": buttons}

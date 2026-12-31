@@ -247,7 +247,10 @@ func drop(node: Node3D, velocity := Vector3.ZERO, spin := Vector3.ZERO, low := 0
 ## `joints`: {type (0 hinge, 1 ragdoll, 2 ball, 3 weld, 4 breakable), a, b (bones), anchor_a, anchor_b
 ## (the joint in each bone's space), frame_a, frame_b (its turn in each), axis (its twist or hinge axis,
 ## joint space), cone, twist_low, twist_high, hinge_low, hinge_high (radians), friction, strength}.
-func drop_bones(sk: Skeleton3D, parts: Array, low := 0.25, landed := Callable(), mat := {}, joints := []) -> void:
+## `touched(material, impulse, at)`: at each bone's first contact, its part's "material" (its shape's), its mass times
+## the speed it came down at over 60 (a contact's impulse as the files give it).
+func drop_bones(sk: Skeleton3D, parts: Array, low := 0.25, landed := Callable(), mat := {}, joints := [],
+		touched := Callable()) -> void:
 	var to_game := to_game_of(sk)
 	var group := {"sk": sk, "bodies": [], "by_bone": {}, "joints": [], "to_game": to_game, "left": GROUP_MOST,
 			"iterations": int((mat if not mat.is_empty() else material({}))["iterations"])}
@@ -266,7 +269,7 @@ func drop_bones(sk: Skeleton3D, parts: Array, low := 0.25, landed := Callable(),
 				"start_z": at.z, "landed": landed, "gone": Callable(), "rested": Callable(), "resting": false,
 				"on": null, "hit": false, "mat": mat if not mat.is_empty() else material({}),
 				"wait": float(p.get("wait", 0.0)), "explosion": float(p.get("explosion", 1.0)),
-				"partial": bool(p.get("partial", false))}
+				"partial": bool(p.get("partial", false)), "material": int(p.get("material", 0)), "touched": touched}
 		(group["bodies"] as Array).append(b)
 		group["by_bone"][int(p["bone"])] = b
 		bodies.append(b)
@@ -492,6 +495,8 @@ func _step(b: Dictionary, dt: float) -> void:
 		if not b["hit"]:
 			b["hit"] = true
 			fell.emit(at, -v.z)
+			if b.has("touched") and (b["touched"] as Callable).is_valid():
+				(b["touched"] as Callable).call(int(b["material"]), float(b.get("mass", 1.0)) * -v.z / 60.0, at)
 			if (b["landed"] as Callable).is_valid():
 				(b["landed"] as Callable).call(at)
 		if -v.z < REST_SPEED * 4.0 and Vector2(v.x, v.y).length() < REST_SPEED:

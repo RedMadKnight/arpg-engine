@@ -12,17 +12,17 @@
 ## plates, ours: the file's SelectedPassive plates are not built), as main.assign_passive allows it.
 extends PanelContainer
 
-## Each class's three own categories, in the order of the kit's category numbers above 2 (the
-## game's skills screen words, SkillsUI; which number is which word is our reading of the kits).
-const CLASS_CATEGORIES := {
-	"barbarian": ["Might", "Tactics", "Rage"],
-	"demonhunter": ["Hunting", "Devices", "Archery"],
-	"monk": ["Techniques", "Focus", "Mantras"],
-	"witchdoctor": ["Terror", "Decay", "Voodoo"],
-	"wizard": ["Force", "Conjuration", "Mastery"],
-	"crusader": ["Utility", "Laws", "Conviction"],
+## The kit's category numbers (its newer category field) and their words on the game's skills screen
+## (SkillsUI): six of each class's own, in the screen's order.
+const CATEGORIES := {
+	0: "Primary", 1: "Secondary", 2: "Defensive", 15: "Might", 16: "Tactics", 17: "Rage",  # Barbarian
+	3: "Primary", 4: "Secondary", 5: "Defensive", 18: "Force", 19: "Conjuration", 20: "Mastery",  # Wizard
+	6: "Primary", 7: "Secondary", 8: "Defensive", 21: "Terror", 22: "Decay", 23: "Voodoo",  # Witch Doctor
+	9: "Primary", 10: "Secondary", 11: "Defensive", 24: "Hunting", 25: "Devices", 26: "Archery",  # Demon Hunter
+	12: "Primary", 13: "Secondary", 14: "Defensive", 27: "Techniques", 28: "Focus", 29: "Mantras",  # Monk
+	30: "Primary", 31: "Secondary", 32: "Defensive", 33: "Utility", 34: "Laws", 35: "Conviction",  # Crusader
+	36: "Primary", 37: "Secondary", 38: "Corpses", 39: "Reanimation", 40: "Curses", 41: "Blood & Bone",  # Necromancer
 }
-const BASE_CATEGORIES := ["Primary", "Secondary", "Defensive"]
 const SLOT_NAMES := ["RMB", "1", "2", "3", "4"]
 const PASSIVE_NAMES := ["P1", "P2", "P3", "P4"]
 const PASSIVE_PICK := 5  # picking at or above it: passive slot picking - PASSIVE_PICK is being chosen
@@ -276,21 +276,16 @@ func _word(english: String) -> String:
 	return String(words.call("text", english)) if words != null else english
 
 
-## Category names of the hero's kit: number -> word.
+## Category names of the hero's kit: number -> word, in the skills screen's order.
 func _category_names(powers: Array) -> Dictionary:
-	var hero: String = preload("res://viewer/skills.gd").class_word(String(main.get("player_choice")))
-	var own: Array = CLASS_CATEGORIES.get(hero, [])
-	var extra := []
+	var there := {}
 	for s: Dictionary in powers:
-		var c := int(s.get("category", 0))
-		if c > 2 and not extra.has(c):
-			extra.append(c)
-	extra.sort()
+		there[int(s.get("category", 0))] = true
+	var numbers := there.keys()
+	numbers.sort()
 	var out := {}
-	for i in BASE_CATEGORIES.size():
-		out[i] = _word(BASE_CATEGORIES[i])
-	for i in extra.size():
-		out[extra[i]] = _word(own[i]) if i < own.size() else "%s %d" % [_word("Skills"), i + 1]
+	for c: int in numbers:
+		out[c] = _word(CATEGORIES[c]) if CATEGORIES.has(c) else _word("Skills")
 	return out
 
 

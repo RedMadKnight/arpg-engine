@@ -5,7 +5,8 @@
 // (+0x14, snoConvPiggyback), the three it unlocks once heard (+0x18.. +0x20, snoConvUnlocks), its
 // flags (+0x24), the player flag set when it is played (+0x28, char[128]), the primary NPC and four alternates
 // (+0xA8.. +0xB8, actor handles), the root nodes (pair +0xC8). A node is 136 bytes: kind (+0: 1
-// conditional, 3 line group, 4 random, 5 line, 6 participant conditional), line uid (+8), speaker
+// conditional, 3 line group, 4 random, 5 line, 6 participant conditional), a conditional's number (+0x50: its
+// function ConvConditional<n> in the record's own script, the Lua chunk of the pair at +0xD8), line uid (+8), speaker
 // (+0xC: 0 player, 1 primary NPC, 2..5 alternates, 6..8 followers), listener (+0x10), animation tag
 // (+0x14), gender (+0x20, 2 any), player class (+0x24), display times (pair +0x30, i32 words: locale
 // bits 0-4, class bits 5-7, gender bits 8-9, time in ticks above), then the true, false and child
@@ -24,7 +25,7 @@ namespace d3 {
 const int CONVERSATION_GROUP = 12;
 
 struct ConversationNode {
-	int32_t kind = 0, line_uid = -1, speaker = -1, listener = -1, anim_tag = -1, gender = 2, player_class = -1;
+	int32_t kind = 0, branch = 0, line_uid = -1, speaker = -1, listener = -1, anim_tag = -1, gender = 2, player_class = -1;
 	int32_t time_adjust = 0;  // ticks added to its display time
 	// a conversation variable (named by a gbid): checked by a conditional node, set as a node is said
 	int32_t check_var = -1, check_op = -1, check_value = 0, set_var = -1, set_op = -1, set_value = 0;

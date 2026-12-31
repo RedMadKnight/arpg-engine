@@ -49,6 +49,10 @@ struct Script {
 };
 
 bool parse_script(const uint8_t *data, size_t size, const std::string &build, Script &out, std::string &error);
+// A conversation's compiled chunk (.cnv, Switch: the script pair at 0xE8); null without one.
+bool parse_conversation_script(const uint8_t *data, size_t size, const std::string &build, std::unique_ptr<LuaFunction> &out,
+		std::string &error);
+
 // A power's compiled chunk (.pow, Switch: the script pair at 0x310, the chunk at its offset + 0x10); null
 // when the power has none.
 bool parse_power_script(const uint8_t *data, size_t size, const std::string &build, std::unique_ptr<LuaFunction> &out,

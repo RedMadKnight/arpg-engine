@@ -49,8 +49,8 @@ const LABEL_PIXEL := 0.02
 ## Ours: one conversation at a time (the game runs several: a kept one with no shared speaker goes on
 ## beside the new one, here the new one takes its place); the global kinds (1, 6, 7, 12, 13) never end
 ## by distance; a script's lines (`scripted_line`, a hero in a scripted sequence) are always in range;
-## conditional branches take their true side (the conversations' own ConvConditional functions are
-## not run); a node that checks a conversation variable (`vars`: kept while the game runs, ours) is left out
+## a conditional branch asks its conversation's own script (ConvConditional<n>: `condition`, main.gd) once, as the
+## conversation begins; a node that checks a conversation variable (`vars`: kept while the game runs, ours) is left out
 ## when it does not hold, looked at as the conversation begins, and a line said sets its own; a line said to
 ## another NPC turns the speaker to it, one to the hero after that back to the hero (`turn_of`), and as the
 ## conversation ends each stands as it stood (ours); no cancel for combat (bit 15), no operate speaker on begin (bit 11), no callout cooldowns.
@@ -72,6 +72,7 @@ const FLAG_NEVER_REPEAT := 1 << 14
 var scripted_line := false  # a script's conversation (a scene's line): plays out wherever the hero is
 var current_kind := -1      # the running conversation's kind
 var current_priority := 0   # its number priority
+var condition: Callable     # main.gd: whether a conversation's condition n holds for its NPC
 var was_heard: Callable     # main.gd: whether the hero has heard a conversation (quests.heard)
 
 var vars := {}              # a conversation variable's gbid -> its value (0 unset)
@@ -862,7 +863,7 @@ func _head(piece: Node3D) -> Vector3:
 
 ## The lines of a node tree in order: each line group (kind 3) with the variant (kind 5) for the hero, one
 ## whose variants are all for others (a crusader's alone) left out; a random node (4) contributes one of its
-## children; a conditional (1) its true branch (or false: its script not run yet), one of a participant (6)
+## children; a conditional (1) the branch its script says (either one, whether it has lines at all), one of a participant (6)
 ## its true branch when its speaker is here, else its false one (braki 46). `npcs`: the conversation's, null
 ## to take every participant as here (whether it has lines at all).
 func _lines(nodes: Array, npcs: Variant = null) -> Array:
@@ -889,8 +890,12 @@ func _lines(nodes: Array, npcs: Variant = null) -> Array:
 				out.append_array(_lines(n.get("true" if holds and _is_here(int(n.get("speaker", 0)), npcs) else "false", []), npcs))
 			_:
 				if int(n.get("kind", 0)) in NODE_CONDITIONAL:
-					var branch: Array = n.get("true", []) if holds else []
-					out.append_array(_lines(branch if not branch.is_empty() else n.get("false", []), npcs))
+					if npcs != null and holds and condition.is_valid() and n.has("branch"):
+						holds = bool(condition.call(current, int(n["branch"]), listener))
+					var branch: Array = n.get("true", []) if holds else n.get("false", [])
+					if branch.is_empty() and npcs == null:
+						branch = n.get("false" if holds else "true", [])
+					out.append_array(_lines(branch, npcs))
 				else:
 					out.append_array(_lines(n.get("children", []), npcs))
 	return out

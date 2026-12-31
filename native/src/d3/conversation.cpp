@@ -22,6 +22,7 @@ void read_nodes(const bin::View &file, uint64_t pair_at, std::vector<Conversatio
 	for (uint64_t at = pair.file_offset(); at < pair.file_offset() + pair.size; at += NODE) {
 		ConversationNode n;
 		n.kind = file.i32(at);
+		n.branch = file.i32(at + 0x50);
 		n.line_uid = file.i32(at + 8);
 		n.speaker = file.i32(at + 0xC);
 		n.listener = file.i32(at + 0x10);

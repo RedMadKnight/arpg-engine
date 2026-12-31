@@ -95,14 +95,10 @@ static func read_places(g: Object, mode := CAMPAIGN) -> Array:
 	return out
 
 
-## Whether the hero may travel to a place: reached, and in the campaign within its own quest range
-## (Waypoint_A1_FieldsOfMisery and the like: the part of the story it is open in).
+## Whether the hero may travel to a place: one reached, or opened by the story (its quest range: main.gd
+## _act_waypoints).
 func open_now(p: Dictionary, reached: Array) -> bool:
-	if not reached.has(p["area"]):
-		return false
-	var held := String(p.get("range", ""))
-	return held.is_empty() or main == null or not main.has_method("_range_holds") or bool(main.get("adventure_mode")) \
-			or bool(main.call("_range_holds", "QuestRange\\" + held + ".qsr"))
+	return reached.has(p["area"])
 
 
 ## A level area's name in the locale ("A1_trDun_Level01" -> "Cathedral Level 1"), else its file name.

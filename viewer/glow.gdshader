@@ -55,5 +55,5 @@ void fragment() {
 		}
 	}
 	ALBEDO = t.rgb;
-	ALPHA = a;
+	ALPHA *= a;
 }

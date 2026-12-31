@@ -571,6 +571,10 @@ Dictionary D3Game::appearance_info(const String &name) {
 		d["geo_set"] = s.geo_set;
 		d["index"] = s.index;
 		d["material"] = int64_t(s.material_hash);
+		d["fade_group"] = s.fade_group;
+		d["fade_alpha"] = s.fade_alpha;
+		d["fade_child"] = bool(s.flags >> 7 & 1);  // never in the way itself, only with its group
+		d["fade_coarse"] = bool(s.flags >> 17 & 1);  // tested by its bounds
 		d["surface"] = from_latin1(s.surface == -1 ? std::string() : path_of(d3::SURFACE_GROUP, "Surface", "srf", s.surface));
 		Dictionary part;  // as the export's extras.d3sno_part (d3sno parts_looks.part_json)
 		if (s.has_name_info) {
@@ -1765,6 +1769,9 @@ Array conversation_nodes(const std::vector<d3::ConversationNode> &nodes) {
 	for (const d3::ConversationNode &n : nodes) {
 		Dictionary d;
 		d["kind"] = n.kind;
+		if (n.kind == 1) {
+			d["branch"] = n.branch;
+		}
 		d["uid"] = n.line_uid;
 		d["speaker"] = n.speaker;
 		d["listener"] = n.listener;
@@ -1794,6 +1801,8 @@ Array conversation_nodes(const std::vector<d3::ConversationNode> &nodes) {
 }
 
 }  // namespace
+
+static Dictionary lua_function_dict(const d3::LuaFunction &f);
 
 Dictionary D3Game::conversation_info(const String &name) {
 	Dictionary out;
@@ -1826,6 +1835,21 @@ Dictionary D3Game::conversation_info(const String &name) {
 	}
 	out["npcs"] = npcs;
 	out["nodes"] = conversation_nodes(c.roots);
+	return out;
+}
+
+// A conversation's own script: the "chunk" of its conditional nodes' functions, empty with none.
+Dictionary D3Game::conversation_script(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	std::string message;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	std::unique_ptr<d3::LuaFunction> chunk;
+	if (d3::parse_conversation_script(bytes.data(), bytes.size(), folder_->build(), chunk, message) && chunk) {
+		out["chunk"] = lua_function_dict(*chunk);  // its conditional nodes' functions
+	}
 	return out;
 }
 
@@ -2807,6 +2831,31 @@ static Array flash_array(const d3::ActorEvent &e) {
 	return a;
 }
 
+// What only some kinds of event have, each when it is not its default.
+static void event_fields(const d3::ActorEvent &e, Dictionary &d) {
+	if (e.event_id != 0) {
+		d["id"] = e.event_id;
+	}
+	if (e.trigger == 14) {
+		d["pin"] = e.pin;
+	}
+	if (e.trigger == 10) {
+		d["alpha"] = e.alpha;
+	}
+	if (e.trigger == 28) {
+		d["constraint"] = int64_t(e.constraint);
+	}
+	if (e.impulse_min != 0) {
+		d["impulse_min"] = e.impulse_min;
+	}
+	if (e.impulse_delta != 0) {
+		d["impulse_delta"] = e.impulse_delta;
+	}
+	if (e.material != 0) {
+		d["material"] = e.material;
+	}
+}
+
 Dictionary D3Game::effect_item(const d3::EffectItem &it) const {
 	const d3::ActorEvent &e = it.event;
 	Dictionary d;
@@ -2847,6 +2896,7 @@ Dictionary D3Game::effect_item(const d3::EffectItem &it) const {
 	d["ignore_owner_scale"] = e.ignore_owner_scale;
 	d["ignore_owner_alpha"] = e.ignore_owner_alpha;
 	d["fade_time"] = e.fade_time;
+	event_fields(e, d);
 	d["actor_life"] = e.actor_life / 60.0;
 	if (e.use_particle_scalar) {
 		d["particle_scalar"] = e.particle_scalar;
@@ -3060,6 +3110,7 @@ Dictionary D3Game::read_actor_info(const String &name) {
 		d["ignore_owner_scale"] = e.ignore_owner_scale;
 		d["ignore_owner_alpha"] = e.ignore_owner_alpha;
 		d["fade_time"] = e.fade_time;
+		event_fields(e, d);
 		d["actor_life"] = e.actor_life / 60.0;
 		d["scale"] = e.scale;
 		d["particle_scalar"] = e.use_particle_scalar ? e.particle_scalar : 1.0f;
@@ -5187,6 +5238,68 @@ Dictionary profile_summary(const Dictionary &record) {
 
 }  // namespace
 
+// Whether any of the points, taken by `to_view`, lies in a view down -z of these half-angle tangents and depths.
+bool D3Game::any_in_view(const PackedVector3Array &points, const Transform3D &to_view, float tan_x, float tan_y, float near, float far) {
+	const Vector3 *p = points.ptr();
+	for (int64_t i = 0, n = points.size(); i < n; i++) {
+		Vector3 v = to_view.xform(p[i]);
+		float z = -v.z;
+		if (z >= near && z <= far && Math::abs(v.x) <= z * tan_x && Math::abs(v.y) <= z * tan_y) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Whether a box (its 8 corners, bit 0/1/2 of the index the end along one axis) meets the view: apart when one side of the
+// view has every corner beyond it, or one side of the box every corner of the view.
+bool D3Game::box_in_view(const PackedVector3Array &corners, const Transform3D &to_view, float tan_x, float tan_y, float near, float far) {
+	if (corners.size() != 8) {
+		return false;
+	}
+	Vector3 c[8];
+	int out[6] = {};
+	for (int i = 0; i < 8; i++) {
+		c[i] = to_view.xform(corners[i]);
+		float z = -c[i].z;
+		out[0] += z < near;
+		out[1] += z > far;
+		out[2] += c[i].x > z * tan_x;
+		out[3] += c[i].x < -z * tan_x;
+		out[4] += c[i].y > z * tan_y;
+		out[5] += c[i].y < -z * tan_y;
+	}
+	for (int n : out) {
+		if (n == 8) {
+			return false;
+		}
+	}
+	for (int axis = 0; axis < 3; axis++) {
+		// (AABB::get_endpoint: bit 2 is x, bit 1 y, bit 0 z)
+		const int a = 1 << axis, b = 1 << ((axis + 1) % 3);
+		Vector3 normal = (c[a] - c[0]).cross(c[b] - c[0]);
+		if (normal.length_squared() < 1e-9f) {
+			continue;  // flat
+		}
+		float low = 1e30f, high = -1e30f, view_low = 1e30f, view_high = -1e30f;
+		for (const Vector3 &p : c) {
+			float d = normal.dot(p);
+			low = MIN(low, d);
+			high = MAX(high, d);
+		}
+		for (int i = 0; i < 8; i++) {
+			float z = i & 4 ? far : near;
+			float d = normal.dot(Vector3((i & 1 ? 1 : -1) * z * tan_x, (i & 2 ? 1 : -1) * z * tan_y, -z));
+			view_low = MIN(view_low, d);
+			view_high = MAX(view_high, d);
+		}
+		if (view_low > high || view_high < low) {
+			return false;
+		}
+	}
+	return true;
+}
+
 PackedByteArray D3Game::save_decode(const PackedByteArray &stored) {
 	PackedByteArray out = stored;
 	if (!out.is_empty()) sv::xor_decode(out.ptrw(), size_t(out.size()));
@@ -5378,6 +5491,8 @@ Dictionary D3Game::save_bits_pack(const PackedInt32Array &indices) {
 }
 
 void D3Game::_bind_methods() {
+	ClassDB::bind_static_method("D3Game", D_METHOD("box_in_view", "corners", "to_view", "tan_x", "tan_y", "near", "far"), &D3Game::box_in_view);
+	ClassDB::bind_static_method("D3Game", D_METHOD("any_in_view", "points", "to_view", "tan_x", "tan_y", "near", "far"), &D3Game::any_in_view);
 	ClassDB::bind_static_method("D3Game", D_METHOD("save_decode", "stored"), &D3Game::save_decode);
 	ClassDB::bind_static_method("D3Game", D_METHOD("save_encode", "plain"), &D3Game::save_encode);
 	ClassDB::bind_method(D_METHOD("hero_save_info", "bytes", "obscured"), &D3Game::hero_save_info, DEFVAL(true));
@@ -5433,6 +5548,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("ambient_info", "name"), &D3Game::ambient_info);
 	ClassDB::bind_method(D_METHOD("reverb_info", "name"), &D3Game::reverb_info);
 	ClassDB::bind_method(D_METHOD("conversation_info", "name"), &D3Game::conversation_info);
+	ClassDB::bind_method(D_METHOD("conversation_script", "name"), &D3Game::conversation_script);
 	ClassDB::bind_method(D_METHOD("recipe_info", "name"), &D3Game::recipe_info);
 	ClassDB::bind_method(D_METHOD("conversations_with", "actor"), &D3Game::conversations_with);
 	ClassDB::bind_method(D_METHOD("build_conversation_index"), &D3Game::build_conversation_index);

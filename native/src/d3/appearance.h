@@ -108,6 +108,10 @@ struct SubObject {
 	uint32_t material_hash = 0;
 	uint32_t sub_hash = 0;
 	int32_t surface = -1;  // what is walked on it (.srf, group 43; -1 none): +0x50, PS3 +0x3C
+	// how a scene's part goes when it hides the hero (braki2 412): nFadeGroup (+0x54, PS3 +0x40; -1 never, 0 alone, 1 to
+	// 127 with its group, 1000 by its direction) and the least alpha it goes to (+0x58, PS3 +0x44)
+	int32_t fade_group = -1;
+	float fade_alpha = 0;
 	uint32_t flags = 0;
 	// Switch and x360 (+0x5C, tNameInfo.dwNameInfo): bit 0 hair, bit 1 slot part, bit 2 component, bits 8-15
 	// hair style, 16-23 body slot, 24-31 armour component (d3sno parts_looks.py); ps3 has a name instead

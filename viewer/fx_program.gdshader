@@ -29,6 +29,7 @@ uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
 // Taken on the linear ones a faint rim came out far too bright and a soft halo stood as a solid ball. Exact over the
 // dark, a little faint over the bright (ours: the blend itself is the renderer's).
 uniform bool stored_fade = false;
+uniform bool added_whole = false;  // premultiplied: a fade takes from the colour itself
 uniform bool times_opacity = false;  // the colour is times the opacity
 uniform float alpha_ref = 0.0;
 uniform float age = -1.0;  // the particle's age in seconds; below 0 the clock
@@ -137,9 +138,9 @@ void fragment() {
 	}
 	if (stored_fade) {
 		ALBEDO = linear(clamp(rgb, 0.0, 1.0) * a);
-		ALPHA = 1.0;
+		ALPHA *= 1.0;
 	} else {
-		ALBEDO = linear(clamp(rgb, 0.0, 1.0)) * (times_opacity ? a : 1.0);
-		ALPHA = a;
+		ALBEDO = linear(clamp(rgb, 0.0, 1.0)) * (times_opacity ? a : 1.0) * (added_whole ? ALPHA : 1.0);
+		ALPHA *= a;
 	}
 }

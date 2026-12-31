@@ -39,5 +39,5 @@ void fragment() {
 		m = mask_in_red ? t.r : t.a;
 	}
 	ALBEDO = sum * m * strength;
-	ALPHA = 1.0;
+	ALPHA *= 1.0;
 }

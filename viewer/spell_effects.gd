@@ -1027,6 +1027,8 @@ func leaps(power: String) -> bool:
 	for t: int in funcs(power):
 		if int(funcs(power)[t]) in LANDINGS:
 			return true
+	if _tag(power, TAG_DODGE_ANGLE, 0.0) != 0.0:
+		return true
 	return main.get("power_scripts") != null and bool((main.get("power_scripts") as Object).call("is_walk", power)) \
 			and not bool((main.get("power_scripts") as Object).call("runs", power))
 
@@ -1055,6 +1057,38 @@ func _landing(piece: Node3D, power: String) -> Vector3:
 	return land
 
 
+## A dodge aside (the grave robbers'; braki2 _opis_left_powers 3): straight, its angle off the way it faces, its least
+## way and the whole of its delta, at its speed; every blow on it misses for its Dodge Duration.
+const TAG_DODGE_SPEED := 0x510A0     # units a tick
+const TAG_DODGE_DISTANCE := 0x51260
+const TAG_DODGE_DISTANCE_DELTA := 0x51270
+const TAG_DODGE_ANGLE := 0x51300
+const TAG_DODGE_DURATION := 0x51430
+
+
+func _dodge(piece: Node3D, power: String) -> void:
+	begin(piece, power)
+	piece.set_meta("dodges_until", _now() + _tag(power, TAG_DODGE_DURATION, 0.0))
+	var way := _facing(piece).rotated(Vector3(0, 0, 1), deg_to_rad(_tag(power, TAG_DODGE_ANGLE, 0.0)))
+	var from := piece.position
+	var land := from + way * (_tag(power, TAG_DODGE_DISTANCE, 0.0) + _tag(power, TAG_DODGE_DISTANCE_DELTA, 0.0))
+	var wm: Variant = main.get("walk_map")
+	if wm != null and not (wm as Object).call("is_empty"):
+		land = main.call("_walk_stop", from, land)
+	var seconds := maxf(from.distance_to(land) / maxf(_tag(power, TAG_DODGE_SPEED, 0.3) * 60.0, 1.0), 0.05)
+	piece.set_meta("acting", true)
+	var tween := piece.create_tween()
+	tween.tween_method(func(t: float) -> void:
+		if _alive(piece):
+			piece.position = from.lerp(land, t), 0.0, 1.0, seconds)
+	piece.set_meta("leap_under_way", [tween, power])
+	tween.finished.connect(func() -> void:
+		_down(piece)
+		if _alive(piece):
+			main.call("_move_body", piece)
+			end(piece, power))
+
+
 ## The leap or charge: its Begin, a flight (an arc of Special Walk Trajectory Height; a charge on the
 ## ground) to its landing over `seconds` (its animation; none: at LEAP_SPEED), and there its hit (its
 ## SpellFunc 1, else its SpellFunc 0 when that is one of ours, else the engine's blow within `reach`) and
@@ -1063,12 +1097,20 @@ func _landing(piece: Node3D, power: String) -> Vector3:
 ## A scene's leap goes to the `place` its script names (the King of the Hill up to his next floor), over any
 ## wall (ours), and that is its home from then on. A new leap ends one still in the air.
 func leap(piece: Node3D, power: String, seconds: float, reach: float, place := Vector3.INF) -> void:
+	if _tag(power, TAG_DODGE_ANGLE, 0.0) != 0.0:
+		_dodge(piece, power)
+		return
 	var told := place.is_finite()
 	var round_way := PackedVector3Array()  # round what is in a charge's way
 	var land := place if told else _landing(piece, power)
 	var wm: Variant = main.get("walk_map")
 	var charge := 0x54100 in funcs(power).values()
 	var high := 0.0 if charge else _tag(power, TAG_LEAP_HEIGHT, LEAP_HEIGHT)
+	var least := _tag(power, main.TAG_WALK_DISTANCE_MIN, 0.0)
+	var ahead := Vector2(land.x - piece.position.x, land.y - piece.position.y)
+	if not told and least > ahead.length():  # one nearer than its least way: on past it
+		ahead = (ahead.normalized() if ahead.length() > 0.01 else Vector2(_facing(piece).x, _facing(piece).y)) * least
+		land = piece.position + Vector3(ahead.x, ahead.y, 0.0)
 	if not told and wm != null and not (wm as Object).call("is_empty"):  # cut at the first wall on the way
 		var whole := Vector2(land.x - piece.position.x, land.y - piece.position.y).length()
 		var gets := float((wm as Object).call("missile_reach", piece.position, land))
@@ -1077,6 +1119,10 @@ func leap(piece: Node3D, power: String, seconds: float, reach: float, place := V
 			round_way = (wm as Object).call("way_round", piece.position, _walkable(land, piece, told), CHARGE_MOST, piece.position.lerp(land, gets / whole)) if paths else round_way
 			land = piece.position.lerp(land, gets / whole) if round_way.is_empty() else round_way[-1]
 	land = _walkable(land, piece, told)
+	var flight: Array = main.flight_of(high, _tag(power, main.TAG_TRAJECTORY_GRAVITY, 0.0), land.z - piece.position.z,
+			_tag(power, main.TAG_TRAJECTORY_RELATIVE, 0.0) != 0.0)
+	if not flight.is_empty():
+		seconds = float(flight[0])
 	if piece.has_meta("leap_under_way"):
 		var before: Array = piece.get_meta("leap_under_way")
 		if (before[0] as Tween).is_valid():
@@ -1098,6 +1144,8 @@ func leap(piece: Node3D, power: String, seconds: float, reach: float, place := V
 				main.call("_turn_to", piece, at[1])
 				return
 			piece.position = from.lerp(land, t) + Vector3(0.0, 0.0, high * 4.0 * t * (1.0 - t))
+			if not flight.is_empty():
+				piece.position.z = from.z + main.flight_height(flight, t)
 	var tween := piece.create_tween()
 	piece.set_meta("leap_under_way", [tween, power])
 	tween.tween_method(fly, 0.0, 1.0, seconds)
@@ -1107,12 +1155,22 @@ func leap(piece: Node3D, power: String, seconds: float, reach: float, place := V
 		if not _alive(piece):  # died in the air: it falls where it was, on the ground
 			piece.position = _walkable(piece.position, piece)
 			return
-		piece.remove_meta("acting")
+		_down(piece)
 		piece.position = land
 		main.call("_move_body", piece)
 		if told:
 			_settle(piece)
 		_landed(piece, power, reach))
+
+
+## A flight over: it is itself again, standing where its animation ended before the flight did.
+func _down(piece: Node3D) -> void:
+	piece.remove_meta("acting")
+	piece.remove_meta("leap_under_way")
+	if piece.has_meta("rest_due"):
+		piece.remove_meta("rest_due")
+		if _alive(piece):
+			main.call("_rest", piece)
 
 
 ## Where it stands is its home now, and the ground about it its own.

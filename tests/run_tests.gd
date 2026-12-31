@@ -348,6 +348,7 @@ func _run() -> void:
 	_escort_checks()
 	_spoke_end_checks()
 	_near_target_checks()
+	_flight_checks()
 	_blocking_checks()
 	_reparent_checks()
 	_let_go_checks()
@@ -2009,6 +2010,24 @@ func _spoke_end_checks() -> void:
 			lost += 1
 	check(lost == 0, "a spoke ends in a tile of its set, or the layout is laid again (%d of 60 lost)" % lost)
 
+
+
+## A leap's flight (main.gd flight_of): it ends at the height it lands on, its top the file's height and a unit;
+## the buff bar's kinds (buff_bar.gd _kind).
+func _flight_checks() -> void:
+	var main: GDScript = load("res://viewer/main.gd")
+	for rise: float in [0.0, 6.0, -8.0]:
+		var flight: Array = main.flight_of(10.0, -0.02, rise, false)
+		check(absf(float(main.flight_height(flight, 0.0))) < 0.01 and absf(float(main.flight_height(flight, 1.0)) - rise) < 0.01,
+				"a flight ends %.0f over its start" % rise)
+		var top := 0.0
+		for i in 101:
+			top = maxf(top, float(main.flight_height(flight, i / 100.0)))
+		check(absf(top - 11.0) < 0.05, "its top is the file's height and a unit")
+	check((main.flight_of(10.0, 0.0, 0.0, false) as Array).is_empty(), "no gravity: no such flight")
+	var bar: GDScript = load("res://viewer/buff_bar.gd")
+	check(bar._kind("Power\\Barbarian_WarCry.pow", false) == 1 and bar._kind("Power\\Debuff_Slowed.pow", true) == 2
+			and bar._kind("Power\\g_LevelUp.pow", false) == 3, "a buff's kind on the bar")
 
 
 ## A blow's possible targets by place (main.gd blow_targets_near): all that the whole list has within its reach,

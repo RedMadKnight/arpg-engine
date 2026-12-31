@@ -27,7 +27,7 @@ void fragment() {
 	ALBEDO = max(tint.rgb + vec3(ripple * ripple_light), vec3(0.0));  // never below black
 	ROUGHNESS = 0.08;
 	SPECULAR = 0.8;
-	ALPHA = opacity * (vertex_alpha ? COLOR.a : 1.0);
+	ALPHA *= opacity * (vertex_alpha ? COLOR.a : 1.0);
 }
 
 // its glints: the light's own specular strength (light_curves.gd) is for the game's materials, not for this stand-in

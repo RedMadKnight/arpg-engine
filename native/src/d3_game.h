@@ -188,6 +188,7 @@ public:
 	// A conversation (.cnv): {kind, icon (over its NPC), "npcs": [5 actor paths, primary first], "nodes": [{kind, uid,
 	// speaker, listener, anim_tag, gender, class, "times": [i32 words], "true", "false", "children"}]}.
 	Dictionary conversation_info(const String &name);
+	Dictionary conversation_script(const String &name);
 	Dictionary recipe_info(const String &name);
 	// The conversations an actor takes part in (an index over every .cnv, built on first use):
 	// [{"name": "Conversation\<name>.cnv", "kind", "role" (0 primary NPC, 1..4 alternate)}].
@@ -234,6 +235,8 @@ public:
 	// are the file's, "plain" bytes the protobuf. Errors: the result is empty and get_error() is set.
 	//
 	// The XOR stream alone: stored -> plain and plain -> stored.
+	static bool box_in_view(const PackedVector3Array &corners, const Transform3D &to_view, float tan_x, float tan_y, float near, float far);
+	static bool any_in_view(const PackedVector3Array &points, const Transform3D &to_view, float tan_x, float tan_y, float near, float far);
 	static PackedByteArray save_decode(const PackedByteArray &stored);
 	static PackedByteArray save_encode(const PackedByteArray &plain);
 	// A hero file read (stored bytes; plain with obscured = false):

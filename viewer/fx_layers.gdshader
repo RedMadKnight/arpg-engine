@@ -90,6 +90,6 @@ void fragment() {
 	} else if (kind == 3) {
 		rgb *= alpha;
 	}
-	ALBEDO = linear(clamp(rgb, 0.0, 1.0));
-	ALPHA = alpha;
+	ALBEDO = linear(clamp(rgb, 0.0, 1.0)) * (kind == 3 ? ALPHA : 1.0);  // (added whole: what a fade leaves of it)
+	ALPHA *= alpha;
 }

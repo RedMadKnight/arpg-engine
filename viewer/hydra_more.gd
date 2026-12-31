@@ -62,7 +62,20 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		var id: Variant = Lua._arg(a, 0)
 		return [id is float and id == PLAYER])
 	h.set_value("PlayerGetInactionTime", zero)
-	h.set_value("PlayerGetCurrentHirelingClass", func(_a: Array) -> Array: return [-1.0])
+	h.set_value("PlayerGetCurrentHirelingClass", func(_a: Array) -> Array:
+		var cls: Variant = main.HIRELING_CLASSES.find_key(main.follower_kind)
+		return [cls if cls != null else "HC_NONE"])
+	h.set_value("GetCurrentAct", func(_a: Array) -> Array: return ["ACT_%d" % (int(main.call("_hero_act")) + 1)])
+	h.set_value("GetSpecialEventFlag", func(a: Array) -> Array:  # (player, SPECIAL_EVENT_FLAG_...)
+		var flag: Variant = Lua._arg(a, 1)
+		var n := int(flag) if flag is float else SPECIAL_EVENT_FLAGS.find(Lua.to_text(flag))
+		return [bool(main.call("special_event", n))])
+	h.set_value("ItemHasLabel", func(a: Array) -> Array:  # (whose, SLOT_..., ITL_...): of what is worn there
+		var shield: bool = main.follower_kind == "Templar"  # (a bow is held in the left hand)
+		var places := {"SLOT_HIRELING_LEFT_HAND": "off_hand" if shield else "weapon", "SLOT_HIRELING_RIGHT_HAND": "weapon"}
+		var item: Dictionary = (main.follower_gear.get(main.follower_kind, {}) as Dictionary).get(places.get(Lua.to_text(Lua._arg(a, 1)), ""), {})
+		var label := int(preload("res://viewer/power_scripts.gd").CONSTANTS.get(Lua.to_text(Lua._arg(a, 2)), -1))
+		return [not item.is_empty() and main.power_scripts != null and bool(main.power_scripts.call("_item_label", item, label))])
 	# a follower a script has given (main.follower_given) by its class "HC_TEMPLAR" ..., or made one by a script
 	h.set_value("PlayerHasUnlockedHireling", func(a: Array) -> Array:
 		var cls := Lua.to_text(Lua._arg(a, 1))
@@ -173,6 +186,9 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		var what := Lua.to_text(Lua._arg(a, 1))
 		if what.to_lower().ends_with("gate_position"):  # how far a gate is open, 0 to 1 (gates.gd)
 			return [Gates.position_of(piece_of.call(Lua._arg(a, 0)))]
+		if what.to_lower().ends_with("hireling_class"):  # a follower's class as the scripts name it
+			var who: Node3D = piece_of.call(Lua._arg(a, 0))
+			return [main.HIRELING_CLASSES.find_key(String(who.get_meta("hireling", ""))) if who != null else null]
 		return [null if what.to_lower().contains("hireling") else 0.0])
 	var note_attribute: Callable = noted.call("ActorSetAttribute")
 	h.set_value("ActorSetAttribute", func(a: Array) -> Array:  # (actor, value, attribute[, its parameter])

@@ -128,6 +128,14 @@ struct ActorEvent {
 	uint32_t trigger_flags = 0;        // dwTriggerFlags
 	bool ignore_owner_scale = false, ignore_owner_alpha = false;
 	float fade_time = 0;               // flFadeTime
+	// what other kinds of event go by: the id a detach (1) names and an attachment is made with, a shadow event's (14)
+	// switch, a transparency event's (10) alpha, the ragdoll joint a constraint event (28) takes out; a collision's
+	// least impulse and its span, whether that span is an upper bound (condition flags bit 0), its material
+	int32_t event_id = 0, pin = 0;
+	float alpha = 1;
+	uint32_t constraint = 0;
+	float impulse_min = 0, impulse_delta = 0;
+	int32_t material = 0;
 	int32_t actor_life = 0;            // dwSpawnedActorLife, ticks
 	float delay = 0, delay_delta = 0;  // an actor's own event: seconds from its message (an effect group's item has its own)
 };

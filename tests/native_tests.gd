@@ -1153,6 +1153,12 @@ func _check_saves(game: RefCounted) -> void:
 	var unpacked: Dictionary = game.hero_save_info(_hex("08 89 07 1a 00 2a 0d 0d 05 00 00 00 18 04 20 02 20 01 20 06"), false)
 	check(unpacked.get("record", {}).get("saved_quest", [{}])[0].get("objective_state") == [1, -1, 3], "unpacked objective_state read")
 
+	# a wall wider than the view crosses it with every corner outside
+	var seen := func(b: AABB) -> bool:
+		return D3Game.box_in_view(PackedVector3Array(range(8).map(func(i: int) -> Vector3: return b.get_endpoint(i))), Transform3D.IDENTITY, 0.36, 0.27, 1.0, 100.0)
+	check(seen.call(AABB(Vector3(-20, -20, -12), Vector3(40, 40, 1))) and not seen.call(AABB(Vector3(-20, -20, 5), Vector3(40, 40, 1)))
+			and not seen.call(AABB(Vector3(8, -1, -12), Vector3(2, 2, 2))), "a box in the view")
+
 	# bit-packed id lists (spec 7.3)
 	var packed: Dictionary = D3Game.save_bits_pack(PackedInt32Array([40, 41, 50]))
 	check(packed["bitfield_leading_null_bytes"] == 5 and packed["bitfield"] == _hex("03 04") and packed["use_bitfield"],

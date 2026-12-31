@@ -409,6 +409,8 @@ func _ready() -> void:
 		_achieve_talk(c)
 		if scripting.get("g") != null:
 			scripting.call("conversation_started", c))
+	talk.set("condition", func(c: String, n: int, npc: Node3D) -> bool:
+		return scripting == null or bool(scripting.call("conversation_holds", c, n, npc)))
 	talk.set("was_heard", func(c: String) -> bool:  # (one a quest waits for again, resumed at its save step, is not)
 		return quests != null and (quests.get("heard") as Dictionary).has(c) and not bool(quests.call("awaits_talk", c)))
 	talk.connect("boss_due", func(e: String) -> void: _conversation_boss.call_deferred(e))
@@ -656,6 +658,11 @@ func _process(_delta: float) -> void:
 	if fade_left <= 0.0:
 		fade_left = FADE_EVERY
 		_fade_between()
+	if not faded.is_empty() or not fade_goal.is_empty() or not fade_tied.is_empty():
+		_fade_move(_delta)
+	keep_left -= _delta
+	if keep_left <= 0.0:
+		keep_left = 0.1
 		_keep_follower()
 		_keep_pet()
 		_keep_cosmetic()
@@ -1524,6 +1531,13 @@ func _show_native_world(name: String) -> void:
 	fade_boxes.clear()
 	fade_cells.clear()
 	faded.clear()
+	fade_goal.clear()
+	fade_groups.clear()
+	fade_sides.clear()
+	fade_tied.clear()
+	fade_alphas.clear()
+	fade_gone.clear()
+	fade_points.clear()
 	clutter.clear()
 	operate.clear()
 	skin_overlays.clear()
@@ -1716,6 +1730,11 @@ func _show_native_world(name: String) -> void:
 					m["dest_world"] = dest
 					m["entrance"] = -1
 				entry["m"] = m  # the scripts too: not hidden by its quest range
+		if int((m.get("tags", {}) as Dictionary).get(0x80a01, 0)) == WORLD_ITSELF and String(m.get("dest_world", "")).is_empty() \
+				and (int(m.get("entrance", -1)) >= 0 or not String(m.get("dest_area", "")).is_empty()):
+			m = m.duplicate()
+			m["dest_world"] = String(current_hero.get("world", ""))
+			entry["m"] = m
 		if not String(m.get("dest_world", "")).is_empty():
 			_add_way(m)
 		elif int((m.get("tags", {}) as Dictionary).get(0x80a01, 0)) != 0 \
@@ -1777,6 +1796,11 @@ func _show_native_world(name: String) -> void:
 		var team_index := int((m.get("tags", {}) as Dictionary).get(TAG_MARKER_TEAM, 0))
 		if team_index > 0:  # its marker's Team Index (0 or none: its actor's DefaultTeam, _natural_team)
 			piece.set_meta("team", team_index)
+		var its_group := int((m.get("tags", {}) as Dictionary).get(TAG_MARKER_FADE_GROUP, -1))
+		if its_group == 0:  # goes alone, when it hides him itself: a group of its own, below zero
+			fade_tied[-1 - fade_tied.size()] = [piece]
+		elif its_group > 0 and its_group < FADE_BY_SIDE:  # goes with a wall (_fade_between)
+			(fade_tied.get_or_add(its_group, []) as Array).append(piece)
 		add_named(root, piece)  # its actor's name; the second and later ones numbered (Name2)
 		entry["piece"] = piece
 		if own_tag(piece, TAG_BOB_MAGNITUDE) > 0.0 or own_tag(piece, TAG_ANGULAR_VELOCITY) != 0.0:
@@ -2052,6 +2076,7 @@ func _attach_stand_in(g: Object, piece: Node3D, app: String, e: Array, stand_in 
 	if node == null:
 		return null
 	node.transform = spot
+	node.set_meta("standing_effect", true)
 	piece.add_child(node)
 	if node.get_script() == ParticleSystem:
 		if String(e[0]).get_file().to_lower().contains("lightrays"):  # a passage's rays (g_Portal_*Lightrays)
@@ -2201,7 +2226,7 @@ func _glow_materials(piece: Node3D, only_fx := false, keep_alpha := false) -> in
 			var variant := Shader.new()
 			variant.code = GLOW_SHADER.code.replace("blend_add;", blend + ";")
 			if blend == "blend_premul_alpha":  # the textures are straight: the game's program multiplies them itself
-				variant.code = variant.code.replace("ALBEDO = t.rgb;", "ALBEDO = t.rgb * a;")
+				variant.code = variant.code.replace("ALBEDO = t.rgb;", "ALBEDO = t.rgb * a * ALPHA;")
 			glow_shaders[blend] = variant
 		for s in mi.mesh.get_surface_count():
 			var m := mi.get_surface_override_material(s)
@@ -2489,6 +2514,122 @@ func _late_groups(root: Variant, file: String, info: Dictionary, app: String) ->
 const MESSAGE_USABLE := 2020
 const MESSAGE_USED_NOW := 2021
 const TRIGGERS_END_EFFECTS := [7, 26]
+const TRIGGER_DETACH := 1  # what was put on by its id cut loose: a system or a rope goes out, the rest stays where it is
+
+## Events that change how the actor itself is drawn (braki2 _opis_left_actors 5; its attached parts with it): 10 sets
+## its alpha at once, 14 lets it cast shadows or not, 39 fades it over its time out of what it is at, or in from
+## nothing (flag bit 5), its shadow going at the start of the one and back at the end of the other (bit 6). The fade is
+## a factor of its own: what is drawn is the actor's alpha times it.
+const TRIGGER_ALPHA := 10
+const TRIGGER_SHADOW := 14
+const TRIGGER_FADE := 39
+const LOOK_EVENTS := [TRIGGER_ALPHA, TRIGGER_SHADOW, TRIGGER_FADE]
+const FADE_IN := 1 << 5
+const FADE_WITH_SHADOW := 1 << 6
+const FADE_LONGEST := 10000.0
+
+
+## The actor's own look events of a message, each at its delay. Whether any fades it out.
+func _look_events(piece: Node3D, info: Dictionary, message: int, again := false) -> bool:
+	var fades := false
+	for e: Dictionary in info.get("events", []):
+		if int(e["message"]) != message or not int(e["trigger"]) in LOOK_EVENTS \
+				or not EffectGroupsLib.chance_passes(int(e.get("chance_byte", 255))):
+			continue
+		fades = fades or int(e["trigger"]) == TRIGGER_FADE and int(e.get("trigger_flags", 0)) & FADE_IN == 0
+		var wait := float(e.get("delay", 0.0)) + randf() * float(e.get("delay_delta", 0.0))
+		if wait <= 0.0 or again:
+			look_event(piece, e, again)
+		else:
+			get_tree().create_timer(wait).timeout.connect(Alive.then(piece, look_event.bind(e)))
+	return fades
+
+
+## `over`: its fade done already.
+func look_event(piece: Node3D, e: Dictionary, over := false) -> void:
+	if not is_instance_valid(piece):
+		return
+	match int(e["trigger"]):
+		TRIGGER_ALPHA:
+			piece.set_meta("event_alpha", clampf(float(e.get("alpha", 1.0)), 0.0, 1.0))
+			_draw_alpha(piece)
+		TRIGGER_SHADOW:
+			_cast_shadows(piece, int(e.get("pin", 0)) != 0)
+		TRIGGER_FADE:
+			var time := float(e.get("fade_time", 0.0))
+			if time <= 0.0 or time > FADE_LONGEST:
+				return
+			var flags := int(e.get("trigger_flags", 0))
+			var comes := flags & FADE_IN != 0
+			var from := 0.0 if comes else float(piece.get_meta("event_fade", 1.0))
+			if flags & FADE_WITH_SHADOW:
+				_cast_shadows(piece, false)
+			if piece.has_meta("event_fade_tween"):
+				var old: Variant = piece.get_meta("event_fade_tween")
+				if old is Tween and (old as Tween).is_valid():
+					(old as Tween).kill()
+			var step := func(v: float) -> void:
+				piece.set_meta("event_fade", v)
+				_draw_alpha(piece)
+			if over:
+				step.call(1.0 if comes else 0.0)
+				if comes and flags & FADE_WITH_SHADOW:
+					_cast_shadows(piece, true)
+				return
+			step.call(from)
+			var tween := create_tween().bind_node(piece)
+			tween.tween_method(step, from, 1.0 if comes else 0.0, time * (1.0 if comes else from))
+			if comes and flags & FADE_WITH_SHADOW:
+				tween.tween_callback(Alive.then(piece, _cast_shadows.bind(true)))
+			piece.set_meta("event_fade_tween", tween)
+
+
+## The share of an actor its own events, and the wall it is tied to (_fade_move), leave drawn.
+static func event_alpha(piece: Node) -> float:
+	return float(piece.get_meta("event_alpha", 1.0)) * float(piece.get_meta("event_fade", 1.0)) * float(piece.get_meta("wall_alpha", 1.0))
+
+
+func _draw_alpha(piece: Node3D) -> void:
+	_clear_as(piece, piece, 1.0 - event_alpha(piece))
+
+
+## What hangs on it goes with it, but for an effect whose event leaves its owner's alpha out.
+static func _clear_as(piece: Node3D, node: Node, clear: float) -> void:
+	for n: Node in node.get_children():
+		if n.has_meta("own_alpha"):
+			continue
+		if n is GeometryInstance3D:
+			(n as GeometryInstance3D).transparency = clear
+		_clear_as(piece, n, clear)
+
+
+static func _cast_shadows(piece: Node3D, on: bool) -> void:
+	for n: Node in piece.get_children():
+		if n.has_meta("actor"):
+			continue  # one that hangs on it: its own
+		if n is MeshInstance3D and (on or n.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF):
+			if not on:
+				n.set_meta("shadow_was", n.cast_shadow)
+				n.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			elif n.has_meta("shadow_was"):
+				n.cast_shadow = n.get_meta("shadow_was")
+				n.remove_meta("shadow_was")
+		if n is Node3D:
+			_cast_shadows(n, on)
+
+
+## What an actor's events of `id` put on it, cut loose (0: those with no number of their own).
+func _detach_effects(piece: Node3D, id: int) -> void:
+	var ids: Dictionary = piece.get_meta("effect_ids", {})
+	for handle: int in ids.keys():
+		if int(ids[handle]) == id:
+			effect_groups.call("cut_loose", handle)
+			ids.erase(handle)
+	if id != 0:
+		return
+	for n: Node in piece.find_children("*", "Node3D", true, false):  # its standing systems (built with the piece)
+		if n.has_meta("standing_effect") and n.has_method("stop_and_free"):
+			n.call("stop_and_free")
 const START_EFFECTS_REACH := 70.0  # game units from the hero a placed actor's come within (ours)
 const START_EFFECTS_EVERY := 0.2   # seconds between the looks, one actor's put on at each
 var start_waiting: Array = []      # placed pieces whose own effects are still to come
@@ -2497,7 +2638,8 @@ var start_look := 0.0
 
 static func _starts_effects(info: Dictionary) -> bool:
 	return (info.get("events", []) as Array).any(func(e: Dictionary) -> bool:
-		return int(e["message"]) in [MESSAGE_FROM_START, MESSAGE_USABLE] and int(e["trigger"]) in [TRIGGER_EFFECT_GROUP, TRIGGER_ADD_ROPE] \
+		return int(e["message"]) in [MESSAGE_FROM_START, MESSAGE_USABLE] and (int(e["trigger"]) in [TRIGGER_EFFECT_GROUP, TRIGGER_ADD_ROPE] \
+				or int(e["trigger"]) in LOOK_EVENTS) \
 				or int(e["message"]) == MESSAGE_USABLE and _puts_on(e))
 
 
@@ -2559,7 +2701,16 @@ func _actor_effects(piece: Node3D, message: int, again := false) -> void:
 	if events.any(func(e: Dictionary) -> bool: return int(e["trigger"]) in TRIGGERS_END_EFFECTS):
 		_end_actor_effects(piece)
 	_end_message_effects(piece, message)  # told again: not a second time over the first
+	if _look_events(piece, info, message, again) and message == MESSAGE_DEAD and not piece.has_meta("actor_effects"):
+		piece.set_meta("actor_effects", [])  # (it takes its time to go)
 	for e: Dictionary in events:
+		if int(e["trigger"]) == TRIGGER_DETACH and int(e["message"]) == message:
+			var wait := float(e.get("delay", 0.0))
+			if wait > 0.0:
+				get_tree().create_timer(wait).timeout.connect(Alive.then(piece, _detach_effects.bind(int(e.get("id", 0)))))
+			else:
+				_detach_effects(piece, int(e.get("id", 0)))
+			continue
 		if again and int(e["trigger"]) == TRIGGER_EFFECT_GROUP:
 			continue  # (mostly bursts)
 		var put := message != MESSAGE_FROM_START and _puts_on(e)
@@ -2589,6 +2740,9 @@ func _actor_effects(piece: Node3D, message: int, again := false) -> void:
 					func(h: int) -> bool: return effect_groups.playing.has(h))
 			worn_now.append(handle)
 			piece.set_meta("actor_effects", worn_now)
+			var ids: Dictionary = piece.get_meta("effect_ids", {})
+			ids[handle] = int(e.get("id", 0))
+			piece.set_meta("effect_ids", ids)
 			var by_message: Dictionary = piece.get_meta("message_effects", {})
 			by_message[message] = by_message.get(message, []) + [handle]
 			piece.set_meta("message_effects", by_message)
@@ -2612,6 +2766,8 @@ func _ends_effects(piece: Node3D, message: int) -> bool:
 func _end_actor_effects(piece: Node3D) -> void:
 	for handle: int in piece.get_meta("actor_effects", []):
 		effect_groups.call("remove", handle)
+	if piece.has_meta("effect_ids"):
+		piece.remove_meta("effect_ids")
 	if piece.has_meta("actor_effects"):
 		piece.remove_meta("actor_effects")
 	if piece.has_meta("message_effects"):
@@ -5287,6 +5443,9 @@ func _close_panels() -> bool:
 	return true
 
 
+var skipped_scene := -1.0
+
+
 func _unhandled_key_input(event: InputEvent) -> void:
 	if loading_input_off:  # keys pressed while a world was being built
 		return
@@ -5296,6 +5455,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if _boss_asking():  # the boss's window: Esc is no, no other key does anything
 		if k.keycode == KEY_ESCAPE:
 			_boss_answer(boss_window.get_meta("way"), false)
+		get_viewport().set_input_as_handled()
+		return
+	if k.keycode == KEY_ESCAPE and script_view != null and bool(script_view.call("scripted")) and not menus.call("is_open") \
+			and float(script_view.get("_sequence_since")) != skipped_scene and bool(scripting.call("skip_scene")):
+		skipped_scene = float(script_view.get("_sequence_since"))  # once: the next Esc is the menu's
 		get_viewport().set_input_as_handled()
 		return
 	if k.keycode == KEY_ESCAPE:
@@ -5879,6 +6043,26 @@ func warn(tag: int) -> void:
 var listed_foe := 0  # the clicked foe in reach as the skill's blow began (its instance id)
 
 
+## A power on its cooldown or short of its resource becomes the hero's basic attack, its message given all the same
+## (braki2 _opis_left_powers 1): one tagged for both kinds always, one tagged ranged or melee when the weapon held
+## strikes that way, any other fails. Not here: the class kits' own fallback lists (0xAF200), all empty in the files.
+const TAG_TURNS_RANGED := 0x502C1
+const TAG_TURNS_MELEE := 0x502C2
+
+
+func _turns_into(g: Object, power: String, at: Vector2, target: Node3D) -> void:
+	var ranged := SkillsLib.value(g, power, TAG_TURNS_RANGED, 1, []) > 0.0
+	var melee := SkillsLib.value(g, power, TAG_TURNS_MELEE, 1, []) > 0.0
+	if not (ranged and melee or (ranged if _weapon_range() > HIT_REACH else melee)):
+		return
+	if target != null and not pad_used and not Input.is_key_pressed(KEY_SHIFT):
+		_go_attack(target, -1)
+		return
+	var p := target.position if target != null else _ground_under(at)
+	if not is_nan(p.x):
+		_swing(p, target)
+
+
 func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if hero_dead or hero_hidden() or not recall.is_empty():  # the town portal's cast or its hiding
 		return
@@ -5908,6 +6092,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		return  # not again before its animation's last frame
 	if float(skill_ready.get(power, 0.0)) > now:
 		_cast_status(power, _word("This skill is not ready."), WARN_COOLDOWN)
+		_turns_into(g, power, at, target)
 		return
 	var warnings := []
 	SkillsLib.attacks_per_second = attacks_per_second()
@@ -5925,6 +6110,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	var secondary := _pays_secondary(g, power)  # Discipline skills pay Discipline (braki2 110)
 	if needs > _pool(secondary) + 0.001:
 		_cast_status(power, _word("Not enough %s to use this skill." % _pool_name(secondary)), WARN_RESOURCE2 if secondary else WARN_RESOURCE)
+		_turns_into(g, power, at, target)
 		return
 	# its charges, its life cost and its free-cast-only flag (braki2 111)
 	var charge_cost := int(_charge_spec(g, power)[0])
@@ -6190,6 +6376,7 @@ const TAG_WALK_DISTANCE_MIN := 0x510B8 # Walking Distance Min (331960)
 const TAG_WALK_PERTURB := 0x51248      # Perturb Destination (332360)
 const TAG_TRAJECTORY_HEIGHT := 0x51220 # (332320)
 const TAG_TRAJECTORY_GRAVITY := 0x51230  # (332336)
+const TAG_TRAJECTORY_RELATIVE := 0x51232  # its height counted from the higher of its two ends
 const TAG_WALK_DURATION_MIN := 0x50357 # Walking Duration Min (328535)
 const WALK_REACH_MOST := 60.0
 const TAG_START_AFTER_INTRO := 0x50260  # Start Walk After Intro: the move waits for the intro
@@ -6302,6 +6489,24 @@ func _walk_stop(from: Vector3, to: Vector3) -> Vector3:
 	return last
 
 
+## The flight of a leap (braki2 _opis_left_powers 3): up to its Trajectory Height (and a unit more; `relative`: over
+## the higher of its ends) and down to `rise` above its start under its Trajectory Gravity (units a tick squared,
+## below 0): [seconds, its first upward speed, the pull], [] when it is no such flight.
+static func flight_of(height: float, gravity: float, rise: float, relative: bool) -> Array:
+	if height <= 0.0 or gravity >= 0.0:
+		return []
+	var top := maxf(maxf(height + (maxf(rise, 0.0) if relative else 0.0) + 1.0, rise), 1.0)
+	var pull := -gravity
+	var ticks := sqrt(2.0 * top / pull) + sqrt(2.0 * (top - rise) / pull)
+	return [ticks / 60.0, (rise + 0.5 * pull * ticks * ticks) / ticks, pull]
+
+
+## Its height over its start at the share `f` of its time.
+static func flight_height(flight: Array, f: float) -> float:
+	var t := f * float(flight[0]) * 60.0
+	return float(flight[1]) * t - 0.5 * float(flight[2]) * t * t
+
+
 func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> void:
 	var from := walker.position
 	if is_nan(to.x):
@@ -6333,6 +6538,10 @@ func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> vo
 	var speed := maxf(WALK_SPEED * movement_scalar() * maxf(SkillsLib.value_or(g, power, TAG_WALK_SPEED, 1.0), 0.1), 1.0)
 	var seconds := maxf((Vector2(to.x - from.x, to.y - from.y).length() if round_way.is_empty() else walk_map.length_of(round_way)) / speed,
 			SkillsLib.value(g, power, TAG_WALK_DURATION_MIN, 1, []))
+	run["flight"] = flight_of(height, SkillsLib.value(g, power, TAG_TRAJECTORY_GRAVITY, 1, []), to.z - from.z,
+			SkillsLib.value(g, power, TAG_TRAJECTORY_RELATIVE, 1, []) != 0.0)
+	if not (run["flight"] as Array).is_empty():
+		seconds = float(run["flight"][0])  # (a leap takes the time of its arc, however far it goes)
 	seconds = maxf(seconds, 0.05)
 	if not walk_run.is_empty() and power_scripts != null:  # a walk still going: this one takes over
 		power_scripts.call("interrupt", walk_run)
@@ -6384,8 +6593,10 @@ func _walk_move(g: Object, power: String, run: Dictionary, from: Vector3, to: Ve
 			var at: Array = walk_map.along(round_way, f)
 			p = at[0]
 			_turn_to(walker, at[1])
-		if height > 0.0:
-			p.z += height * 4.0 * f * (1.0 - f)  # its arc (ours: a parabola of that height)
+		if not (run.get("flight", []) as Array).is_empty():
+			p.z = from.z + flight_height(run["flight"], f)
+		elif height > 0.0:
+			p.z += height * 4.0 * f * (1.0 - f)  # (no gravity in its data: ours, a parabola of that height)
 		walker.position = p
 		_move_body(walker), 0.0, 1.0, seconds)
 	move.finished.connect(func() -> void:
@@ -8061,6 +8272,10 @@ func _channel_period(g: Object, power: String) -> float:
 	return period if period > 0.0 else 1.0 / maxf(attacks_per_second(), 0.2)
 
 
+const TAG_CLIENT_FACING := 0x50156  # ClientControlsFacing: the hero follows the pointer or the stick all along
+const CHANNEL_TURN := 15.0 / 60.0
+
+
 func _start_channel(slot: int, power: String, key: StringName, target: Node3D = null, at := Vector2.ZERO) -> void:
 	var g := _native_game()
 	var loop := _looped(key)
@@ -8074,6 +8289,7 @@ func _start_channel(slot: int, power: String, key: StringName, target: Node3D = 
 			"share": _skill_share(g, power), "kind": _skill_kind(g, power), "missile": _skill_missile(g, power),
 			"translate": SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0,
 			"speed": speed * maxf(SkillsLib.value(g, power, SkillsLib.TAG_WALK_MULTIPLIER, 1, []), 1.0),
+			"faces": SkillsLib.value(g, power, TAG_CLIENT_FACING, 1, []) > 0.0, "target": target,
 			"fx": effect_groups.call("hero_cast", power, walker) if effect_groups != null else []}
 	blow_skill = power
 	blow_spends = true
@@ -8156,6 +8372,14 @@ func _step_channel(delta: float) -> void:
 		p = walker.position + Vector3(pd.x, pd.y, 0.0) * 10.0 if pd != Vector2.ZERO else Vector3(NAN, 0, 0)
 	if channel.has("toward"):  # a probe's aim
 		p = channel["toward"]
+	if not bool(channel["translate"]) and not bool(channel["faces"]):  # turned to its target now and then only (braki2
+		if _now() >= float(channel.get("turn_at", 0.0)):  # _opis_left_powers 2: no ClientControlsFacing)
+			channel["turn_at"] = _now() + CHANNEL_TURN
+			if not pad_used and is_instance_valid(hovered) and _foe(hovered):  # the one pointed at by now
+				channel["target"] = hovered
+			var foe: Variant = channel.get("target")
+			channel["turned_to"] = (foe as Node3D).position if is_instance_valid(foe) and _foe(foe) and not foe.get_meta("dead", false) else p
+		p = channel["turned_to"]
 	var d := p - walker.position
 	if not is_nan(p.x) and Vector2(d.x, d.y).length() > 1.0:
 		turn_targets.erase(walker)
@@ -9650,7 +9874,14 @@ func _way_shut(w: Dictionary) -> bool:
 	if _behind_closed_passage(w["position"], w.get("ranges", [])) or bool(scripting.call("way_off", w["position"], String(w.get("encounter", "")))):
 		return true
 	var encounter := BossLib.named(_native_game(), String(w.get("encounter", "")))
-	return not encounter.is_empty() and _boss_portal_use(encounter) == "none"
+	if encounter.is_empty():
+		return false
+	# an encounter with no quest range of its own (the followers' stories): its portal opens when a script
+	# operates it, once the follower has told what for
+	if String(encounter["range"]).is_empty() and not adventure_mode and boss_run.is_empty() and not bosses_won.has(String(encounter["name"])) \
+			and not bool(scripting.call("way_operated", w["position"], String(encounter["name"]))):
+		return true
+	return _boss_portal_use(encounter) == "none"
 
 
 ## A way whose opening a closed passage stands in (the blacksmith's cellar door before he opens it, a
@@ -9839,7 +10070,7 @@ var held_weapons: Array = []   # [the weapon's node, in the left hand]
 var weapon_glows: Array = []   # their effect groups' handles
 
 
-func _weapon_effect(item: Dictionary) -> int:
+func _weapon_effect(item: Dictionary, level := false) -> int:
 	var kind := 0
 	var most := -1
 	if loot == null or not item.has("affixes"):
@@ -9850,7 +10081,7 @@ func _weapon_effect(item: Dictionary) -> int:
 		if int(row.get("effect_type", -1)) > 0 and int(row.get("effect_level", -1)) > most:
 			most = int(row["effect_level"])
 			kind = int(row["effect_type"])
-	return kind
+	return maxi(most, 0) if level else kind
 
 
 func _glow_weapons() -> void:
@@ -10769,7 +11000,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	var killing: bool = piece.has_meta("killing")
 	if killing:
 		pass
-	elif by_hero and piece.get_meta("ghostly", false) and damage != INF:  # a ghostly champion: every blow dodged (braki2 355)
+	elif by_hero and damage != INF and (piece.get_meta("ghostly", false) or float(piece.get_meta("dodges_until", -INF)) > _now()):  # a ghostly champion: every blow dodged (braki2 355)
 		float_number(piece, FLOAT_DODGE)
 		return
 	elif _untouchable(piece):  # a script's ActorSetInvulnerable (a boss between phases); burrowed (spell_effects.gd); running home (braki2 353)
@@ -12803,7 +13034,7 @@ func _ragdoll_falls(piece: Node3D, wait := 0.05) -> bool:
 		if player != null:
 			player.stop(true)
 			player.active = false
-		physics.drop_bones(sk, parts, 0.25, Callable(), rd.get("mat", {}), rd["joints"])))
+		physics.drop_bones(sk, parts, 0.25, Callable(), rd.get("mat", {}), rd["joints"], _body_touches.bind(piece))))
 	get_tree().create_timer(maxf(wait, 0.0) + RAGDOLL_LIE).timeout.connect(Alive.then(piece, _settle_dead))
 	return true
 
@@ -12845,7 +13076,8 @@ func _ragdoll_start(sk: Skeleton3D, shaped: Array, player: AnimationPlayer) -> A
 		var v := (pose * (info["centre"] as Vector3) - was * (info["centre"] as Vector3)) * k
 		var spin := Physics._rotation_between(was.basis.orthonormalized(), pose.basis.orthonormalized()) * k
 		parts.append({"bone": b, "centre": info["centre"], "velocity": v, "spin": spin,
-				"low": float(info["half"]) * scale, "reach": float(info["reach"]) * scale, "mass": float(info["mass"])})
+				"low": float(info["half"]) * scale, "reach": float(info["reach"]) * scale, "mass": float(info["mass"]),
+				"material": int(info.get("material", 0))})
 		momentum += v * float(info["mass"])
 		mass += float(info["mass"])
 	if mass > 0.0 and factors.y != 1.0:
@@ -13044,13 +13276,43 @@ func _stand_check(piece: Node3D) -> void:
 ## its body hits the ground (a cultist's body fall and dropped weapon; our reading of the message,
 ## from the events that use it).
 const MESSAGE_BODY_FALL := 25
+const TOUCH_AGAIN := 150  # ms between two of one sound of one body (ours: a contact held is no new one)
+
+
 func _actor_sounds(piece: Node3D, message: int) -> void:
+	var materials := {0: true}
+	for b: Dictionary in _ragdoll_of(piece).get("bones", []):
+		materials[int(b.get("material", 0))] = true
+	_told_sounds(piece, message, func(e: Dictionary) -> bool: return materials.has(int(e.get("material", 0))), 1.0,
+			piece.global_position)
+
+
+func _told_sounds(piece: Node3D, message: int, fits: Callable, impulse: float, at: Vector3) -> void:
 	var g := _native_game()
 	if g == null or sfx == null:
 		return
+	var now := Time.get_ticks_msec()
 	for e: Dictionary in (g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("events", []):
-		if int(e["message"]) == message and int(e["attach"]) == 3 and String(e["file"]).ends_with(".snd"):
-			sfx.call("play_at", String(e["file"]), piece.global_position, 0.0, 1.0, piece)
+		if int(e["message"]) != message or int(e["attach"]) != 3 or not String(e["file"]).ends_with(".snd") or not fits.call(e) \
+				or not EffectGroupsLib.chance_passes(int(e.get("chance_byte", 255))):
+			continue
+		var said: Dictionary = piece.get_meta("touch_said", {})
+		if now - int(said.get(e["file"], -TOUCH_AGAIN)) < TOUCH_AGAIN:
+			continue
+		said[e["file"]] = now
+		piece.set_meta("touch_said", said)
+		sfx.call("play_at", String(e["file"]), at, 0.0, impulse, piece)
+
+
+## A falling body's bone meets the ground (braki2 _opis_left_actors 6): its events of message 25 whose material is
+## that bone's own (0 is a material too: the default) and whose least impulse it reaches (the contact's, a tick's).
+func _body_touches(material: int, impulse: float, at: Vector3, piece: Variant) -> void:  # (may be freed by now)
+	if not is_instance_valid(piece) or not piece.is_inside_tree():
+		return
+	piece.set_meta("touched", true)
+	var where: Vector3 = (piece.get_parent() as Node3D).to_global(at) if physics.space == null else physics.space.to_global(at)
+	_told_sounds(piece, MESSAGE_BODY_FALL, func(e: Dictionary) -> bool:
+		return int(e.get("material", 0)) == material and impulse >= float(e.get("impulse_min", 0.0)), impulse, where)
 
 
 ## A lying body moved down (or up) so its lowest bone is BODY_REST above the ground; then it lives as
@@ -13058,7 +13320,8 @@ func _actor_sounds(piece: Node3D, message: int) -> void:
 func _settle_dead(piece: Node3D) -> void:
 	if not is_instance_valid(piece) or piece.get_meta("falls", false):
 		return
-	_actor_sounds(piece, MESSAGE_BODY_FALL)
+	if not piece.get_meta("touched", false):  # (its ragdoll's bones told theirs as they met the ground)
+		_actor_sounds(piece, MESSAGE_BODY_FALL)
 	var low := _lowest_bone(piece)
 	if absf(low - BODY_REST) > 0.05 and not piece.get_meta("ragdolled", false):  # a ragdoll lies where it fell
 		var settle := create_tween()
@@ -13119,9 +13382,12 @@ func _fade_corpse(piece: Node3D, seconds: float) -> void:
 	if seconds <= 0.0:
 		_corpse_gone(piece)
 		return
+	if piece.has_meta("event_fade_tween") and (piece.get_meta("event_fade_tween") as Tween).is_valid():
+		(piece.get_meta("event_fade_tween") as Tween).kill()
 	var tween := piece.create_tween().set_parallel(true)  # bound to the piece: gone with it
 	for m: Node in piece.find_children("*", "GeometryInstance3D", true, false):
-		tween.tween_property(m, "transparency", 1.0, seconds).from(0.0)
+		if not m.has_meta("own_alpha"):  # (from what an event has left of it)
+			tween.tween_property(m, "transparency", 1.0, seconds).from(1.0 - event_alpha(piece))
 	tween.chain().tween_callback(_corpse_gone.bind(piece))
 
 
@@ -13526,6 +13792,8 @@ func _turn_shown(piece: Node3D, yaw: float) -> void:
 func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, turn := true, falling := false,
 		looped := false) -> float:
 	_wake_stand(g, piece)
+	if piece.has_meta("rest_due"):
+		piece.remove_meta("rest_due")  # (it does something else since)
 	var ani := _act_animation(g, piece, tag)
 	var anim := _bound_animation(g, piece, piece.get_meta("app"), ani) if not ani.is_empty() else null
 	if anim == null or anim.length < 0.0:
@@ -14559,6 +14827,7 @@ func _gain_xp(g: Object, amount: int) -> void:
 					"{s1}", str(paragon.level(hero_hardcore())))):
 				_status("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
 			_level_up_effect(true)
+			scripting.call("player_event", scripting.EV_GAINED_LEVEL)
 			paragon_changed()
 		_show_progress()
 		return
@@ -14592,6 +14861,7 @@ func _gain_xp(g: Object, amount: int) -> void:
 			extra.clear()
 		if paragon_line:
 			extra.append("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
+		scripting.call("player_event", scripting.EV_GAINED_LEVEL)
 		_level_up_line(before, extra)  # one line: the level, what it raised, the skills it unlocked
 		_viewer_status("level %d: %s" % [hero_level, ", ".join(["strength %d" % int(hero_stats.get("strength", 0)),
 				"dexterity %d" % int(hero_stats.get("dexterity", 0)), "intelligence %d" % int(hero_stats.get("intelligence", 0)),
@@ -15433,6 +15703,8 @@ func _take(piece: Node3D, auto := false) -> void:
 			sfx.call("play_at", take_sound, piece.global_position)
 		if quests != null and d["item"] is Dictionary and not String(d["item"].get("name", "")).is_empty():
 			quests.call("happened", "item", String(d["item"]["name"]))  # objective 1, Possess Item (by GBID)
+		if scripting != null and d["item"] is Dictionary:
+			scripting.call("item_taken", int(d["item"].get("gbid", -1)))
 		if power_scripts != null:  # the script buffs' OnItemPickupEffect
 			power_scripts.call("picked_up", d["item"])
 	_drop_gone(piece)
@@ -15863,7 +16135,6 @@ func _play_hero(hero: Dictionary) -> void:
 		quests.call("restore", current_hero["quests"], current_hero.get("flags", []), new_game)
 		if new_game:
 			_unwon_fights_afresh(g)
-			_step_waypoints(g)
 		if not current_hero.has("crafters") and not adventure_mode:
 			current_hero["crafters"] = _crafters_from_story()  # a hero saved before the key: by its story
 		for e: String in quests.call("act_ends_waiting"):  # a hero saved after Diablo's death: sent now
@@ -15882,11 +16153,13 @@ func _play_hero(hero: Dictionary) -> void:
 	# (the game gone on with: whoever walked beside the hero as it was left does so again; ours)
 	var come: Array = scripting.call("companions_arrive", script_entries, current_hero.get("companions", []),
 			arrival_by_way or not arrival_waypoint.is_empty() or new_game, String(current_hero.get("world", "")))
+	_act_waypoints(_native_game())
 	scripting.call("world_ready", script_entries)
 	show_workshops()
 	_begin_rules()
 	scripting.call("companions_follow", come)
 	scripting.call("scenes_resume", current_hero.get("scenes_away", []))
+	scripting.call("entered_game")
 	quests.call("happened", "world", String(current_hero.get("world", "")))  # objective 6, Enter World
 	_act_left_behind()
 	if current_hero.has("act_change_due"):  # an act change still due: its object, else at once (ours)
@@ -17171,21 +17444,20 @@ func _reach_waypoints(at: Vector3) -> void:
 			_save_hero()
 
 
-## A game begun at a story step has that step's waypoints open (its snoWaypointLevelAreas; ours: not as the
-## step comes in play, some of them are of places it only leads to).
-func _step_waypoints(g: Object) -> void:
+## The waypoints the story itself opens (braki2 _opis_left_powers 10): those of the hero's act whose entry in the act's
+## record names a quest range, once it holds; looked at as a world is come to (a game begun or resumed, an act
+## changed) and at every step of a main quest. (A step's own waypoint areas only mark the map.) Not in Adventure Mode.
+func _act_waypoints(g: Object) -> void:
 	if adventure_mode or waypoint_panel == null:
 		return
 	if (waypoint_panel.get("places") as Array).is_empty():
 		waypoint_panel.set("places", waypoint_panel.call("read_places", g))
-	for quest: String in quests.get("act_of"):
-		var step := int((quests.get("state") as Dictionary).get(quest, -1))
-		if step < 0:
-			continue
-		for path: String in (quests.call("step_info", quest, step) as Dictionary).get("waypoint_areas", []):
-			for p: Dictionary in waypoint_panel.get("places"):
-				if String(p["area"]).to_lower() == path.to_lower() and not reached_waypoints.has(p["area"]):
-					reached_waypoints.append(p["area"])
+	var act := _hero_act()
+	for p: Dictionary in waypoint_panel.get("places"):
+		var held := String(p.get("range", ""))
+		if int(p["act"]) == act and not held.is_empty() and not reached_waypoints.has(p["area"]) \
+				and _range_holds("QuestRange\\" + held + ".qsr"):
+			reached_waypoints.push_front(p["area"])  # (before those walked to: the last of these is where he rises)
 
 
 ## The level area of the waypoint the hero stands nearest to in this world ("" far from any).
@@ -17273,6 +17545,7 @@ const TAG_PORTAL_TAKEN_ANIM := 0x80e00  # marker tag Portal Taken Anim Tag (d3sn
 var arrive_tag := 0                 # that anim tag, played on the hero once the world is shown
 var ways_armed := true              # false after arriving, until the hero steps away from every way
 var world_builds := {}              # world -> whether it has scenes to build (generated worlds have none)
+const WORLD_ITSELF := 1  # World To Choose (0x80a01): a portal to another place of the world it stands in (the Templar's cellar)
 const WAY_REACH := 6.0              # how near the hero must come to a way to take it
 
 
@@ -19220,14 +19493,19 @@ func _take_way(way: Dictionary) -> void:
 	if use == "start" and bool(encounter["show_ui"]) and not way.has("agreed") and not world.is_empty() and _boss_ask(encounter, way):
 		return
 	if world == String(current_hero.get("world", "")):  # another place of the same world
-		for m: Dictionary in start_points:
-			if int(m.get("dest_entrance", -2)) == int(way["entrance"]):
-				walker.position = walk_map.centre_of(walk_map.nearest_walkable(m["position"], 60))
-				scripting.call("hero_placed")
-				walk_path = PackedVector3Array()
-				ways_armed = false
-				scripting.call("warp_done")
-				return
+		var here := start_points.filter(func(m: Dictionary) -> bool: return int(m.get("dest_entrance", -2)) == int(way["entrance"]))
+		if here.is_empty() and not String(way.get("to_area", "")).is_empty():  # none bears its number: the first of its area
+			here = start_points.filter(func(m: Dictionary) -> bool:
+				return area_at(m["position"]).nocasecmp_to(String(way["to_area"])) == 0 and area_at(way["position"]).nocasecmp_to(String(way["to_area"])) != 0)
+		scripting.call("warp_done")
+		if here.is_empty():
+			push_warning("no start of this world bears the entrance %d of its own portal" % int(way["entrance"]))
+			return
+		walker.position = walk_map.centre_of(walk_map.nearest_walkable((here[0] as Dictionary)["position"], 60))
+		scripting.call("hero_placed")
+		walk_path = PackedVector3Array()
+		ways_armed = false
+		return
 	if world.is_empty():
 		scripting.call("warp_done")
 		_status("this way leads to %s, laid out by the game at play: not built yet" %
@@ -20195,6 +20473,8 @@ func _hire_by(piece: Node3D) -> bool:
 		return true
 	if piece == follower_piece or (who == follower_kind and not follower_kind.is_empty()):
 		_status("%s: %s" % [_follower_name(follower_kind), _word("Dismiss")])
+		if is_instance_valid(follower_piece):
+			scripting.call("follower_told", follower_piece, false)
 		follower_kind = ""
 		if is_instance_valid(follower_piece):
 			_gone_follower()
@@ -20207,6 +20487,8 @@ func _hire_by(piece: Node3D) -> bool:
 		_status(_word("You cannot hire a follower right now."))
 		return true
 	if is_instance_valid(follower_piece):
+		scripting.call("follower_told", follower_piece, false)
+	if is_instance_valid(follower_piece):  # (a script may have taken it)
 		_gone_follower()
 	follower_kind = who
 	_status("%s: %s" % [_follower_name(who), _word("Hire")])
@@ -20293,6 +20575,7 @@ func _follower_name(kind: String) -> String:
 
 func _gone_follower() -> void:
 	_end_follower_passives()
+	scripting.call("let_go", follower_piece)
 	_take_out_piece(follower_piece)
 	follower_piece = null
 
@@ -20346,6 +20629,7 @@ func _keep_follower() -> void:
 		follower_piece.set_meta("hireling", follower_kind)
 		_dress_follower()
 		_follower_learns()
+		scripting.call("follower_told", follower_piece, true)
 	else:
 		follower_kind = ""  # its actor is missing: no follower
 
@@ -24281,6 +24565,7 @@ func _quest_step_entered(quest: String, step: int, old: int) -> void:
 		notices.add_quest(UiDialogLib.text_of_key("General:" + String(QUEST_NEWS[kind][0])), _quest_named(quest), says)
 	if kind != QUEST_MAIN:
 		return
+	_act_waypoints.call_deferred(_native_game())
 	var flags := int((quests.call("step_info", quest, step) as Dictionary).get("flags", 0))
 	if old < 0 or (flags & STEP_SELECTABLE_FLAG) != 0:
 		current_hero["quest_difficulty"] = difficulty
@@ -25856,7 +26141,7 @@ func fade_shown(piece: Node3D, on: bool) -> void:
 		piece.visible = true
 	var tween := piece.create_tween().set_parallel(true)  # bound to the piece: gone with it
 	for m: Node in meshes:
-		tween.tween_property(m, "transparency", 0.0 if on else 1.0, FADE_TIME)
+		tween.tween_property(m, "transparency", 1.0 - event_alpha(piece) if on else 1.0, FADE_TIME)
 	tween.chain().tween_callback(Alive.then(piece, func(piece: Node3D) -> void:
 		if not is_instance_valid(piece):
 			return
@@ -25864,7 +26149,7 @@ func fade_shown(piece: Node3D, on: bool) -> void:
 			piece.visible = false
 		for m: Variant in meshes:
 			if is_instance_valid(m):
-				(m as GeometryInstance3D).transparency = 0.0))
+				(m as GeometryInstance3D).transparency = 1.0 - event_alpha(piece)))
 	piece.set_meta("fade_tween", tween)
 
 
@@ -26525,7 +26810,11 @@ func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float,
 	if w["repath"] <= 0.0:
 		w["repath"] = 0.5
 		var foe := _enemy(piece)  # the hero or another enemy (_choose_enemy)
-		var path := walk_map.find_path(piece.position, _flank_goal(w, piece, style, foe.position)) if walk_map != null else PackedVector3Array()
+		var goal: Vector3 = _flank_goal(w, piece, style, foe.position)
+		var path := walk_map.find_path(piece.position, goal) if walk_map != null else PackedVector3Array()
+		# the way ends short of the square it was to lead to: what it may break stands in it (_breaks_way)
+		w["cut_off"] = path.is_empty() or walk_map != null and _flat_distance(path[path.size() - 1],
+				walk_map.centre_of(walk_map.nearest_walkable(goal))) > float(walk_map.square) * 2.0
 		if path.size() > 0:
 			path.remove_at(0)
 		if path.is_empty() and _flat_distance(piece.position, foe.position) <= CHASE_STRAIGHT and (foe != walker or _in_sight(piece)):
@@ -26533,6 +26822,9 @@ func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float,
 			# steps straight at the hero, so a monster near the hero never stands out of its reach
 			path = PackedVector3Array([foe.position])
 		w["path"] = path
+	if (bool(w.get("cut_off", false)) or _now() < float(w.get("breaking_until", -INF))) \
+			and _breaks_way(w, piece, _enemy(piece).position):
+		return
 	if (w["path"] as PackedVector3Array).is_empty():
 		return
 	if gait == &"stop":
@@ -26552,8 +26844,8 @@ func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float,
 ## FlankMaxDistance 0x70; SpeedScalar 0x88. A monster file holds one style row id per AI state (8,
 ## record +0x3F4, file 0x404); its brain's state picks it (a brainless monster: the aggressive slot while
 ## it hunts, else the idle one). Not read: ZigZag (0x2C, 0x74..0x84) and WalkBlock / StopBlock (0x20,
-## 0x24, 0x4C..0x60), whose behaviour is not described, Accel (0x8C), snoPowerToBreakObjects (0x90:
-## the engine's monsters do not attack barricades), an AI state's own override.
+## 0x24, 0x4C..0x60), whose behaviour is not described, Accel (0x8C), an AI state's own
+## override. snoPowerToBreakObjects (0x90): _breaks_way.
 const MOVEMENT_STYLES := "GameBalance\\MovementStyles.gam"
 const STYLE_SLOT := 0xA8
 const STYLE_ROW := 152
@@ -26590,7 +26882,15 @@ func _load_movement_styles() -> void:
 				"stop_timer": b.decode_float(r + 0x40), "stop_delta": b.decode_float(r + 0x44),
 				"switch_chance": b.decode_float(r + 0x48), "flank_angle": b.decode_float(r + 0x64),
 				"flank_delta": b.decode_float(r + 0x68), "flank_peak": b.decode_float(r + 0x6C),
-				"flank_max": b.decode_float(r + 0x70), "speed_scalar": b.decode_float(r + 0x88)}
+				"flank_max": b.decode_float(r + 0x70), "speed_scalar": b.decode_float(r + 0x88),
+				"break_power": _power_file(b.decode_s32(r + 0x90))}
+
+
+## A power's file by its number, "" for none.
+func _power_file(handle: int) -> String:
+	var g := _native_game()
+	var its := String(g.call("sno_name", 29, handle)) if g != null and handle > 0 else ""
+	return "Power\\%s.pow" % its if not its.is_empty() else ""
 
 
 ## A monster's movement style in its current AI state, {} for none. Not read: a brain entry's own style
@@ -27131,10 +27431,11 @@ func _guard_arrow(guard: Node3D, foe: Node3D, fake: bool) -> void:
 		arrow.basis = Basis(dir, side, dir.cross(side))
 	var fly := create_tween()
 	fly.tween_property(arrow, "position", to, clampf(from.distance_to(to) / 120.0, 0.1, 0.6))
-	fly.tween_callback(func() -> void:
-		arrow.queue_free()
-		if not fake and is_instance_valid(foe) and _foe(foe):
-			_wound_foe(foe, _life_top(foe) * GUARD_DAMAGE_SHARE))
+	fly.tween_callback(arrow.queue_free)
+	if not fake:
+		fly.tween_callback(Alive.then(foe, func(foe: Node3D) -> void:
+			if _foe(foe):
+				_wound_foe(foe, _life_top(foe) * GUARD_DAMAGE_SHARE)))
 
 
 ## A friend's hit (an archer's arrow, Rumford's sword): it hurts and the foe flinches, but never kills:
@@ -27507,6 +27808,60 @@ func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float
 	w["path"] = path
 	if path.is_empty():
 		_play_blended(player, &"idle", BLEND_TIME, false)
+
+
+## What a walking monster meets on its way and may break, broken (braki2 _opis_left_actors 1A): its movement style
+## names a power for it (skeletons, the unburied, sandlings: the plain swing that does nothing but that), and the
+## thing stands across the straight way to its goal with at most BREAK_NEAR units free before it. It stops, uses the
+## power at once, without a warm-up, and goes on as it was; met again, again. Ours: how often it looks (our paths
+## lead round what blocks; the game's steering runs into it), and that the thing breaks at the swing's contact.
+const BREAK_NEAR := 10.0
+const BREAK_LOOK := 0.25
+const BREAK_LOOK_FAR := 40.0  # a thing whose middle is farther is not looked at (ours: none is so big)
+
+
+func _breaks_way(w: Dictionary, piece: Node3D, goal: Vector3) -> bool:
+	var now := _now()
+	if now < float(w.get("breaking_until", -INF)):
+		return true
+	if now < float(w.get("break_look", 0.0)) or piece.has_meta("go_to"):
+		return false
+	w["break_look"] = now + BREAK_LOOK * randf_range(0.8, 1.2)
+	var power := String(_movement_style(w, piece).get("break_power", ""))
+	var g := _native_game()
+	if power.is_empty() or g == null or not _foe(piece):
+		return false
+	var way := Vector2(goal.x - piece.position.x, goal.y - piece.position.y)
+	if way.length() < 0.01:
+		return false
+	way = way.normalized()
+	var thing: Node3D = null
+	var nearest := BREAK_NEAR + BODY_RADIUS
+	for b: Dictionary in blockers:
+		var one: Variant = b["piece"]
+		if not is_instance_valid(one) or not bool(b.get("on", false)) \
+				or (one as Node3D).position.distance_squared_to(piece.position) > BREAK_LOOK_FAR * BREAK_LOOK_FAR or _other_level((one as Node3D).position, piece.position) \
+				or not _breakable(one):
+			continue
+		var at := _thing_nearest(one, piece.position)
+		var to := Vector2(at.x - piece.position.x, at.y - piece.position.y)
+		var ahead := to.dot(way)
+		if ahead >= 0.0 and ahead < nearest and ahead <= Vector2(goal.x - piece.position.x, goal.y - piece.position.y).length() \
+				and absf(to.cross(way)) <= BODY_RADIUS \
+				and (walk_map == null or float(walk_map.missile_reach(piece.position, at, false)) >= to.length() - 1.0):  # no wall between
+			nearest = ahead
+			thing = one
+	if thing == null:
+		return false
+	var at := _thing_nearest(thing, piece.position)
+	_turn_to(piece, atan2(at.y - piece.position.y, at.x - piece.position.x))
+	w["path"] = PackedVector3Array()
+	var length := maxf(_power_act(g, piece, power, TAG_ATTACK), 0.0)
+	w["breaking_until"] = now + length
+	get_tree().create_timer(_contact_of(piece, length) if length > 0.0 else 0.0).timeout.connect(func() -> void:
+		if is_instance_valid(piece) and is_instance_valid(thing) and not piece.get_meta("dead", false) and _breakable(thing):
+			_break_thing(g, thing, false))
+	return true
 
 
 ## Whether the hero is on a foe's target list (its .mon awareness block, d3sno monster +0x24..+0x37):
@@ -27998,6 +28353,7 @@ func _follower_falls() -> void:
 	if not is_instance_valid(piece):
 		return
 	piece.set_meta("dead", true)
+	scripting.call("let_go", piece)
 	for w: Dictionary in wanderers.duplicate():
 		if w["piece"] == piece:
 			wanderers.erase(w)
@@ -28690,6 +29046,9 @@ func _interrupt_swing(piece: Node3D) -> void:
 ## strikes the hero only when it touches it (MISSILE_RADIUS plus the hero's size; a lobbed one only
 ## where it comes down); a wall ends it. A hero who stepped aside is missed. A power with no
 ## projectile actor (a spell cast straight on the hero) lands at once within `reach`, as a blow.
+const TAG_JITTER := 0x50DBC  # Projectile Jitter: the whole angle, in degrees, its aim is off by
+
+
 func _monster_shot(piece: Node3D, power: String, reach := RANGED_REACH) -> void:
 	if hero_dead or not is_instance_valid(piece) or piece.get_meta("dead", false) or walker == null:
 		return
@@ -28705,6 +29064,9 @@ func _monster_shot(piece: Node3D, power: String, reach := RANGED_REACH) -> void:
 		aim = Vector2(piece.basis.x.x, piece.basis.x.y)
 	var lobbed := g != null and not power.is_empty() and SkillsLib.value_or(g, power, TAG_IS_LOBBED, 0.0) > 0.0
 	var flight: float = minf(aim.length(), MISSILE_RANGE) if lobbed else MISSILE_RANGE
+	var stray := SkillsLib.value_or(g, power, TAG_JITTER, 0.0) if g != null and not power.is_empty() else 0.0
+	if stray > 0.0:
+		aim = aim.rotated(deg_to_rad(randf_range(-0.5, 0.5) * stray))
 	var way := Vector3(aim.normalized().x, aim.normalized().y, 0.0)
 	var far := flight
 	if walk_map != null:
@@ -32788,8 +33150,10 @@ func _shatter(g: Object, piece: Node3D, as_it_stands := false, throw := true, la
 				part["low"] = float(info["half"]) * scale
 				part["reach"] = float(info["reach"]) * scale
 				part["mass"] = float(info["mass"])
+				part["material"] = int(info.get("material", 0))
 			parts.append(part)
-		physics.drop_bones(sk, parts, 0.25, landed, rd.get("mat", {}), rd.get("joints", []) if not shaped.is_empty() else [])))
+		physics.drop_bones(sk, parts, 0.25, landed, rd.get("mat", {}), rd.get("joints", []) if not shaped.is_empty() else [],
+				_body_touches.bind(piece))))
 	return true
 
 
@@ -32887,7 +33251,7 @@ static func _read_ragdoll(g: Object, actor: String) -> Dictionary:
 				speeds += float(sh["velocity"])
 			bones.append({"piece": true, "centre": centre, "half": half, "reach": reach,
 					"velocity": speeds / float((bd["shapes"] as Array).size()),
-					"mass": maxf(volume * float(best["density"]), 0.0001)})
+					"mass": maxf(volume * float(best["density"]), 0.0001), "material": int(best.get("material", 0))})
 		if bones.any(func(b: Dictionary) -> bool: return b["piece"]):
 			out["bones"] = bones
 			# whether its Appearance lets it ragdoll (braki 69: structure flag 2; the reader names bit 1
@@ -33081,6 +33445,9 @@ func _on_act_finished(anim_name: StringName, piece: Node3D) -> void:
 		return
 	if piece.get_meta("serving", false) and _act_once(_native_game(), piece, TAG_SELLING_IDLE, false, 0.15, false) >= 0.0:
 		return  # serving the hero: back to Selling Idle, again and again while the window is open
+	if piece.has_meta("leap_under_way") and (piece.get_meta("leap_under_way")[0] as Tween).is_running():
+		piece.set_meta("rest_due", true)  # still in the air: as it ends, till it lands (spell_effects.gd)
+		return
 	_rest(piece)
 
 
@@ -33289,6 +33656,8 @@ func _fill_piece(g: Object, e: Array) -> void:
 		copy.remove_child(c)
 		piece.add_child(c)
 	copy.free()
+	if event_alpha(piece) < 1.0:
+		_draw_alpha(piece)
 	if bool(piece.get_meta("creature", false)):
 		_move_body(piece)
 	if e[3] != null:
@@ -33538,6 +33907,9 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		look = int(slot_looks.get(int(body.get("slot", 0)), whole)) if body.get("is_slot", false) else whole
 		if not String(part.get("surface", "")).is_empty():
 			mi.set_meta("surface", part["surface"])  # what is walked on it (surface_at)
+		if int(part.get("fade_group", -1)) >= 0:  # how it goes when it hides the hero (_fade_between)
+			mi.set_meta("fade", [int(part["fade_group"]), clampf(float(part["fade_alpha"]), 0.0, 1.0),
+					bool(part["fade_child"]), bool(part["fade_coarse"])])
 		var diffuse: PackedStringArray = part.get("diffuse", PackedStringArray())
 		if not mi.visible or look >= diffuse.size() or mi.mesh == null:
 			continue
@@ -33795,25 +34167,34 @@ var through: Array[ShaderMaterial] = []
 var through_parts: Array[MeshInstance3D] = []  # the part each draws over
 
 
-## The location's parts between the camera and the ground about the hero fade out, so a wall, an
-## arch or a pillar on the camera's side does not hide where it walks (ours). A part is between when
-## its bounds cut a line from the camera to the hero's chest or to the ground around it, and it does
-## not hold that point itself (the floor under it), and it stands upright (a wall, an arch, a pillar:
-## its height at least half its narrowest side, so ground on a slope does not) or lies wholly above
-## the hero's head (a roof, an overhang); it fades in steps.
-const FADE_EVERY := 0.1
-const FADE_TO := 0.75           # the transparency of a part in the way
-const FADE_STEP := 0.25         # per check
-const FADE_NEAR := 140.0        # parts whose bounds lie farther than this from the hero are not tested
-const FADE_RINGS := [12.0, 30.0]  # the ground around the hero: two rings of eight points
-const FADE_UPRIGHT := 0.5       # only upright parts fade (walls, arches, pillars): height to narrowest side
-const FADE_ABOVE := 6.0         # or parts whose bottom is this far above the hero's feet (roofs, overhangs)
+## The location's parts that hide the hero fade out as their makers grouped them (braki2 412: SubObject nFadeGroup and
+## flFadeAlpha): a narrow view from the hero's middle to the camera (FADE_VIEW) is tested against their vertices (their
+## bounds where so marked): one of group 0 goes alone, one of 1 to 127 takes its whole group with it, in all scenes; one of
+## 1000 by its side of the hero; -1 stays. The answer holds FADE_EVERY; the alpha moves at FADE_SPEED a second to 0 or
+## the part's floor. The actors whose marker names a group (tag 0x80207) go with it. Ours: a part of no group that holds
+## the hero or a townsman near in its bounds and hides him still thins (_fade_by_rays: a cellar's rock cap), and one's
+## vertices are read a part a look.
+const FADE_EVERY := 0.3
+const FADE_SPEED := 4.0
+const FADE_VIEW := Vector2(0.36397 * 0.75, 0.36397)  # the tangents of half its 40 degrees, 0.75 as wide
+const FADE_VIEW_NEAR := 0.1
+const FADE_VIEW_FAR := 100.0
+const FADE_BY_SIDE := 1000
+const TAG_MARKER_FADE_GROUP := 0x80207
+var keep_left := 0.0
+const FADE_TO := 0.75           # the transparency of a part of no group in the way (ours)
 var fade_left := 0.0
 var fade_parts: Array[MeshInstance3D] = []
 var fade_boxes: Array[AABB] = []
 var fade_cells := {}  # Vector2i (global x and z, FADE_CELL units) -> the parts whose bounds reach in
 const FADE_CELL := 32.0
 var faded := {}  # MeshInstance3D -> its transparency now
+var fade_goal := {}  # MeshInstance3D -> the transparency it goes to (none: 0)
+var fade_groups := {}  # group (1 to 127) -> its parts
+var fade_sides: Array[MeshInstance3D] = []  # those of FADE_BY_SIDE
+var fade_tied := {}  # group -> the actors tied to it
+var fade_alphas := {}  # group -> the alpha its actors show
+var fade_points := {}  # Mesh -> its vertices
 ## A part whose bounds hold the hero or a townsman near (a cellar's rock, a whole scene's dirt cap)
 ## is tested by its triangles: a ray from the camera to each, on a layer of their own (ours).
 const FADE_LAYER := 1 << 18
@@ -33864,7 +34245,7 @@ func _fade_by_rays(eye: Vector3, targets: Array[Vector3], holding: Array[MeshIns
 			var body: Object = hit["collider"]
 			if is_instance_valid(body) and body.has_meta("fade_part"):
 				var part: Variant = body.get_meta("fade_part")  # not one of a world just left (freed)
-				if is_instance_valid(part) and fade_bodies.has(part):
+				if is_instance_valid(part) and holding.has(part):
 					want[part] = true
 			skip.append(hit["rid"])
 
@@ -33876,98 +34257,197 @@ static func _is_foliage(mi: MeshInstance3D) -> bool:
 	return String(mi.get_meta("shader", "")).to_lower().begins_with("scene_foliage")
 
 
-## A part laid as layered ground (shader maps named *_layer*: the scene's floor and its banks).
-static func _is_terrain(mi: MeshInstance3D) -> bool:
-	return String(mi.get_meta("shader", "")).to_lower().contains("_layer")
+func _fade_all_back() -> void:
+	for mi: Variant in faded.keys():
+		if is_instance_valid(mi):
+			(mi as MeshInstance3D).transparency = 0.0
+	faded.clear()
+	fade_goal.clear()
+	fade_gone.clear()
+
+
+## The world's parts, once they stand in the tree: their bounds, the cells they reach in, their groups.
+func _fade_sort() -> void:
+	fade_boxes.clear()
+	fade_cells.clear()
+	fade_groups.clear()
+	fade_sides.clear()
+	for mi in fade_parts:
+		var box := mi.global_transform * mi.get_aabb() if is_instance_valid(mi) and mi.is_inside_tree() else AABB()
+		if box.size != Vector3.ZERO:  # in each cell (global x and z) its bounds cover
+			for z in range(floori(box.position.z / FADE_CELL), floori(box.end.z / FADE_CELL) + 1):
+				for x in range(floori(box.position.x / FADE_CELL), floori(box.end.x / FADE_CELL) + 1):
+					if not fade_cells.has(Vector2i(x, z)):
+						fade_cells[Vector2i(x, z)] = PackedInt32Array()
+					fade_cells[Vector2i(x, z)].append(fade_boxes.size())
+			var group := _fade_group(mi)
+			if group == FADE_BY_SIDE:
+				fade_sides.append(mi)
+			elif group > 0:
+				(fade_groups.get_or_add(group, []) as Array).append(mi)
+		fade_boxes.append(box)
+
+
+static func _fade_group(mi: MeshInstance3D) -> int:
+	return int(mi.get_meta("fade", [-1])[0])
+
+
+## A mesh's vertices; null when they are not read yet and `budget` (how many may be, a look) is spent.
+func _fade_vertices(mesh: Mesh, budget: Array) -> Variant:
+	if not fade_points.has(mesh):
+		if int(budget[0]) <= 0:
+			return null
+		budget[0] = int(budget[0]) - 1
+		var points := PackedVector3Array()
+		for i in mesh.get_surface_count():
+			points.append_array(mesh.surface_get_arrays(i)[Mesh.ARRAY_VERTEX])
+		fade_points[mesh] = points
+	return fade_points[mesh]
 
 
 func _fade_between() -> void:
 	if walker == null or not is_instance_valid(walker) or not walker.is_inside_tree() or camera == null \
 			or current_hero.is_empty() or fade_parts.is_empty():
-		for mi: Variant in faded.keys():
-			if is_instance_valid(mi):
-				(mi as MeshInstance3D).transparency = 0.0
-		faded.clear()
+		_fade_all_back()
 		return
 	if fade_boxes.size() != fade_parts.size():
-		fade_boxes.clear()
-		fade_cells.clear()
-		for mi in fade_parts:
-			var box := mi.global_transform * mi.get_aabb() if is_instance_valid(mi) and mi.is_inside_tree() else AABB()
-			if box.size != Vector3.ZERO:  # in each cell (global x and z) its bounds cover
-				for z in range(floori(box.position.z / FADE_CELL), floori(box.end.z / FADE_CELL) + 1):
-					for x in range(floori(box.position.x / FADE_CELL), floori(box.end.x / FADE_CELL) + 1):
-						if not fade_cells.has(Vector2i(x, z)):
-							fade_cells[Vector2i(x, z)] = PackedInt32Array()
-						fade_cells[Vector2i(x, z)].append(fade_boxes.size())
-			fade_boxes.append(box)
+		_fade_sort()
 	var eye := camera.global_position
 	# the point the camera looks at, the middle of the screen: the hero while it follows him, what a
 	# script turns it to otherwise (a scene's speaker, a boss coming); ours, the game's .obs files set
 	# only the camera's distance and angles
 	var at := camera.target
-	var points: Array[Vector3] = [at + Vector3(0, 5, 0)]
-	for r: float in FADE_RINGS:
-		for k in 8:
-			var a := TAU * k / 8.0
-			points.append(at + Vector3(cos(a) * r, 2.0, sin(a) * r))
-	var want := {}
-	var targets: Array[Vector3] = [points[0]]  # the middle, and the townsfolk near it (one to talk to)
+	var middle := at + Vector3(0, 5, 0)
+	var targets: Array[Vector3] = [middle]  # the middle, and the townsfolk near it (one to talk to)
 	for piece: Variant in _actors_near(at, FADE_TALKERS):  # (untyped: a piece freed since is skipped)
 		if targets.size() > 6:
 			break
 		if is_instance_valid(piece) and (piece as Node3D).global_position.distance_squared_to(at) < FADE_TALKERS * FADE_TALKERS \
 				and piece.is_visible_in_tree() and _talker(piece):
 			targets.append((piece as Node3D).global_position + Vector3(0, 5, 0))
-	var holding: Array[MeshInstance3D] = []
-	# only the parts in the cells under the camera, the points and the targets: one that hides a point
-	# or holds a target overlaps them (a bog's thousands of parts were each tested ten times a second)
-	var area := AABB(eye, Vector3.ZERO)
-	for p: Vector3 in points + targets:
+	if eye.distance_squared_to(middle) < 1.0:
+		return
+	var view := Transform3D(Basis(), middle).looking_at(eye, Vector3.UP).affine_inverse()
+	# what the view covers, to look at no more than the parts it may meet
+	var far := middle + (eye - middle).normalized() * FADE_VIEW_FAR
+	var covered := AABB(middle, Vector3.ZERO).merge(AABB(far, Vector3.ZERO).grow(FADE_VIEW_FAR * FADE_VIEW.y))
+	var area := covered
+	for p: Vector3 in targets + [eye]:
 		area = area.expand(p)
 	var tried := {}
 	for z in range(floori((area.position.z - 1.0) / FADE_CELL), floori((area.end.z + 1.0) / FADE_CELL) + 1):
 		for x in range(floori((area.position.x - 1.0) / FADE_CELL), floori((area.end.x + 1.0) / FADE_CELL) + 1):
 			for i: int in fade_cells.get(Vector2i(x, z), PackedInt32Array()):
 				tried[i] = true
-	var order: Array = tried.keys()
-	order.sort()
-	for i: int in order:
+	var holding: Array[MeshInstance3D] = []
+	var gone := {}  # the groups in the way
+	var goal := {}
+	var budget := [1]
+	for i: int in tried:
 		var b: AABB = fade_boxes[i]
-		if b.size == Vector3.ZERO or not is_instance_valid(fade_parts[i]):
+		var mi: Variant = fade_parts[i]
+		if b.size == Vector3.ZERO or not is_instance_valid(mi) or not (mi as MeshInstance3D).is_visible_in_tree():
 			continue
-		var c := b.get_center()
-		if Vector2(c.x - at.x, c.z - at.z).length() - Vector2(b.size.x, b.size.z).length() * 0.5 > FADE_NEAR:
+		var how: Array = mi.get_meta("fade", [-1, 0.0, false, false])
+		var group := int(how[0])
+		if group < 0:
+			var wide := b.grow(0.5)
+			if b.end.y >= at.y + 4.0 and targets.any(func(t: Vector3) -> bool: return wide.has_point(t)):
+				holding.append(mi)
 			continue
-		if b.end.y < at.y + 4.0:  # floors and low things hide nothing
+		if group == FADE_BY_SIDE or bool(how[2]) or gone.has(group) and group > 0 or not covered.intersects(b):
 			continue
-		var wide := b.grow(0.5)
-		for t: Vector3 in targets:
-			if wide.has_point(t):
-				holding.append(fade_parts[i])
-				break
-		if b.size.y < FADE_UPRIGHT * minf(b.size.x, b.size.z) and b.position.y < at.y + FADE_ABOVE:
-			continue  # ground, a slope, a bush: lies flat (a roof or an overhang, wholly above the hero, fades)
-		if _is_terrain(fade_parts[i]) and b.position.y < at.y + FADE_ABOVE:
-			continue  # a layered ground down a steep bank (the Highlands' river) is no wall: faded, the void showed
-		for p: Vector3 in points:
-			if not b.grow(0.5).has_point(p) and b.intersects_segment(eye, p) != null:
-				want[fade_parts[i]] = true
-				break
+		var points: Variant = _corners(b) if bool(how[3]) else _fade_vertices((mi as MeshInstance3D).mesh, budget)
+		if points == null:
+			fade_left = minf(fade_left, 0.05)  # (the next one's soon)
+			continue
+		if bool(ClassDB.class_call_static(&"D3Game", &"box_in_view" if bool(how[3]) else &"any_in_view", points, view if bool(how[3]) else view * (mi as MeshInstance3D).global_transform,
+				FADE_VIEW.x, FADE_VIEW.y, FADE_VIEW_NEAR, FADE_VIEW_FAR)):
+			if group == 0:
+				goal[mi] = 1.0 - float(how[1])
+			else:
+				gone[group] = true
+	for group: int in fade_tied:  # an actor tied to a group hides him: its group goes as well
+		if not gone.has(group) and (fade_tied[group] as Array).any(func(piece: Variant) -> bool:
+				return is_instance_valid(piece) and (piece as Node3D).is_visible_in_tree() \
+						and (piece as Node3D).global_position.distance_squared_to(middle) < FADE_TIED_FAR * FADE_TIED_FAR and _in_fade_view(piece, view)):
+			gone[group] = true
+	for group: int in gone:
+		for mi: Variant in fade_groups.get(group, []):
+			if is_instance_valid(mi):
+				goal[mi] = 1.0 - float((mi as MeshInstance3D).get_meta("fade")[1])
+	for mi: Variant in fade_sides:
+		if is_instance_valid(mi) and (mi as MeshInstance3D).is_inside_tree():
+			var c: Vector3 = ((mi as MeshInstance3D).global_transform * (mi as MeshInstance3D).get_aabb()).get_center() - middle
+			var side := Vector2(c.x, -c.z).normalized().dot(Vector2(1, 1).normalized())  # (the game's x and y)
+			if side > 0.5:
+				goal[mi] = minf(side, 1.0 - float((mi as MeshInstance3D).get_meta("fade")[1]))
+	var want := {}
 	_fade_by_rays(eye, targets, holding, want)
 	for mi: MeshInstance3D in want:
-		if not faded.has(mi):
+		goal[mi] = FADE_TO
+	fade_goal = goal
+	fade_gone = gone
+
+
+var fade_gone := {}  # the groups in the way at the last look
+
+
+const FADE_TIED_FAR := 200.0  # a tied actor farther from the middle is not looked at (ours)
+
+
+static func _corners(b: AABB) -> PackedVector3Array:
+	var out := PackedVector3Array()
+	for i in 8:
+		out.append(b.get_endpoint(i))
+	return out
+
+
+func _in_fade_view(piece: Node3D, view: Transform3D) -> bool:
+	for n: Node in piece.find_children("*", "MeshInstance3D", true, false):
+		var mi := n as MeshInstance3D
+		if mi.mesh != null and mi.visible and bool(ClassDB.class_call_static(&"D3Game", &"box_in_view", _corners(mi.get_aabb()), view * mi.global_transform,
+				FADE_VIEW.x, FADE_VIEW.y, FADE_VIEW_NEAR, FADE_VIEW_FAR)):
+			return true
+	return false
+
+
+## The parts on their way, every frame.
+func _fade_move(delta: float) -> void:
+	for mi: Variant in fade_goal:
+		if is_instance_valid(mi) and not faded.has(mi):
 			faded[mi] = 0.0
 	for mi: Variant in faded.keys():
 		if not is_instance_valid(mi):
 			faded.erase(mi)
 			continue
-		var t: float = move_toward(float(faded[mi]), FADE_TO if want.has(mi) else 0.0, FADE_STEP)
-		(mi as MeshInstance3D).transparency = t
-		if t <= 0.0:
+		var to := float(fade_goal.get(mi, 0.0))
+		var is_now := float(faded[mi])
+		if is_now != to:
+			is_now = move_toward(is_now, to, FADE_SPEED * delta)
+			(mi as MeshInstance3D).transparency = is_now
+			faded[mi] = is_now
+		if is_now <= 0.0 and to <= 0.0:
 			faded.erase(mi)
-		else:
-			faded[mi] = t
+	for group: int in fade_tied:
+		var was := float(fade_alphas.get(group, 1.0))
+		var alpha := move_toward(was, _fade_floor(group) if fade_gone.has(group) else 1.0, FADE_SPEED * delta)
+		if alpha == was:
+			continue
+		fade_alphas[group] = alpha
+		for piece: Variant in fade_tied[group]:
+			if is_instance_valid(piece):
+				piece.set_meta("wall_alpha", alpha)
+				if not piece.get_meta("fading", false):  # (a corpse on its way out goes on so)
+					_draw_alpha(piece)
+
+
+## What is left of a group that is out of the way: as its parts say (an actor of none: nothing).
+func _fade_floor(group: int) -> float:
+	for mi: Variant in fade_groups.get(group, []):
+		if is_instance_valid(mi):
+			return float((mi as MeshInstance3D).get_meta("fade")[1])
+	return 0.0
 
 
 func _show_through(piece: Node3D) -> void:
@@ -34961,6 +35441,9 @@ func _build_ui() -> void:
 	menus.hero_chosen.connect(func(hero: Dictionary) -> void:
 		game_chosen = true
 		_play_hero(hero))
+	menus.leaving.connect(func() -> void:  # (before the hero is saved: a script may still change it)
+		if scripting != null:
+			scripting.call("left_game"))
 	menus.leaving.connect(_save_hero)
 	menus.leaving.connect(_boss_close)
 	menus.leaving.connect(_leave_achievements)

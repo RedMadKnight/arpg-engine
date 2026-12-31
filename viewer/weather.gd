@@ -30,7 +30,9 @@
 ## End (all), a set without one (both 0) fading it (ours: the unfogged defaults are not read).
 ## Its wind (_blow) goes to the cloth, the foliage and the physics particles; its sky actor (_put_sky) stands round the hero; in Adventure
 ## Mode the weather shown is one of those it lists as its random ones (_variant); in the cold ones people's
-## breath shows (_breathe). Not done: rain's ripples, its local wind path. Ours: the fog's strength (FOG_MOST) and the blending, and that
+## breath shows (_breathe). Rain
+## that ripples splashes on the ground round the hero (_splash). Not done: the ripples it draws into the water's texture;
+## its local wind is read by nothing in the game. Ours: the fog's strength (FOG_MOST) and the blending, and that
 ## a weather shown stays at least MIN_HOLD seconds: a script's change asked for sooner waits (the
 ## last one asked wins; asking for the weather shown drops it), the same weather is not restarted.
 extends Node
@@ -416,7 +418,69 @@ func _weather_particle(g: Object, part: String) -> Node3D:
 	return main.ParticleSystem.build(g, part, func(tex: String) -> Array: return main.call("_particle_texture", g, tex), data)
 
 
+## A weather with the Causes Ripples flag (bit 1) keeps 75 x its intensity rain impacts alive on the ground round the
+## hero (braki2 _opis_left_actors 9). Ours: which system it is (by its name; the globals' field is not found) and how far
+## they fall. The system itself is born nowhere (its count is 0): it is given the ground's points to be born on, a
+## share of them far below by the intensity.
+const RIPPLES := 2
+const RAIN_IMPACT := "Particle\\g_rainImpact.prt"
+const SPLASHES := 75
+const SPLASH_REACH := 60.0
+const SPLASH_EVERY := 0.1
+const SPLASH_POINTS := 150
+const BORN_ON_POINTS := 6       # an emitter type that takes set_emitter_triangles
+var splashes: Node3D = null
+var splash_at := 0.0
+
+
+func _splash() -> void:
+	var wanted: bool = int(info.get("flags", 0)) & RIPPLES != 0 and intensity() > 0.01 and main.get("walk_map") != null \
+			and not main.walk_map.is_empty()
+	if not wanted:
+		if splashes != null and is_instance_valid(splashes):
+			splashes.visible = false
+		return
+	if splashes == null or not is_instance_valid(splashes):
+		var g: Object = main.call("_native_game")
+		if g == null or not bool(g.call("has", RAIN_IMPACT)) or main.walker.get_parent() == null:
+			return
+		var data: Dictionary = (g.call("particle_info", RAIN_IMPACT) as Dictionary).duplicate(true)
+		data["emitter_type"] = BORN_ON_POINTS
+		data["curves"]["system_count"]["nodes"] = [[0.0, float(SPLASHES), float(SPLASHES)]]
+		splashes = main.ParticleSystem.build(g, RAIN_IMPACT, func(tex: String) -> Array: return main.call("_particle_texture", g, tex), data)
+		if splashes == null:
+			info["flags"] = int(info["flags"]) & ~RIPPLES
+			return
+		main.walker.get_parent().add_child(splashes)
+		splash_at = 0.0
+		_splash_points()
+		if splashes.has_method("start"):
+			splashes.call("start")
+	splashes.visible = true
+	if clock >= splash_at:
+		_splash_points()
+
+
+## Where the next drops hit: the ground's height at random places round the hero.
+func _splash_points() -> void:
+	splash_at = clock + SPLASH_EVERY
+	var at: Vector3 = main.walker.position
+	splashes.position = at
+	var points := PackedVector3Array()
+	var falling := intensity()
+	for i in SPLASH_POINTS:
+		var p := at + Vector3(randf_range(-SPLASH_REACH, SPLASH_REACH), randf_range(-SPLASH_REACH, SPLASH_REACH), 0.0)
+		var ground := float(main.walk_map.height_at(p)) if (i + 0.5) / SPLASH_POINTS < falling else NAN
+		p.z = ground if not is_nan(ground) else at.z - 1000.0  # (no known ground there: unseen)
+		p -= at
+		points.append_array([p, p + Vector3(0.02, 0, 0), p + Vector3(0, 0.02, 0)])
+	splashes.sim.call("set_emitter_triangles", points)
+
+
 func _stop() -> void:
+	if splashes != null and is_instance_valid(splashes):
+		splashes.queue_free()
+	splashes = null
 	if particle != null and is_instance_valid(particle):
 		particle.queue_free()
 	if sky != null and is_instance_valid(sky):
@@ -741,6 +805,7 @@ func _process(delta: float) -> void:
 	if info.is_empty() or main == null or main.get("walker") == null or not is_instance_valid(main.walker):
 		return
 	_breathe()
+	_splash()
 	if sky != null and is_instance_valid(sky):
 		if sky.get_parent() == null and main.walker.get_parent() != null:
 			main.walker.get_parent().add_child(sky)

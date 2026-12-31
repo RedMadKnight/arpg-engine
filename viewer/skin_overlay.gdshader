@@ -23,7 +23,7 @@ void fragment() {
 		discard;
 	}
 	ALBEDO = c.rgb;
-	ALPHA = c.a * skin_share;
+	ALPHA *= c.a * skin_share;
 	ROUGHNESS = 1.0;
 	SPECULAR = 0.0;
 }

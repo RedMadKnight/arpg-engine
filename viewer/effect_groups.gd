@@ -200,6 +200,28 @@ func buff_looks(piece: Node3D, power: String, n: int, end := false) -> int:
 	return found
 
 
+## What a handle plays cut loose from its actor: systems and ropes go out, an actor stays in the world where it is,
+## a sound or a light is only forgotten.
+func cut_loose(handle: int) -> void:
+	for sub: int in nested.get(handle, []):
+		cut_loose(sub)
+	nested.erase(handle)
+	var world := main.walker.get_parent() as Node3D if main.walker != null and is_instance_valid(main.walker) else null
+	for node: Variant in playing.get(handle, []):
+		if not is_instance_valid(node):
+			continue
+		if (node as Node).has_method("stop_and_free"):
+			(node as Node).call("stop_and_free")
+		elif (node as Node).name.begins_with("Rope_"):
+			ParticleSystemLib.let_go(node)
+		elif node is Node3D and (node as Node).has_meta("actor") and world != null and (node as Node).is_inside_tree():
+			(node as Node3D).reparent(world)
+	playing.erase(handle)
+	born.erase(handle)
+	kept.erase(handle)
+	cut_short.erase(handle)
+
+
 func remove(handle: int) -> void:
 	if buff_ends.has(handle):
 		var after := float(buff_ends[handle])
@@ -265,6 +287,23 @@ func _who(piece: Node3D) -> String:
 	return String(main.get("player_choice")).get_file().get_basename().to_lower()
 
 
+## The effect level, or the effect type, of a weapon the hero holds: of its highest affix that names an effect
+## (braki2 _opis_left_actors 12). What the hero plays goes by the main hand, what a held weapon plays by that weapon;
+## 0 for everyone else.
+func _held_effect(piece: Node3D, level: bool) -> int:
+	if piece == null:
+		return 0
+	var worn: Dictionary = main.get("equipped")
+	var hand: int = main.SLOT_RIGHT_HAND
+	if piece != main.get("walker"):
+		var held := (main.get("held_weapons") as Array).filter(func(w: Array) -> bool: return is_same(w[0], piece))
+		if held.is_empty():
+			return 0
+		if held[0][1] and worn.has(main.SLOT_LEFT_HAND):
+			hand = main.SLOT_LEFT_HAND
+	return int(main.call("_weapon_effect", worn.get(hand, {}), level))
+
+
 func _picked(info: Dictionary, piece: Node3D = null) -> Array:
 	var items: Array = info.get("items", [])
 	if int(info.get("weight_method", 0)) == WEIGHT_BY_RUNE and not items.is_empty():
@@ -303,6 +342,8 @@ func _picked(info: Dictionary, piece: Node3D = null) -> Array:
 		WEIGHT_BY_CLASS:  # in the order of the files' own groups (SkillSwitch_castLoopSwitch)
 			var kind := class_order(_who(piece))
 			return [items[kind]] if kind >= 0 and kind < items.size() else []
+		WEIGHT_BY_WEAPON, WEIGHT_BY_DAMAGE_TYPE:  # by the held weapon's effect: how strong it is, or of which damage
+			return [items[clampi(_held_effect(piece, int(info["weight_method"]) == WEIGHT_BY_WEAPON), 0, items.size() - 1)]]
 		WEIGHT_BY_LOOK:  # every item for the look it is in now: how each kind of a monster dies, a champion's glow
 			var look: int = main.call("drawn_look", piece) if piece != null else 0
 			return items.filter(func(it: Dictionary) -> bool: return look != 0 and int(it.get("when_look", 0)) == look)
@@ -312,8 +353,8 @@ func _picked(info: Dictionary, piece: Node3D = null) -> Array:
 			return [items[at]] if at < items.size() else []
 		WEIGHT_BY_RESOURCE:  # (the damage type an Unholy Shield was hit by most: not kept, so none)
 			return []
-		WEIGHT_BY_WEAPON, WEIGHT_BY_DAMAGE_TYPE, WEIGHT_BY_GAME_TYPE:
-			return [items[0]]  # (ours: a weapon's effect level and type are not kept here; the first variant)
+		WEIGHT_BY_GAME_TYPE:
+			return [items[0]]  # (ours: the first variant)
 		_:
 			return []  # an unknown method plays nothing
 	var most := int(info.get("max_pick", 0))
@@ -724,6 +765,9 @@ func _on_actor(g: Object, item: Dictionary, piece: Node3D, app: String) -> bool:
 		TRIGGER_FLASH:
 			if piece != null and item.has("flash"):
 				main.call("_hit_flash", piece, item["flash"])
+		10, 14, 39:  # its alpha, its shadow, a fade (main.gd LOOK_EVENTS)
+			if piece != null:
+				main.call("look_event", piece, item)
 		TRIGGER_LOOK:  # (not a hero's body, dressed by what is worn: ours)
 			if piece != null and piece != main.walker and item.has("look"):
 				if not piece.has_meta("look_before"):
@@ -765,6 +809,11 @@ var cut_short := {}  # the handles something of which ended so: a refreshed buff
 var hums: Array = []  # [a looping sound on an actor, its handle, since when (msec)] of handles nobody takes away
 
 func _bind(item: Dictionary, piece: Node3D, what: Variant) -> void:
+	if bool(item.get("ignore_owner_alpha", false)) and what is Node3D and is_instance_valid(what):
+		what.set_meta("own_alpha", true)
+	elif piece != null and is_instance_valid(piece) and what is Node3D and is_instance_valid(what) and piece.is_ancestor_of(what) \
+			and float(main.call("event_alpha", piece)) < 1.0:
+		main.call("_draw_alpha", piece)  # put on one half gone: as much of it
 	var flags := int(item.get("trigger_flags", 0)) & (ENDS_WITH_ANIMATION | ENDS_WITH_LIFE | ENDS_WITH_DEATH)
 	if flags == 0 or piece == null or not is_instance_valid(what) or int(item.get("trigger", 0)) == TRIGGER_SPAWN:
 		return

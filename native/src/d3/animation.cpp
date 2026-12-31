@@ -529,6 +529,13 @@ void read_msg_event(const View &view, uint64_t at, EffectItem &it) {
 	e.ignore_owner_alpha = view.i32(at + 136, "fIgnoreOwnerAlpha") != 0;
 	e.scale = view.f32(at + 140, "flScale");
 	e.fade_time = view.f32(at + 144, "flFadeTime");
+	e.event_id = view.i32(at + 56, "dwID");
+	e.pin = view.i32(at + 60, "dwPinFlags");
+	e.constraint = view.u32(at + 104, "constraint hash");
+	e.alpha = view.f32(at + 116, "flAlpha");
+	e.impulse_min = view.f32(at + 28, "impulse min");
+	e.impulse_delta = view.f32(at + 32, "impulse delta");
+	e.material = view.i32(at + 36, "condition material");
 	e.use_particle_scalar = view.i32(at + 148, "fUseParticleScalar") != 0;
 	e.particle_scalar = view.f32(at + 152, "flParticleScalar");
 	e.actor_life = view.i32(at + 172, "dwSpawnedActorLife");

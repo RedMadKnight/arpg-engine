@@ -239,10 +239,9 @@ func _lands(t: Dictionary) -> void:
 	var sink: Tween = main.create_tween()
 	sink.tween_interval(float(main.get("REMAINS_TIME")))
 	sink.tween_property(piece, "position:z", -float(main.get("SINK_DEPTH")), float(main.get("SINK_TIME"))).as_relative()
-	sink.tween_callback(func() -> void:
-		if is_instance_valid(piece):
-			piece.visible = false
-			piece.process_mode = Node.PROCESS_MODE_DISABLED)
+	sink.tween_callback(preload("res://viewer/alive.gd").then(piece, func(piece: Node3D) -> void:
+		piece.visible = false
+		piece.process_mode = Node.PROCESS_MODE_DISABLED))
 
 
 ## It strikes the floor (once): its landing sounds, and the monsters under it hurt.

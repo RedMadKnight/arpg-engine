@@ -9,6 +9,7 @@ const PROGRAM := preload("res://viewer/fx_program.gdshader")
 const Programs := preload("res://viewer/actor_programs.gd")
 const COLOUR_SLOTS := [1, 11, 13, 15, 17]  # diffuse, diffuse layers 1 .. 4
 const MASK_SLOTS := [12, 14, 16, 19, 42]   # alpha layers 1 .. 3, alpha, alpha layer 4
+const ALPHA_SLOT := 19
 const CULL_BACK := 2                       # a pass's culling: its back sides not drawn
 const FACTOR_ONE := 2                      # a blend's target factor: kept whole (the layer is added)
 # the fall-off's power where a surface turns from the eye: twice the material's falloff power (its tag
@@ -18,6 +19,15 @@ const EDGE_POWER := 2.0
 const DEPTH_ALWAYS := 8                    # a pass's depth function: drawn whatever is before it
 const SOFT := 6.0                          # world units a soft glow goes out over where it meets the scene
 const LIFT := 20.0                         # fx_layers.gdshader, particle.gdshader: lift (world units, ours)
+
+static var white: Texture2D = null
+static func _white() -> Texture2D:
+	if white == null:
+		var image := Image.create_empty(1, 1, false, Image.FORMAT_RGBA8)
+		image.fill(Color.WHITE)
+		white = ImageTexture.create_from_image(image)
+	return white
+
 
 static var programs := {}  # render modes -> PROGRAM drawn so
 static var shaders := {}  # render blend -> SHADER drawn so
@@ -134,7 +144,7 @@ static func own(m: Material) -> Material:
 
 
 ## The material whose steps are `how` (actor_programs.gd) on the texture stages `stages` ([slot, across, down] each,
-## 1 held); null when a texture it multiplies by is missing.
+## 1 held); null when a texture it multiplies by is missing (an alpha apart).
 static func _by_steps(how: Dictionary, stages: PackedInt32Array, slots: Dictionary, uv_of: Callable, texture: Callable,
 		dst: int, cull: int, lift: float) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
@@ -157,6 +167,8 @@ static func _by_steps(how: Dictionary, stages: PackedInt32Array, slots: Dictiona
 			continue
 		var slot := int(stages[3 * i]) if 3 * i + 2 < stages.size() else 0
 		var t: Texture2D = texture.call(String(slots[slot])) if slots.has(slot) else null
+		if slot == ALPHA_SLOT and not slots.has(slot):
+			t = _white()  # an alpha the material names no texture for: it hides nothing (ours)
 		if t == null:
 			missing.append(i)
 			continue
@@ -186,6 +198,7 @@ static func _by_steps(how: Dictionary, stages: PackedInt32Array, slots: Dictiona
 	var pma := int(how.get("pma", 0))
 	var modes := "blend_premul_alpha" if pma != 0 else "blend_add" if dst == FACTOR_ONE else "blend_mix"
 	m.set_shader_parameter("times_opacity", pma == 1)
+	m.set_shader_parameter("added_whole", pma != 0)
 	m.set_shader_parameter("front_only", how.has("front"))
 	m.set_shader_parameter("fade_twice", how.has("twice"))
 	m.set_shader_parameter("soft_range", SOFT if how.has("soft") else 0.0)

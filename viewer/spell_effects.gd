@@ -959,6 +959,13 @@ func turn(piece: Node3D, power: String) -> void:
 		return
 	_explode(power, piece.position)
 	main.call("summoned_enters", power, into)
+	var hunts := false
+	for w: Dictionary in main.wanderers:
+		hunts = hunts or w["piece"] == piece and bool(w.get("hunting", false))
+	for w: Dictionary in main.wanderers:
+		if hunts and w["piece"] == into:  # it goes on with the fight it was in
+			w["hunting"] = true
+			w["hero_on"] = true
 	main.call("_take_out_piece", piece)
 
 

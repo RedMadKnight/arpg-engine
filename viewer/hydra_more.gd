@@ -646,7 +646,9 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		if not bool(effects.call("cast", name, c, from, t, to)):
 			s.call("_note", "power %s: none" % name)
 		if c != null and c != main.get("walker") and spells != null and bool(spells.call("turns", file)):
-			spells.call("turn", c, file)  # the townsfolk slain in Westmarch rise as skeletons
+			# at the cast's contact: the townsfolk slain in Westmarch rise as skeletons
+			main.get_tree().create_timer(float(effects.get("CONTACT_TIME"))).timeout.connect(
+					preload("res://viewer/alive.gd").then(c, func(who: Node3D) -> void: spells.call("turn", who, file)))
 	h.set_value("ActorTriggerPowerAtFeet", func(a: Array) -> Array:  # (actor, power)
 		cast.call(Lua._arg(a, 0), Lua._arg(a, 1), Lua._arg(a, 0))
 		return [])

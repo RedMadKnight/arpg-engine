@@ -3037,6 +3037,9 @@ func turned_into(old: Node3D, actor: String) -> Node3D:
 			[group_of(a), group_of(a, TAG_SECONDARY_GROUP)], old, id)
 	if nid < 0.0:
 		return null
+	for sp: Variant in spawners:  # it takes the old one's place among its spawner's
+		if actors.has(sp) and (actors[sp].get("put_out", []) as Array).has(id):
+			actors[sp]["put_out"][(actors[sp]["put_out"] as Array).find(id)] = nid
 	a["alive"] = false
 	a["deleted"] = true
 	_leaves_groups(a, old.position, -1.0, false, false)

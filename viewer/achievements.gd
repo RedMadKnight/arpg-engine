@@ -121,6 +121,7 @@ var cats := {}        # id -> {"id", "in", "order", "title"}
 var by_event := {}    # event -> {what (or ANY): [[criterion, phase, conditions, seconds], ...]}
 var is_read := false
 var reading := false
+var read_task := -1
 var waiting: Array = []  # events told before the file was read
 var running := {}     # criterion -> when its time is over (INF: none)
 var streaks := {}     # criterion -> count of one that has a start or a fail: of this game only
@@ -141,12 +142,25 @@ func read_file(g: Object) -> void:
 		return
 	reading = true
 	var bytes: PackedByteArray = g.call("read", FILE)
-	WorkerThreadPool.add_task(func() -> void:
+	read_task = WorkerThreadPool.add_task(func() -> void:
 		var out := parse(bytes)
 		_take.call_deferred(out))
 
 
+## Each task of the pool has to be waited for: one left there is freed after the scripts are gone, and the
+## program crashes at its very end.
+func _join_read() -> void:
+	if read_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(read_task)
+	read_task = -1
+
+
+func _exit_tree() -> void:
+	_join_read()
+
+
 func _take(out: Array) -> void:
+	_join_read()
 	cats = out[0]
 	feats = out[1]
 	criteria = out[2]

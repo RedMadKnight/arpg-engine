@@ -177,6 +177,8 @@ const AFFIX_STATS := {1203: "strength", 1204: "dexterity", 1205: "intelligence",
 		90: "globe_heal_rate", 91: "globe_mana_percent", 92: "globe_mana", 72: "faster_healing",
 		# Gold_PickUp_Radius: the yards added to the gold and globe pickup radius
 		1071: "pickup_radius",
+		# Health_Potion_Bonus_Heal_Percent (braki2 253): the share of life a potion heals more
+		742: "potion_heal",
 		# crowd control on the hero (braki2 187; Switch ids): CrowdControl_Reduction (combined as the
 		# reductions) and Debuff_Duration_Reduction_Percent (added)
 		702: "cc_reduction", 1067: "debuff_reduction",
@@ -264,7 +266,7 @@ const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance",
 		"area_damage", "cost_reduction", "elite_damage", "melee_reduction", "ranged_reduction", "elite_reduction",
 		"magic_find", "magic_find_uncapped", "resource_regen", "block_chance", "block_uncapped", "block_percent", "dodge_chance",
 		"dodge_melee", "dodge_ranged", "dodge_additive", "absorb_physical", "absorb_all", "thorns_percent",
-		"globe_chance", "globe_chance_mult", "cc_reduction", "debuff_reduction",
+		"globe_chance", "globe_chance_mult", "potion_heal", "cc_reduction", "debuff_reduction",
 		"globe_heal_bonus", "globe_heal_rate", "globe_mana_percent", "faster_healing", "xp_super",
 		"resource_gain_bonus",  # Resource_Gain_Bonus_Percent (set_bonuses.gd STATS, braki2 110)
 		"cost_reduction_flat",  # Resource_Cost_Reduction_Amount (set_bonuses.gd STATS, braki2 111)

@@ -1939,10 +1939,11 @@ func _use_game_heroes() -> void:
 			open_heroes()))
 	# Create New Hero
 	var cbox := create_screen.get_child(0) as Control
-	create_screen.remove_child(cbox)
+	cbox.visible = false  # (kept in the tree: a control left outside it is never freed)
 	create_screen.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	create_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	create_screen.add_child(c)
+	create_screen.move_child(cbox, -1)
 	class_grid.add_theme_constant_override("v_separation", 2)
 	_inside(c, "classoptions", class_grid)
 	_inside(c, "heronameinput", name_edit)

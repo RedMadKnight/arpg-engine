@@ -678,7 +678,7 @@ func _process(_delta: float) -> void:
 	_spin_preview(_delta)
 	_arrive_landing()
 	_populate()
-	_watch_boss(_delta)
+	_watch_boss()
 	_target_bar()
 	_health_bars()
 	_menu_music()
@@ -1509,7 +1509,7 @@ func _show_native_world(name: String) -> void:
 		quests.set("laid", {})
 	if power_scripts != null:
 		power_scripts.call("world_changed")
-	boss_scripted = false  # (the boss bar's fallback, _watch_boss; braki2 146)
+	boss_piece = null
 	population_due = {}
 	var due_areas := {}  # its level areas' populations, once the hero stands in it
 	if w.has("dungeon"):  # a generated level: the level areas of its placed pieces
@@ -3977,7 +3977,7 @@ func _open_treasure_bag(item: Dictionary) -> void:
 ## a transition picked by weight, the table of its world. Each kill of a foe that grants experience
 ## adds its monster file's Experience modifier to the rift's progress (no rank factor); a rare, the
 ## last champion of a champion pack and a treasure goblin add their progress globes too (globals:
-## their count, each worth the globe scalar, flat; given at once, ours: no globes fall). The rift is
+## their count, each worth the globe scalar, flat, once the hero walks over it: _drop_rift_globes). The rift is
 ## full at the globals' loot run experience percent to complete (650 summed modifiers; the tiered one
 ## in a greater rift). Full, the rift guardian comes once (the table's boss encounter, an option picked
 ## by weight with the rift's own seed) at the placed boss location adventure nearest the kill that
@@ -4212,11 +4212,37 @@ func _rift_kill(piece: Node3D) -> void:
 		globes = int(global_value("loot_run_champion_globes", 0.0))
 	elif String(piece.get_meta("actor", "")).to_lower().contains("treasuregoblin"):
 		globes = int(global_value("loot_run_goblin_globes", 0.0))
-	worth += globes * global_value("loot_run_globe_xp_scalar", 0.0)
+	if globes > 0:
+		_drop_rift_globes(globes, piece.position)
+	_rift_gains(worth, piece.position)
+
+
+func _rift_gains(worth: float, at: Vector3) -> void:
 	rift["progress"] = float(rift["progress"]) + worth
 	_rift_status()
 	if rift_percent() >= 100.0:
-		_rift_guardian(piece.position)
+		_rift_guardian(at)
+
+
+## The progress globes of an elite or a goblin (braki2 153): the first the globals' radius from the body, each
+## further one a random part of the delta farther, the angle 50 degrees and up to 19 more from the last one's (the first
+## one's any: ours). Taken as the hero walks over them, by hand's reach without the gear's pickup radius (ours); one
+## left behind counts for nothing.
+const RIFT_GLOBES := ["p1_normal_rifts_Orb", "p1_tiered_rifts_Orb"]
+func _drop_rift_globes(count: int, at: Vector3) -> void:
+	var g := _native_game()
+	var item: Dictionary = {} if loot == null else (loot.get("by_name") as Dictionary).get(
+			RIFT_GLOBES[1 if int(rift.get("tier", 0)) > 0 else 0], {})
+	var each := global_value("loot_run_globe_xp_scalar", 0.0)
+	if g == null or item.is_empty():
+		_rift_gains(count * each, at)
+		return
+	var far := global_value("loot_run_globe_radius", 14.0)
+	var turn := randf() * TAU
+	for i in count:
+		_drop(g, {"rift_globe": each, "item": item}, at + Vector3(cos(turn), sin(turn), 0.0) * far, 0.0)
+		far += randf() * global_value("loot_run_globe_radius_delta", 6.0)
+		turn += deg_to_rad(50.0 + randi_range(0, 19))
 
 
 ## Whether a champion is the last of its pack alive.
@@ -5365,8 +5391,8 @@ func _step_bar(delta: float) -> void:
 		hud.set_slot_counts(i, charges_left(g, power) if not power.is_empty() and g != null else -1,
 				int((button_buffs.get(power, {}) as Dictionary).get("count", 0)), float((button_buffs.get(power, {}) as Dictionary).get("share", 0.0)),
 				button_buffs.has(power))  # braki2 111
-	var wait := POTION_COOLDOWN - (Time.get_ticks_msec() - potion_drunk) / 1000.0 if potion_drunk > 0 else 0.0
-	hud.set_cooldown(hud.POTION_SLOT, maxf(0.0, wait), POTION_COOLDOWN)
+	var wait := _potion_cooldown() - (Time.get_ticks_msec() - potion_drunk) / 1000.0 if potion_drunk > 0 else 0.0
+	hud.set_cooldown(hud.POTION_SLOT, maxf(0.0, wait), _potion_cooldown())
 	potion_shown -= delta
 	if potion_shown <= 0.0:  # the count kept up with the backpack (pickups, sales) now and then
 		potion_shown = 0.5
@@ -5655,7 +5681,8 @@ func _on_setting_changed(key: String, value: Variant) -> void:
 		"item_labels":
 			for piece in drops:
 				if is_instance_valid(piece) and piece.has_node("Label"):
-					piece.get_node("Label").visible = bool(value)
+					var of: Dictionary = piece.get_meta("loot", {})
+					piece.get_node("Label").visible = bool(value) and not of.has("globe") and not of.has("rift_globe")
 		"subtitles":
 			talk.subtitles = bool(value)
 		"damage_numbers", "crit_numbers", "heal_numbers", "defensive_numbers", "long_numbers":
@@ -15151,12 +15178,12 @@ func _drop(g: Object, d: Dictionary, at: Vector3, spread := DROP_SPREAD) -> void
 	label.position = Vector3(0, 0, DROP_NAME_HEIGHT)
 	# where it shows is laid out on the screen with the other names (_layout_drop_names)
 	label.name = "Label"
-	label.visible = bool(_setting("item_labels", true)) and not d.has("globe")  # a globe has no name shown
+	label.visible = bool(_setting("item_labels", true)) and not d.has("globe") and not d.has("rift_globe")  # a globe has no name shown
 	piece.add_child(label)
 	walker.get_parent().add_child(piece)
 	_actor_comes(piece)
 	drops.append(piece)
-	if not d.has("globe") and not d.has("power_globe") and not (loot != null and it.has("name") and bool(loot.call("is_quest", it))):
+	if not d.has("globe") and not d.has("power_globe") and not d.has("rift_globe") and not (loot != null and it.has("name") and bool(loot.call("is_quest", it))):
 		var quality := 0 if d.has("gold") or d.has("shards") else clampi(int(it.get("quality", 3 if LootLib.is_legendary(it) else 0)), 0, 3)
 		piece.set_meta("drop_until", _now() + float(DROP_LIFE[quality]))
 	if d.has("globe") and effect_groups != null:  # its red ball: the actor's effect group (its heart is not drawn)
@@ -15183,7 +15210,7 @@ const TAG_INVENTORY_SOUND := 0x10264
 
 
 func _twinkle_of(d: Dictionary) -> String:
-	if d.has("globe") or d.has("power_globe") or d.has("lore"):
+	if d.has("globe") or d.has("power_globe") or d.has("rift_globe") or d.has("lore"):
 		return ""
 	if d.has("gold"):
 		return TWINKLES["gold"]
@@ -15352,9 +15379,10 @@ func _take_gold_near() -> void:
 		if not is_instance_valid(piece):
 			continue
 		var d: Dictionary = piece.get_meta("loot")
-		if not (_auto_pick(d) or (d.has("power_globe") and not hero_is_ghost())):
+		if not (_auto_pick(d) or ((d.has("power_globe") or d.has("rift_globe")) and not hero_is_ghost())):
 			continue
-		if _flat_distance(piece.position, Geometry3D.get_closest_point_to_segment(piece.position, from, walker.position)) < reach:
+		if _flat_distance(piece.position, Geometry3D.get_closest_point_to_segment(piece.position, from, walker.position)) \
+				< reach - (pickup_bonus if d.has("rift_globe") else 0.0):
 			_take(piece, true)
 		elif piece.has_meta("pick_failed"):
 			piece.remove_meta("pick_failed")
@@ -15656,8 +15684,14 @@ func glory_factor() -> float:
 ## (`auto`: walked over, _take_gold_near; by hand, the items of its kind are pulled in too: _vacuum).
 func _take(piece: Node3D, auto := false) -> void:
 	var d: Dictionary = piece.get_meta("loot")
+	if (d.has("power_globe") or d.has("rift_globe")) and hero_is_ghost():
+		return
 	if d.has("power_globe"):  # used at once, never carried
 		_nephalem_glory()
+	elif d.has("rift_globe"):
+		if not rift.is_empty() and String(rift.get("guardian", "")).is_empty() \
+				and String(rift.get("world", "")) == String(current_hero.get("world", "")):  # (not on the way to the next level)
+			_rift_gains(float(d["rift_globe"]), walker.position)
 	elif d.has("globe"):
 		_globe_heal(d.get("item", {}))
 		achieve(AchievementsLib.HEALED, 3)  # by a globe
@@ -18102,46 +18136,17 @@ func _bar_line(piece: Node3D, rank: String) -> String:
 const ELITE_KILLED := "Sound\\UI_Elite_Killed.snd"
 
 
-## The boss bar (braki2 146): the monster whose Using_Bossbar is 1 holds the boss slot, and what sets it
-## is a script's SetBossBarTarget(actor) (hydra_more.gd): the last one set wins, not a boss's rank or
-## nearness. The slot is cleared when its monster is gone (its actor removed) or a script clears it
-## (set_boss_bar(null)). Ours, as a fallback for encounters whose scripts the engine does not run: until a
-## script in this world has set the bar (boss_scripted, cleared with the world), a boss near the hero,
-## alive and in sight, holds the slot as before.
-const BOSS_NEAR := 70.0  # game units (ours, the fallback)
-var boss_clock := 0.0
-var boss_scripted := false
+## The boss bar (braki2 146, 239): the monster a script's SetBossBarTarget(actor) names (hydra_more.gd) holds
+## the boss slot, the last one named wins; nothing sets it by a monster's rank or nearness, so a boss no script
+## names has the bar only while it is the target. The slot is emptied when its monster is gone or no longer
+## alive (checked every frame, _watch_boss) or a script names none.
 func set_boss_bar(piece: Node3D) -> void:
-	boss_scripted = true
 	boss_piece = piece if piece != null and is_instance_valid(piece) else null
 
 
-## Every frame: a boss slot whose monster is gone is emptied; without a script's bar, the near boss.
-func _watch_boss(delta: float) -> void:
-	if boss_piece != null and not is_instance_valid(boss_piece):
+func _watch_boss() -> void:
+	if boss_piece != null and (not is_instance_valid(boss_piece) or boss_piece.get_meta("dead", false)):
 		boss_piece = null
-	if boss_scripted:
-		return
-	boss_clock -= delta
-	if boss_clock > 0.0 or walker == null or hud == null or menus.call("is_loading"):
-		return
-	boss_clock = 0.25
-	var near := walker.position
-	var held: Array = [boss_piece] if boss_piece != null else []  # the one shown first: two do not take turns
-	for one: Variant in held + _actors_near(walker.global_position, BOSS_NEAR):
-		if not is_instance_valid(one):
-			continue
-		var piece: Node3D = one
-		var at := piece.position  # the distance first: the cheapest test
-		if Vector2(at.x - near.x, at.y - near.y).length_squared() > BOSS_NEAR * BOSS_NEAR:
-			continue
-		if not piece.visible or piece.get_meta("dead", false) or not piece.get_meta("creature", false):
-			continue
-		if not _foe(piece) or _untargetable_kind(piece) or _rank(piece) != ElitesLib.BOSS:
-			continue
-		boss_piece = piece  # the boss slot (_target_bar)
-		return
-	boss_piece = null
 
 
 ## A monster of a pack made an elite: its rank, name and affixes; its life (its monster file's for the
@@ -19822,7 +19827,18 @@ func _save_hero() -> void:
 
 
 const POTION_HEAL := 0.6  # without the globals: the share of life a health potion gives back (the globals' value)
-const POTION_COOLDOWN := 30.0  # seconds before a potion can be drunk again (ours)
+const POTION_POWER := "Power\\DrinkHealthPotion.pow"
+const POTION_COOLDOWN := 30.0  # seconds before a potion can be drunk again, when its power is not read (which says 30)
+var potion_rest := -1.0
+func _potion_cooldown() -> float:
+	if potion_rest < 0.0:
+		var g := _native_game()
+		if g == null:
+			return POTION_COOLDOWN
+		potion_rest = SkillsLib.value(g, POTION_POWER, SkillsLib.TAG_COOLDOWN, 1, []) if bool(g.call("has", POTION_POWER)) else 0.0
+		if potion_rest <= 0.0:
+			potion_rest = POTION_COOLDOWN
+	return potion_rest
 const TAG_POWERUP_POWER := 0x10705   # actor tag Powerup Power (braki2 253)
 const TAG_ITEM_BOTTOMLESS := 0x10506  # actor tag Item Is Bottomless
 var potion_drunk := 0  # when the last potion was drunk (ticks ms), 0 never
@@ -22709,21 +22725,23 @@ func use_carried(item: Dictionary) -> void:
 				_status("%s: %s" % [_item_name(item), _word("Cannot use this item")])
 			return
 	if use == USE_HEALTH_POTION:
-		# drunk again after POTION_COOLDOWN (ours: the item-use power's cool-down is not read). Braki2 253:
+		# drunk again after its power's cool-down (_potion_cooldown). Braki2 253:
 		# it heals the globals' share of life plus the gear's life per health globe; its actor's Powerup
 		# Power (0x10705: a legendary potion's effect) is started on the hero when its script runs here;
-		# it is used up unless its actor is bottomless (0x10506). Ours: Health_Potion_Bonus_Heal_Percent,
-		# the allies' share and the out-of-potions sound are not read.
-		var wait := POTION_COOLDOWN - (Time.get_ticks_msec() - potion_drunk) / 1000.0
+		# it is used up unless its actor is bottomless (0x10506). The allies' share is left out (one player).
+		var wait := _potion_cooldown() - (Time.get_ticks_msec() - potion_drunk) / 1000.0
 		if potion_drunk > 0 and wait > 0.0:
 			_status("%s: %d s" % [_item_name(item), ceili(wait)])
+			warn(WARN_POTION)
 			return
 		potion_drunk = Time.get_ticks_msec()
 		var g := _native_game()
 		var actor := String(item.get("actor", ""))
 		var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {}) \
 				if g != null and not actor.is_empty() and g.call("has", actor) else {}
-		heal_hero(global_value("health_potion_heal_percent", POTION_HEAL) * life_max + float(gear_stats().get("globe_health", 0.0)))
+		var gear := gear_stats()
+		heal_hero((global_value("health_potion_heal_percent", POTION_HEAL) + float(gear.get("potion_heal", 0.0))) * life_max
+				+ float(gear.get("globe_health", 0.0)))
 		_cast_item_power(item)
 		if not tags.is_empty() and int(tags.get(TAG_ITEM_BOTTOMLESS, 0)) == 0:
 			_take_from_bag(item, false)
@@ -26173,6 +26191,10 @@ func warp_beside(piece: Node3D, to: Vector3) -> void:
 	for w: Dictionary in wanderers:
 		if w["piece"] == piece:
 			w["path"] = PackedVector3Array()
+			var area := int(w.get("area", -1))
+			_home_here(w, piece)
+			if area < 0 and not _foe(piece):
+				w["area"] = area  # (a scene's person: it stands where it is put, and does not begin to wander)
 
 
 func _step_follower(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
@@ -26225,9 +26247,14 @@ func _step_follower(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta
 func _arrived(w: Dictionary, piece: Node3D) -> void:
 	piece.remove_meta("go_to")
 	piece.remove_meta("go_anim")
+	w["stay"] = true
+	_home_here(w, piece)
+
+
+## Where a script put or sent an actor is its home from then on: it does not walk back to its marker.
+func _home_here(w: Dictionary, piece: Node3D) -> void:
 	w["home"] = piece.position
 	w.erase("wander_at")  # its wander centre is home again
-	w["stay"] = true
 	if walk_map != null and not walk_map.is_empty():
 		var key: Vector2i = walk_map.nearest_walkable(piece.position, 2)
 		if walk_map.heights.has(key):
@@ -30706,7 +30733,8 @@ func _pad_object(pieces: Array, aim: Vector2, reach: float, height: float, angle
 		found = nearest.call(kind)
 		if found != null:
 			return found
-	found = nearest.call(func(p: Node3D) -> bool: return (_usable(p) or _is_switch(p)) and not _breakable(p) and not _is_door(p))
+	found = nearest.call(func(p: Node3D) -> bool: return (_usable(p) or _is_switch(p)) and not _breakable(p) and not _is_door(p) \
+			and not (operate._opens_near(p) and absf(p.position.z - walker.position.z) <= OperateLib.LEDGE))  # (it opens by itself: no target of the button)
 	if with_ways:
 		pad_way = _pad_way(aim, reach, maxf(height, WAY_CLIMB))
 	if found != null and not pad_way.is_empty():

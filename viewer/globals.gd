@@ -79,6 +79,7 @@ const SERVER := {
 	"monster_xp_density_min": [752, true], "monster_xp_density_max": [756, true],
 	"loot_run_champion_globes": [728, false], "loot_run_rare_globes": [732, false],
 	"loot_run_goblin_globes": [736, false], "loot_run_globe_xp_scalar": [740, true],
+	"loot_run_globe_radius": [744, true], "loot_run_globe_radius_delta": [748, true],
 	"primal_ancient_chance": [816, true], "crafter_ancient_chance": [820, true],
 	"primal_rift_level": [824, false],
 	"player_base_resurrection_delay": [396, true],  # flPlayerBaseResurrectionDelay

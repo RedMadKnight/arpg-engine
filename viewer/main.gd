@@ -25804,20 +25804,26 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 	if now < float(piece.get_meta("next_swing", 0.0)):
 		return true
 	var foe := best
-	var blow := func() -> void:
-		if is_instance_valid(foe) and is_instance_valid(piece) and _foe(foe):
-			var damage: float = _life_top(foe) * share if around == Vector3.INF \
-					else _follower_hit() if piece == follower_piece and _follower_armed() \
-					else _weapon_hit() * _damage_scale() * share
-			if around != Vector3.INF and not foe.get_meta("dead", false):
-				blow_of = {"killer": _sno_number(1, String(piece.get_meta("actor", ""))), "follower": piece == follower_piece}
-				_hurt_foe(foe, damage * float(_gem("pet_factor", [], 1.0)))  # a companion's blows kill, the kill counting as the hero's
-				blow_of = {}
-			else:
-				_wound_foe(foe, damage)
+	var blow := Alive.then(foe, _fighter_blow.bind(weakref(piece), share, around != Vector3.INF))
 	# its own powers (braki2 249, 356): a scripted friend's scripts are not run (its blows never kill)
 	piece.set_meta("next_swing", now + _ally_swing(piece, foe, blow, piece == follower_piece))
 	return true
+
+
+## A fighter's blow lands on `foe`; `by` holds the fighter (either may be gone by then).
+func _fighter_blow(foe: Node3D, by: WeakRef, share: float, companion: bool) -> void:
+	var piece: Node3D = by.get_ref()
+	if piece == null or not _foe(foe):
+		return
+	var damage: float = _life_top(foe) * share if not companion \
+			else _follower_hit() if piece == follower_piece and _follower_armed() \
+			else _weapon_hit() * _damage_scale() * share
+	if companion and not foe.get_meta("dead", false):
+		blow_of = {"killer": _sno_number(1, String(piece.get_meta("actor", ""))), "follower": piece == follower_piece}
+		_hurt_foe(foe, damage * float(_gem("pet_factor", [], 1.0)))  # a companion's blows kill, the kill counting as the hero's
+		blow_of = {}
+	else:
+		_wound_foe(foe, damage)
 
 
 ## An actor a script sent somewhere (meta "go_to": QActorWalkToLocation / RunToLocation) walks there

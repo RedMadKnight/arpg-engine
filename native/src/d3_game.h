@@ -141,6 +141,8 @@ public:
 	String power_disassemble(const String &name, int64_t tag);
 	// Runs formula code alone (an affix attribute's): {"value", "warnings"}; values and random_mode as
 	// power_evaluate's (class 2 the item level).
+	// Column `column` of row `row` of the power formula tables (PowerFormulaTables.gam); 0 outside them.
+	double formula_table(int64_t row, int64_t column) const;
 	Dictionary formula_run(const PackedByteArray &code, const Dictionary &values, const String &random_mode,
 			int64_t seed);
 	// A class's skill kit (.skl, d3sno's parse_skill_kit): {"handle", "traits": [{"power": "Power\<name>.pow",

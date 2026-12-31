@@ -381,6 +381,7 @@ func _ready() -> void:
 	scripting = ScriptingLib.new()
 	add_child(scripting)
 	power_scripts = PowerScriptsLib.new()
+	hero_pet_dismissed.connect(func(_owner: Node3D, pet: Node3D) -> void: power_scripts.call("pet_dismissed", pet))
 	add_child(power_scripts)
 	power_scripts.call("setup", self)
 	spell_effects = SpellEffectsLib.new(self)
@@ -4103,7 +4104,7 @@ func _start_rift(tier: int, empowered := false) -> void:
 	achieve(AchievementsLib.RIFT_BEGUN)
 	if tier > 0:  # ported into a tiered rift: every cooldown reset and Nephalem Glory taken off
 		skill_ready.clear()
-		glory_until = 0.0
+		_end_glory()
 		_kill_hero_pets(true)  # and the pets killed (but those kept by Pet_Dont_Kill_When_Entering_Rifts)
 	_rift_level(g, RiftsLib.weighted(rng, tables), rng)
 
@@ -11074,10 +11075,13 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	var crit_chance := 0.0
 	if blow:
 		crit_chance = minf(float(hero_stats.get("crit_chance", 0.0)) + float(gear.get("crit_chance", 0.0))
-				+ _gear_power(gear, "power_crit", blow_skill), float(hero_stats.get("crit_cap", 1.0))) \
+				+ _gear_power(gear, "power_crit", blow_skill) + float(payload_flags.get("crit_chance", 0.0)),
+				float(payload_flags.get("crit_cap", hero_stats.get("crit_cap", 1.0)))) \
 				+ float(_gem("crit_bonus", [piece], 0.0))
 	if blow and life < life_max * float(powers.get("low_life_crit", 0.0)):
 		crit_chance = 1.0  # a power: every blow critical below a share of life
+	if blow and power_scripts != null and not blow_over_time and bool(power_scripts.call("forced_crit", piece, blow_skill)):
+		crit_chance = 1.0  # a script buff's OnPowerDamageInitEffect
 	if blow and not blow_skill.is_empty() and _power_flag(blow_skill, TAG_DOESNT_CRIT):
 		crit_chance = 0.0
 	if blow and randf() < crit_chance:  # a critical hit (the class's chance; not a bleed's tick)
@@ -11584,6 +11588,8 @@ func _break_thing(g: Object, piece: Node3D, by_hero := true) -> void:
 			return
 	if by_hero:
 		streaks.smashed(piece)
+		if power_scripts != null:
+			power_scripts.call("hero_event", "OnWreckableDestroyedEffect", [piece])
 	if spec.size() > 7 and int(spec[4]) == GIZMO_REFORMING:  # it collapses (its Death 1), then stands again
 		piece.set_meta("broken", true)
 		if sfx != null:
@@ -14868,6 +14874,8 @@ func _gain_xp(g: Object, amount: int) -> void:
 					"{s1}", str(paragon.level(hero_hardcore())))):
 				_status("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
 			_level_up_effect(true)
+			if power_scripts != null:
+				power_scripts.call("hero_event", "OnLevelEffect")
 			scripting.call("player_event", scripting.EV_GAINED_LEVEL)
 			paragon_changed()
 		_show_progress()
@@ -14912,6 +14920,8 @@ func _gain_xp(g: Object, amount: int) -> void:
 			_level_up_effect()
 			resource = _resource_top()
 		_gem("leveled", [], null)
+		if power_scripts != null:
+			power_scripts.call("hero_event", "OnLevelEffect")
 		if attributes_panel != null:
 			attributes_panel.call("refresh")
 	else:
@@ -15203,6 +15213,9 @@ func _drop(g: Object, d: Dictionary, at: Vector3, spread := DROP_SPREAD) -> void
 	if d.has("globe") and effect_groups != null:  # its red ball: the actor's effect group (its heart is not drawn)
 		piece.set_meta("globe_fx", effect_groups.call("play", GLOBE_EFFECT, piece, piece.position))
 		_globe_orb(g, piece, app)
+	if power_scripts != null and not it.is_empty() and not ["no_auto", "gold", "globe", "power_globe", "rift_globe", "shards", "by_script"] \
+			.any(func(k: String) -> bool: return d.has(k)):  # (what a script drops is not told: it would drop again)
+		power_scripts.call("loot_fell", it, piece.position)
 	piece.set_meta("twinkle", _twinkle_of(d))  # its quality's glint or pillar once it lands (braki2 381)
 	_fly_drop(piece, at)
 
@@ -15621,7 +15634,9 @@ func _drop_globe(g: Object, at: Vector3, row := {}) -> void:
 ## its pickup radius. Taken, it starts the power Console_PowerGlobe_v2_x1 on the hero (one player: the
 ## heroes within 50 units are the hero alone): Nephalem Glory, GLORY_TIME long (ours: the power's
 ## formula for it is not identified; the PS4 port saw about 3 minutes); a glory already running is
-## lengthened by the power's Script Formula 27 (seconds, its "extra time" callout) instead. While it
+## lengthened by the power's Script Formula 27 (seconds, its "extra time" callout) instead. All of that
+## is the power's own script (its Script Formulas 0 the time, 15 the damage, 24 more of it a globe up to
+## 22, 25 the longest); GLORY_TIME and GLORY_DAMAGE stand in only where it does not run. While it
 ## runs the hero's skill damage is x Damage_Bonus_From_Nephalem_Glory: GLORY_DAMAGE (ours, the formula
 ## that sets it is not identified). It ends at death and when the hero is ported into a greater rift.
 ## Callouts: X1_ConsoleCallouts:NephalemGlory_Damage, then NephalemGlory_ExtraTime with the seconds.
@@ -15633,6 +15648,7 @@ const GLORY_AUTO_REACH := 20.0
 const GLORY_TIME := 180.0           # seconds (ours)
 const GLORY_DAMAGE := 1.5           # Damage_Bonus_From_Nephalem_Glory (ours)
 const GLORY_EXTRA_FORMULA := 27
+var glory_damage := 0.0             # Damage_Bonus_From_Nephalem_Glory as its script set it
 var glory_until := 0.0              # Nephalem Glory runs until then (_now), 0 none
 var power_globe_row := {}
 
@@ -15653,7 +15669,7 @@ func _drop_power_globe(g: Object) -> void:
 	_drop(g, {"power_globe": 1, "item": power_globe_row}, at)
 	if drops.size() <= before:
 		return
-	var piece: Node3D = drops.back()
+	var piece: Node3D = drops[before]
 	get_tree().create_timer(GLORY_AUTO_AFTER).timeout.connect(_glory_globe_auto.bind(piece))
 	get_tree().create_timer(GLORY_GLOBE_LIFE).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 		if is_instance_valid(piece) and drops.has(piece):  # not taken in time: gone
@@ -15675,23 +15691,45 @@ func _glory_globe_auto(piece: Variant) -> void:  # (freed by now, when taken)
 func _nephalem_glory() -> void:
 	var g := _native_game()
 	var now := _now()
-	if glory_until > now:
-		var power := SkillsLib.power_named(g, GLORY_POWER) if g != null else ""
+	var power := SkillsLib.power_named(g, GLORY_POWER) if g != null else ""
+	var scripted := power_scripts != null and not power.is_empty() and bool(power_scripts.call("runs", power))
+	if glory_on():
 		var extra := SkillsLib.value(g, power, SkillsLib.formula_tag(GLORY_EXTRA_FORMULA), 1, []) \
 				if not power.is_empty() else 0.0
-		glory_until = maxf(now, glory_until + extra)
+		if scripted:  # its buff hears of the globe taken
+			power_scripts.call("picked_up", power_globe_row)
+		else:
+			glory_until = maxf(now, glory_until + extra)
 		var words := UiDialogLib.text_of_key("X1_ConsoleCallouts:NephalemGlory_ExtraTime")
 		_status(words.replace("%i", str(roundi(extra))) if words.contains("%i") \
 				else "%s +%d" % [words if not words.is_empty() else "Nephalem Glory", roundi(extra)])
 	else:
-		glory_until = now + GLORY_TIME
+		if scripted:
+			power_scripts.call("cast_by", power, walker, walker, walker.position)
+		else:
+			glory_until = now + GLORY_TIME
+			glory_damage = GLORY_DAMAGE
 		var words := UiDialogLib.text_of_key("X1_ConsoleCallouts:NephalemGlory_Damage")
 		_status(words if not words.is_empty() else "Nephalem Glory")
 
 
 ## Damage_Bonus_From_Nephalem_Glory while the glory runs, else 1 (it counts only above 1).
 func glory_factor() -> float:
-	return maxf(GLORY_DAMAGE, 1.0) if glory_until > _now() else 1.0
+	return maxf(glory_damage, 1.0) if glory_on() else 1.0
+
+
+## Whether the glory runs; a scripted one (no end known here) only as long as its buff is on the hero.
+func glory_on() -> bool:
+	if glory_until == INF and (power_scripts == null or not bool(power_scripts.call("has_power_buff",
+			"Power" + char(92) + GLORY_POWER + ".pow", walker))):
+		glory_until = 0.0
+	return glory_until > _now()
+
+
+func _end_glory() -> void:
+	glory_until = 0.0
+	if power_scripts != null:
+		power_scripts.call("take_off", "Power" + char(92) + GLORY_POWER + ".pow")
 
 
 ## The hero takes a drop: gold to its purse, a health globe to its life, an item to what it carries
@@ -16042,6 +16080,7 @@ func _play_hero(hero: Dictionary) -> void:
 	# population roll again too) and their maps are unexplored; within one game a layout stays
 	var begin_at := -1  # the act's start entrance, when the game begins there
 	if new_game or game_chosen:
+		_end_glory()
 		streaks.reset()
 		_achievements_new = true
 		game_began = _now()
@@ -20948,6 +20987,7 @@ func loadout_worn(i: int) -> bool:
 ## (FIGHT_CLOSE), PET_STATIC_REACH of one that stands, PET_RETARGET_EVERY, PET_SPAWN_*; the pet procs
 ## (buff events "for pets") wait for the powers' scripts; Actor_Updates_Attributes_From_Owner is not
 ## read (every pet copies).
+const PET_HIRELING_COPY := 26  # PETTYPE_HIRELING_PROXY: an item's copies of the followers stay behind (ours: the buff that ends them is the old world's)
 signal hero_pet_added(pet_owner: Node3D, pet: Node3D, kind: int, actor: String)
 signal hero_pet_dismissed(pet_owner: Node3D, pet: Node3D)
 const PET_UPDATE_EVERY := 20.0 / 60.0
@@ -21081,6 +21121,7 @@ func _dismiss_hero_pet(e: Dictionary, dies := false) -> void:
 	hero_pets.erase(e)
 	if not is_instance_valid(e["piece"]):
 		return
+	(e["piece"] as Node3D).remove_meta("let_go")
 	var piece: Node3D = e["piece"]
 	hero_pet_dismissed.emit(e["owner"] if is_instance_valid(e["owner"]) else null, piece)
 	if scripting != null and piece.has_meta("script_id"):
@@ -21331,7 +21372,7 @@ func _pets_leave_world() -> void:
 	for e: Dictionary in hero_pets:
 		if not is_instance_valid(e["piece"]):
 			continue
-		if bool(e["travels"]) and float(e["until"]) > now and not (e["piece"] as Node3D).get_meta("dead", false):
+		if bool(e["travels"]) and int(e["kind"]) != PET_HIRELING_COPY and float(e["until"]) > now and not (e["piece"] as Node3D).get_meta("dead", false):
 			pets_travelling.append({"actor": e["actor"], "power": e["power"], "kind": e["kind"], "until": e["until"],
 					"max": e["max"], "scalar": e["scalar"], "rift_kept": e.get("rift_kept", false),
 					"act": e.get("act", -1)})
@@ -22553,6 +22594,8 @@ func drop_carried(item: Dictionary, fresh := 0) -> void:
 		many = int(carried_entry(item).get("count", 1))
 		_take_from_bag(item, true)
 	drop_item(item, many)
+	if power_scripts != null and fresh == 0:  # it left the bag, as a sold one does (ours)
+		power_scripts.call("hero_event", "OnItemSoldEffect", [-1.0])
 
 
 ## A right click on a carried item: a gem picked up to be set in a socket (a second right click puts it
@@ -22584,7 +22627,8 @@ func _use_type(item: Dictionary) -> int:
 
 
 ## Its actor's Powerup Power (0x10705) started on the hero when its script runs here: true when it ran.
-func _cast_item_power(item: Dictionary) -> bool:
+## `uses_up`: the script takes the item away itself (its PowerGetAlternateSourceActor), not the caller.
+func _cast_item_power(item: Dictionary, uses_up := false) -> bool:
 	var g := _native_game()
 	var actor := String(item.get("actor", ""))
 	if g == null or power_scripts == null or actor.is_empty() or not g.call("has", actor):
@@ -22595,7 +22639,7 @@ func _cast_item_power(item: Dictionary) -> bool:
 	var power := "Power\\%s.pow" % String(g.call("sno_name", 29, int(h)))
 	if not bool(power_scripts.call("runs", power)):
 		return false
-	power_scripts.call("cast_by", power, walker, walker, walker.position)
+	power_scripts.call("start_whole", power, {"item_used": item} if uses_up else {})
 	return true
 
 
@@ -22762,6 +22806,9 @@ func use_carried(item: Dictionary) -> void:
 			_take_from_bag(item, false)
 		_status("%s: %d / %d" % [_item_name(item), int(life), int(life_max)])
 		_show_progress()
+		return
+	if _cast_item_power(item, true):  # its actor's own power (a scroll, wings): its script uses it up when it does
+		_status(_item_name(item))
 		return
 	_status("%s: %s" % [_item_name(item), _word("Cannot use this item")])
 
@@ -23882,6 +23929,8 @@ func _open_chest(piece: Node3D, opening: Dictionary) -> bool:
 	if g == null or piece.get_meta("looted", false) or _gizmo_of(piece) != GIZMO_CHEST:
 		return false
 	achieve_sno(AchievementsLib.CHEST, 1, String(piece.get_meta("actor", "")))
+	if power_scripts != null:
+		power_scripts.call("hero_event", "OnGizmoOperatedEffect", [piece, float(GIZMO_CHEST)])
 	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
 	var tags: Dictionary = info.get("tags", {})
 	var contact := 0.0
@@ -29306,6 +29355,7 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 		for k: String in dot_over:
 			total -= float((dot_over[k] as Array)[0])
 		total = maxf(total, 0.0)
+	var warded := 0.0
 	var block := minf(1.0, minf(1.0, float(gear.get("block_chance", 0.0))) + float(gear.get("block_uncapped", 0.0)))
 	if block > 0.0 and randf() < block:
 		float_number(walker, FLOAT_BLOCK)
@@ -29314,16 +29364,21 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 		var unblocked := total
 		total = maxf(0.0, total - (float(gear.get("block_min", 0.0)) + randf() * float(gear.get("block_delta", 0.0)))
 				* (1.0 + float(gear.get("block_percent", 0.0))))
+		warded = unblocked - total
 		achieve(AchievementsLib.BLOCKED_DAMAGE, -1, {"piece": piece}, int(unblocked - total))
 	if not power.is_empty():
 		achieve(AchievementsLib.HIT_BY_POWER, sno_of_power(power), {"piece": piece})
 	if not harmless:
 		if total > 0.0:
 			achieve(AchievementsLib.HURT_BY_POWER, sno_of_power(power), {"piece": piece})
-		var outer_blow := blow_power
+		var outer_blow := [blow_power, blow_mode, blow_blocked]
 		blow_power = power
+		blow_mode = delivery
+		blow_blocked = warded
 		_hero_loses(total, kind, piece)
-		blow_power = outer_blow
+		blow_power = outer_blow[0]
+		blow_mode = outer_blow[1]
+		blow_blocked = outer_blow[2]
 	for k: String in dot_over:
 		_hero_add_dot(power, k, float((dot_over[k] as Array)[0]), float((dot_over[k] as Array)[1]))
 	if thorny:
@@ -29356,6 +29411,8 @@ func _taken() -> float:
 	return shrines.call("taken") if shrines != null else 1.0  # a Blessed shrine's buff
 
 
+var blow_mode := 0         # its delivery (DELIVERY_*), and what a block took off it
+var blow_blocked := 0.0
 var blow_power := ""  # the power of the blow the hero is taking, for the scripts that ask (power_scripts.gd hero_hit)
 
 
@@ -29810,7 +29867,7 @@ func _hero_dies() -> void:
 	if int(current_hero.get("rest_xp", 0)) > 0:  # the rest experience is lost
 		current_hero["rest_xp"] = 0
 		_show_progress.call_deferred()
-	glory_until = 0.0  # Nephalem Glory goes at death
+	_end_glory()  # Nephalem Glory goes at death
 	for buff_key: String in skill_buffs.keys():  # the skills' buffs too (removed on death), but the generic
 		# attribute buff spell effect's, kept through death (braki2 114)
 		var kept: Array = (skill_buffs[buff_key] as Array).filter(func(b: Dictionary) -> bool: return bool(b.get("persist", false)))

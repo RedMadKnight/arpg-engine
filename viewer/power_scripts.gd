@@ -50,6 +50,7 @@ extends Node
 
 const Lua := preload("res://viewer/lua_vm.gd")
 const HydraMonsters := preload("res://viewer/hydra_monsters.gd")
+const HydraItems := preload("res://viewer/hydra_items.gd")
 const ParticleSystemLib := preload("res://viewer/particle_system.gd")
 const SkillsLib := preload("res://viewer/skills.gd")
 const PowerRules := preload("res://viewer/power_rules.gd")
@@ -128,7 +129,9 @@ const SENT_EVENTS := ["PeriodicEffect", "OnDoDamageEffect", "OnHitEffect", "OnGe
 		"OnCostEffect", "OnKillEffect", "OnExpirationEffect", "OnRemovalEffect", "OnDeathEffect", "OnMessageEffect",
 		"OnPetAddEffect", "OnEquipmentChangeEffect", "OnSkillChangeEffect", "OnItemPickupEffect", "OnDodgeEffect",
 		"OnFirstHitAttemptEffect", "OnCorpseConsumedEffect", "OnHitWithCrowdControlEffect", "OnAssistEffect",
-		"OnKnockbackLandEffect", "OnGetHitWithCrowdControlEffect", "OnPetDismissEffect", "OnHealFromSkillEffect"]  # (equipment, skill change, assist and knockback land enabled, not sent yet: ours)
+		"OnKnockbackLandEffect", "OnGetHitWithCrowdControlEffect", "OnPetDismissEffect", "OnHealFromSkillEffect",
+		"OnReflectEffect", "OnCalloutEventEffect", "OnGizmoOperatedEffect", "OnWreckableDestroyedEffect",
+		"OnPowerDamageInitEffect", "OnLootDropEffect", "OnLevelEffect", "OnItemSoldEffect"]  # (equipment, skill change, assist and knockback land enabled, not sent yet: ours)
 ## CROWD_CONTROL_* of the engine's control kinds (OnHitWithCrowdControlEffect).
 const CC_NUMBERS := {"stun": 0, "immobilize": 1, "root": 1, "fear": 2, "freeze": 3, "blind": 4, "charm": 5,
 		"slow": 6, "chill": 7, "knockback": 11}
@@ -911,6 +914,12 @@ func _apply_buff(inst: Dictionary, n: int, holder: float) -> bool:
 			"persist": t["persist"], "next_tick": INF, "icd_until": 0.0,
 			"channel": bool(t.get("channel", false)), "lockout": bool(t.get("lockout", false)),
 			"data": float(t.get("data", 0.0)), "data_f": float(t.get("data_f", 0.0)), "shield": float(t.get("shield", 0.0))}  # its stored values (a new one's)
+	if int(t.get("exclusive", 0)) > 0:  # another power's of the same exclusive type goes
+		for other: String in live.keys():
+			for r: Dictionary in (live.get(other, []) as Array).duplicate():
+				if float(r["holder"]) == holder and String(r["inst"]["power"]) != String(inst["power"]) \
+						and int((_template(r["inst"], int(r["n"])) as Dictionary).get("exclusive", 0)) == int(t["exclusive"]):
+					_remove_record(r, 0, true)
 	var periodic: Array = rec["events"].get("PeriodicEffect", [])
 	if not periodic.is_empty() and float(periodic[1]) > 0.0:
 		rec["next_tick"] = now + (TICK if bool(periodic[0]) else float(periodic[1]))
@@ -1232,6 +1241,45 @@ func dealing(piece: Node3D, amount: float, kind: String, crit: bool, power: Stri
 	return out
 
 
+## The hero's blow at `piece` before its critical roll: OnPowerDamageInitEffect of the hero's buffs; whether one
+## makes it critical (PowerBuffAppliedDamageForceCrit).
+func forced_crit(piece: Node3D, power: String) -> bool:
+	var list := _listening(HERO, "OnPowerDamageInitEffect")
+	if list.is_empty() or not applied.is_empty():
+		return false
+	applied = {"amount": 0.0, "factor": 1.0, "target": _id(piece), "kind": "", "crit": false, "power": power, "mode": delivering_mode}
+	for r: Dictionary in list:
+		_buff_event(r, "OnPowerDamageInitEffect", [HERO, _id(piece)])
+	var out := bool(applied.get("forced_crit", false))
+	applied = {}
+	return out
+
+
+## Something the hero did or met, told to its buffs (`event` with `args` after the hero): a gizmo used (its
+## actor, its ACTORGIZMO_*), a thing smashed, a callout (CET_*), a level gained.
+func hero_event(event: String, args: Array = []) -> void:
+	for r: Dictionary in _listening(HERO, event):
+		_buff_event(r, event, ([HERO] + args).map(func(x: Variant) -> Variant: return _id(x) if x is Node3D else x))
+
+
+## Every buff of `power` taken off the hero.
+func take_off(power: String) -> void:
+	for r: Dictionary in _records(power, -1, HERO):
+		_remove_record(r, 0, true)
+
+
+## An item fell to the ground at `at`: OnLootDropEffect (the hero, where it lies, its game balance id, 1).
+func loot_fell(item: Dictionary, at: Vector3) -> void:
+	var list := _listening(HERO, "OnLootDropEffect")
+	if list.is_empty():
+		return
+	var id := next_actor
+	next_actor += 1.0
+	proxies[id] = {"at": at, "facing": 0.0, "until": _now() + 1.0}
+	for r: Dictionary in list:
+		_buff_event(r, "OnLootDropEffect", [HERO, id, float(int(item.get("gbid", -1))), 1.0])
+
+
 ## A blow of the hero's landed (`dealt` life): OnHitEffect of the hero's buffs, OnGetHitEffect of the
 ## foe's. (The attacker comes first, then the one hit: Punish strikes its first back, Storm Armor's
 ## and the Illusionist's second is their holder; as with OnDodgeEffect.)
@@ -1343,10 +1391,12 @@ func dodged(by: Variant) -> void:
 func hero_hit(amount: float, by: Variant, kind := "", over_time := false) -> void:
 	var attacker := _id(by) if by is Node3D else NO_ACTOR
 	var before := applied
-	var mode := PDM_DOT if over_time else (PDM_THORNS if kind == "thorns" else PDM_MELEE)
+	var mode := PDM_DOT if over_time else (PDM_THORNS if kind == "thorns" else maxf(float(main.get("blow_mode")), PDM_MELEE))
 	# (and what they strike back sets off no more: two that reflect would not end)
 	var power := "" if over_time else String(main.get("blow_power"))
 	applied = {"amount": amount, "factor": 1.0, "target": HERO, "kind": kind, "crit": false, "power": power, "mode": mode}
+	if not over_time and float(main.get("blow_blocked")) > 0.0:
+		applied["blocked"] = float(main.get("blow_blocked"))
 	for r: Dictionary in _listening(HERO, "OnGetHitEffect"):
 		_buff_event(r, "OnGetHitEffect", [attacker, HERO, amount, mode])
 	applied = before
@@ -1787,7 +1837,10 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 	main.payload_flags = {"raw": _flag([p.get("PowerPayloadSetIgnoreDamageBonusAndReduction", 0.0)], 0),
 			"always_get_hit": _flag([p.get("PowerPayloadSetAlwaysCauseGetHit", 0.0)], 0),
 			"crit_bonus": _num([p.get("PowerPayloadSetCritDamageBonusPercent", 0.0)], 0, 0.0),
+			"crit_chance": _num([p.get("PowerPayloadSetAdditionalCritChance", 0.0)], 0, 0.0),
 			"no_get_hit": _flag([p.get("PowerPayloadSetNeverCauseGetHit", 0.0)], 0)}
+	if p.has("PowerPayloadSetCritCap"):
+		main.payload_flags["crit_cap"] = _num([p["PowerPayloadSetCritCap"]], 0, 1.0)
 	var outer_skill: String = main.blow_skill  # (the hero may have cast another since)
 	main.blow_skill = String(current["power"])
 	if float(p["scalar"]) > 0.0:
@@ -1879,7 +1932,11 @@ func _deliver_to_hero(p: Dictionary) -> void:
 	if blow.is_empty():
 		blow = {"physical": float(main.call("monster_hit", true))}
 	var outer_blow: String = main.blow_power
+	var outer_mode: int = main.blow_mode
 	main.blow_power = String(current.get("power", ""))
+	main.blow_mode = int(p.get("mode", 0.0))
+	var outer_block: float = main.blow_blocked
+	main.blow_blocked = 0.0
 	var by := float(current.get("reflect_scalar", 1.0))
 	for d: Array in p.get("periodic", []):  # its whole evenly over its seconds (part 3, 3.4)
 		_hero_dot(String(d[0]) if not String(d[0]).is_empty() else "physical", float(d[1]), float(main.call("unscaled", float(d[2]))))
@@ -1901,6 +1958,8 @@ func _deliver_to_hero(p: Dictionary) -> void:
 	else:
 		main.call("hurt_hero_by", dealt, _foe_or_none(owner))
 	main.blow_power = outer_blow
+	main.blow_mode = outer_mode
+	main.blow_blocked = outer_block
 	current["hits"] = int(current["hits"]) + 1
 
 
@@ -2165,6 +2224,14 @@ func _meet(id: float, pr: Dictionary, a: Vector3, b: Vector3) -> void:
 		if not projectiles.has(id) or bool(pr["gone"]):
 			return
 		(pr["hit"] as Array).append(t)
+		if t == HERO and not _hero_side(inst):  # a buff may turn it back (OnReflectEffect, by its chance)
+			for r: Dictionary in _listening(HERO, "OnReflectEffect"):
+				if randf() < float((r["events"]["OnReflectEffect"] as Array)[1]):
+					_buff_event(r, "OnReflectEffect", [HERO, id])
+				if not projectiles.has(id) or _hero_side(pr["inst"]):
+					break  # turned back: another would turn it round again
+			if not projectiles.has(id) or bool(pr["gone"]) or _hero_side(pr["inst"]):
+				return
 		if not _impact(id, t):
 			return
 
@@ -2872,7 +2939,6 @@ func _hydra_last() -> void:
 			return [0.0]
 		var gems: Variant = main.get("legendary_gems")
 		return [float((gems.call("count_socketed") as int)) if gems != null and gems.has_method("count_socketed") else 0.0])
-	_h("PowerGetItemLevel", func(_a: Array) -> Array: return [float(ITEM_LEVEL_DEFAULT)])  # ours: a level 70 item
 	_h("PowerGetPetTypeFromItemSlot", func(_a: Array) -> Array: return [ITEM_PET_KIND])
 	# --- the rest ---
 	_h("ReferenceParticle", func(a: Array) -> Array: return [_arg(a, 0)])
@@ -2960,9 +3026,10 @@ func _hydra_rest() -> void:
 			(p["cc"] as Array).append(["immobilize", _num(a, 1) + randf() * maxf(_num(a, 2), 0.0), 0.0, 1.0])
 		return [])
 	for flag: String in ["PowerPayloadSetIgnoreDamageBonusAndReduction", "PowerPayloadSetPetAOEDamageScalar",
-			"PowerPayloadSetNeverCauseGetHit", "PowerPayloadSetCritDamageBonusPercent", "PowerPayloadSetDeathReplacementType"]:
+			"PowerPayloadSetNeverCauseGetHit", "PowerPayloadSetCritDamageBonusPercent", "PowerPayloadSetDeathReplacementType",
+			"PowerPayloadSetAdditionalCritChance", "PowerPayloadSetCritCap"]:
 		var name := flag
-		_h(name, func(a: Array) -> Array:  # kept on the payload: _deliver reads the first, third and fourth
+		_h(name, func(a: Array) -> Array:  # kept on the payload: _deliver reads all but the pet scalar and the death's
 			# (ours: the pets take no damage here, so the pet scalar finds nothing to scale)
 			var p := _payload(_arg(a, 0))
 			if not p.is_empty():
@@ -3578,7 +3645,6 @@ func _hydra_rest() -> void:
 			if row is Dictionary and _item_label(row, int(_num(a, 0, -1.0))):
 				return [true]
 		return [false])
-	_h("ActorGetGemCount", func(_a: Array) -> Array: return [0.0])  # ours: the items keep no socketed gems yet
 	_h("PowerGetActorWeaponAverageDamage", func(a: Array) -> Array:  # (actor[, bonuses]): one blow's average
 		var p := _piece(_arg(a, 0))
 		if p == null:
@@ -3597,7 +3663,7 @@ func _pet_entry(piece: Node3D) -> Dictionary:
 	for e: Dictionary in main.hero_pets:
 		if e["piece"] == piece:
 			return e
-	return {}
+	return piece.get_meta("let_go", {}) if piece != null else {}  # (PowerPlayerRemovePet)
 
 
 const SUMMON_KIND := -1  # a script's summon before PowerPlayerAddPet makes it a pet of some type (ours)
@@ -3642,6 +3708,9 @@ func _hydra_summons() -> void:
 		var e := _pet_entry(_piece(_arg(a, 0)))
 		if e.is_empty():
 			return []
+		if (e["piece"] as Node3D).has_meta("let_go"):  # let go before: a pet again
+			(e["piece"] as Node3D).remove_meta("let_go")
+			main.hero_pets.append(e)
 		var kind := int(_num(a, 1, 10.0))
 		var most := int(_num(a, 2))
 		e["kind"] = kind
@@ -3788,13 +3857,24 @@ func _start_power(owner: float, target: Node3D, point: Vector3, power: String, m
 	if not _non_animation(power):
 		# ours: an animated power started by a script plays no animation here; its first enabled contact
 		# comes at START_CONTACT, its end at START_END (the game: the owner's main action, its keyframes)
-		var tree := main.get_tree()
-		for n in 4:
-			if contact_enabled(power, n):
-				tree.create_timer(START_CONTACT).timeout.connect(func() -> void: contact(run, n))
-				break
-		tree.create_timer(START_END).timeout.connect(func() -> void: finish(run))
+		_run_contacts(run, power)
 	return true
+
+
+## An item's power started on the hero, its contact and end told as _start_power tells them.
+func start_whole(power: String, more := {}) -> void:
+	var run := cast_by(power, main.walker, main.walker, main.walker.position, more)
+	if not run.is_empty() and not _non_animation(power):
+		_run_contacts(run, power)
+
+
+func _run_contacts(run: Dictionary, power: String) -> void:
+	var tree := main.get_tree()
+	for n in 4:
+		if contact_enabled(power, n):
+			tree.create_timer(START_CONTACT).timeout.connect(func() -> void: contact(run, n))
+			break
+	tree.create_timer(START_END).timeout.connect(func() -> void: finish(run))
 
 
 const ATTR_DROPS_NO_LOOT := 476
@@ -3895,6 +3975,7 @@ func _build_hydra() -> void:
 	_hydra_buffs()
 	_hydra_buff_events()
 	_hydra_looks()
+	HydraItems.install(self)
 	HydraMonsters.install(self)  # the rest of what the monsters' powers call
 
 
@@ -4151,6 +4232,13 @@ func _hydra_actors() -> void:
 			150:  # Resource_Cur
 				if id == HERO:
 					main.resource = maxf(0.0, value)
+			1381:  # Damage_Bonus_From_Nephalem_Glory
+				if id == HERO:
+					main.glory_damage = value
+			ATTR_DROPS_NO_LOOT, 477:  # 477 Grants_No_XP
+				var p := _piece(id)
+				if p != null and p != main.walker:
+					p.set_meta("drops_no_loot" if int(_num(a, 2)) == ATTR_DROPS_NO_LOOT else "grants_no_xp", value != 0.0)
 		return [])  # ours: other attributes are not kept per actor
 	_h("PowerRemoveNegativeBuffs", func(a: Array) -> Array:  # (actor): free of its controls, its harmful buffs gone
 		var id := _num(a, 0, NO_ACTOR)
@@ -4287,7 +4375,10 @@ func _hydra_actors() -> void:
 			_end_beam(_num(a, 0, NO_ACTOR))
 		_proxy_gone(_num(a, 0, NO_ACTOR))
 		var p := _piece(_arg(a, 0))
-		if _is_foe(p):
+		var pet := _pet_entry(p)
+		if not pet.is_empty():
+			main.call("_dismiss_hero_pet", pet, true)
+		elif _is_foe(p):
 			main.call("kill_foe", p, true, true)
 		return [])
 	hydra.set_value("PowerActorKill", hydra.get_value("ActorKill"))
@@ -4298,7 +4389,9 @@ func _hydra_actors() -> void:
 			_end_beam(_num(a, 0, NO_ACTOR))
 		_proxy_gone(_num(a, 0, NO_ACTOR))
 		var p := _piece(_arg(a, 0))
-		if p != null and p != main.walker and p != main.follower_piece and p.get_meta("creature", false) \
+		if p != null and p.has_meta("let_go"):
+			main.call("_dismiss_hero_pet", _pet_entry(p), false)
+		elif p != null and p != main.walker and p != main.follower_piece and p.get_meta("creature", false) \
 				and not p.has_meta("hero_pet"):  # seen or not (ours: a pet of the hero's still goes by its own time)
 			main.call("delete_foe", p)
 		return [])
@@ -4669,7 +4762,8 @@ func _hydra_payloads() -> void:
 		return [])
 	for flag: String in ["PowerPayloadSetKnockbackStyle", "PowerPayloadSetKnockbackFromPlacePositionFromCursorPosition",
 			"PowerPayloadSetKnockbackDirectionFromCursorFacing", "PowerPayloadSetProcScalar", "PowerPayloadSetAlwaysHits",
-			"PowerPayloadSetCanCrit", "PowerPayloadSetAdditionalCritChance", "PowerPayloadDisableHitEffects",
+			"PowerPayloadSetIgnoreCharmDamageScalar",
+			"PowerPayloadSetCanCrit", "PowerPayloadDisableHitEffects",
 			"PowerPayloadSetTriggersHitProcs"]:
 		_h(flag, func(_a: Array) -> Array: return [])
 	_h("PowerPayloadApplyToTarget", func(a: Array) -> Array:
@@ -4973,7 +5067,6 @@ func _hydra_buffs() -> void:
 	_h("PowerBuffAppliedDamageGetDamageTypeAmount", func(a: Array) -> Array:
 		var kind := String(applied.get("kind", ""))
 		return [float(applied.get("amount", 0.0)) if _kind(_arg(a, 0)) == (kind if not kind.is_empty() else "physical") else 0.0])
-	_h("PowerBuffAppliedDamageWasBlocked", func(_a: Array) -> Array: return [false])  # the engine has no block
 	_h("PowerBuffAppliedDamageGetProcCoefficient", func(_a: Array) -> Array: return [1.0])
 	_h("PowerBuffAppliedDamageDoRollAgainstProcCoefficient", func(a: Array) -> Array: return [randf() < _num(a, 0, 1.0)])
 
@@ -4986,6 +5079,8 @@ func _hydra_buff_events() -> void:
 			var events: Dictionary = _template(current, _index(_arg(a, 0)))["events"]
 			if event == "PeriodicEffect":
 				events[event] = [_truth(a, 2), _num(a, 1, 1.0)]
+			elif event == "OnReflectEffect":  # (n, its chance)
+				events[event] = [true, _num(a, 1)]
 			else:
 				events[event] = [_truth(a, 1), 0.0]
 			return [])

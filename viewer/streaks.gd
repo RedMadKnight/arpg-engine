@@ -208,6 +208,8 @@ func _watch() -> void:
 			var bonus: float = main.call("global_value", "massacre_xp_bonus_%d" % t, 1.0)
 			var xp := 0 if main.hero_dead and bool(main.call("hero_hardcore")) else pays(pooled, bonus)
 			report = {"tier": t, "kills": count, "bonus": bonus}
+			if main.power_scripts != null:
+				main.power_scripts.call("hero_event", "OnCalloutEventEffect", [1.0])  # CET_KILL_MONSTER
 			if xp > 0:
 				main.call("_gain_xp", main.call("_native_game"), xp)
 	if things > 0 and now > things_last + THINGS_TIME:

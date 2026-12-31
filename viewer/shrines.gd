@@ -336,6 +336,12 @@ func used_up(piece: Node3D) -> bool:
 	return spent.has(key) or wells.has(key) and int(wells[key]["charges"]) <= 0
 
 
+## The hero's buffs hear of the use (OnGizmoOperatedEffect).
+func _told(piece: Node3D, info: Dictionary) -> void:
+	if main.get("power_scripts") != null:
+		main.power_scripts.call("hero_event", "OnGizmoOperatedEffect", [piece, float(info.get("gizmo_type", -1))])
+
+
 ## Uses a shrine, pylon or well the hero reached: true when `piece` is one (used or not).
 func use(piece: Node3D) -> bool:
 	var kind := _kind(piece)
@@ -350,6 +356,7 @@ func use(piece: Node3D) -> bool:
 			return true
 		pool["charges"] = int(pool["charges"]) - 1
 		main.call("grant_rest_xp")
+		_told(piece, info)
 		_heal()
 		_flare(piece)
 		_on_hero(HEAL_ON_HERO, 2.0)
@@ -368,6 +375,7 @@ func use(piece: Node3D) -> bool:
 		if int(well["charges"]) >= int(well["max"]):
 			well["next"] = _now() + float(well["every"])  # the recharge counts from the first use
 		well["charges"] = int(well["charges"]) - 1
+		_told(piece, info)
 		_heal()
 		_flare(piece)
 		_on_hero(HEAL_ON_HERO, 2.0)
@@ -381,6 +389,7 @@ func use(piece: Node3D) -> bool:
 	var of_script: bool = scripting != null and bool(scripting.call("awaits_use", piece))
 	spent[key] = {"until": INF if of_script else _now() + SHRINE_RENEW, "piece": piece}
 	piece.set_meta("shrine_used", true)
+	_told(piece, info)
 	_light(piece, false)  # its light goes out until it renews
 	main.call("_change_look", piece, MESSAGE_USED)
 	_flare(piece)

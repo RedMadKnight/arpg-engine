@@ -2277,6 +2277,8 @@ class OnlyHero extends Node:
 	var used_things := {}
 	var walker: Node3D = null
 	var blow_power := "Power\\Spear.pow"
+	var blow_mode := 0
+	var blow_blocked := 0.0
 	var channel := {}
 	func _hero_act() -> int: return 0
 

@@ -683,6 +683,8 @@ func _initialize() -> void:
 	check(game.list("actor/*.ACR").size() == 3, "list folds case and slashes")
 	# the CoreTOC index inside the archive (make_cpk_fixture.TOC)
 	check(game.index_size() == 18, "index has 18 names, got " + str(game.index_size()))
+	check(game.formula_table(14, 70) == 0.0 and game.formula_table(-1, -1) == 0.0 and game.formula_table(1 << 40, 3) == 0.0,
+			"formula tables: 0 outside them")
 	check(game.index_unread().is_empty(), "index read: " + str(game.index_unread()))
 	check(game.sno_name(1, 10) == "TA_Box", "sno_name(1, 10)")
 	check(game.sno_name(1, -7) == "TA Gate (Prison)", "sno_name of a negative handle")

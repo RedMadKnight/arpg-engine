@@ -23,7 +23,9 @@ const LENT := {
 	"ActorSetHitPointsPercent": [[0], ""], "ActorGetLevel": [[0], ""], "ActorGetWorld": [[0], ""],
 	"ActorPlaySimpleConversation": [[0, 1, 2], ""], "MinimapDeactivateMarker": [[0], ""], "MusicPlay": [[], ""],
 	"GizmoPlayAnim": [[0], ""], "QActorFaceActor": [[0, 1], ""], "QActorWait": [[0], ""], "ReferenceWorld": [[], ""],
-	"ReferenceConversation": [[], ""], "GameGetDifficulty": [[], ""], "Trace": [[], ""],
+	"ActorDisable": [[0], ""], "ActorIsEnabled": [[0], ""], "ActorIsAIEnabled": [[0], ""],
+	"ActorMakeHireling": [[0, 1], ""], "GetMarkerTagGenericScriptActor": [[0], ""],
+	"QuestIsActive": [[], ""], "QuestMeterSetAmount": [[], ""], "ReferenceConversation": [[], ""], "GameGetDifficulty": [[], ""], "Trace": [[], ""],
 }
 
 
@@ -47,6 +49,10 @@ static func install(s: Object) -> void:
 ## A level script's call `name` made for a power: its actors told by the level scripts' numbers (one
 ## they do not know yet is taken in), its answer by the powers'.
 static func lend(s: Object, name: String, a: Array) -> Array:
+	return lend_named(s, name, a, LENT[name][0], String(LENT[name][1]))
+
+
+static func lend_named(s: Object, name: String, a: Array, who: Array, gives := "") -> Array:
 	var world: Object = s.get("main").get("scripting")
 	if world == null:
 		return [null]
@@ -54,15 +60,15 @@ static func lend(s: Object, name: String, a: Array) -> Array:
 	if not fn is Callable:
 		return [null]
 	var args := a.duplicate()
-	for i: int in LENT[name][0]:
+	for i: int in who:
 		if i < args.size():
 			args[i] = _world_number(s, world, args[i])
-			if args[i] == null and i == int(LENT[name][0][0]):  # about no actor the world knows (a projectile)
-				return [] if String(LENT[name][1]).is_empty() else [s.NO_ACTOR]
+			if args[i] == null and i == int(who[0]):  # about no actor the world knows (a projectile)
+				return [] if gives.is_empty() else [s.NO_ACTOR]
 	var got: Variant = (fn as Callable).call(args)
 	if not got is Array or (got as Array).is_empty():
 		return []
-	match String(LENT[name][1]):
+	match gives:
 		"actor":
 			return [_power_number(s, world, got[0])]
 		"actors":

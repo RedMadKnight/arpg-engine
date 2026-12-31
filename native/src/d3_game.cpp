@@ -2619,6 +2619,11 @@ Dictionary D3Game::power_evaluate(const String &name, int64_t tag, const Diction
 	return out;
 }
 
+double D3Game::formula_table(int64_t row, int64_t column) const {
+	const auto read = table_of(formula_tables_);
+	return read && row < 4096 ? read(int32_t(row), int32_t(column)) : 0.0;
+}
+
 Dictionary D3Game::formula_run(const PackedByteArray &code, const Dictionary &values, const String &random_mode,
 		int64_t seed) {
 	Dictionary out;
@@ -5585,6 +5590,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("string_list", "name"), &D3Game::string_list);
 	ClassDB::bind_method(D_METHOD("particle_info", "name"), &D3Game::particle_info);
 	ClassDB::bind_method(D_METHOD("power_info", "name"), &D3Game::power_info);
+	ClassDB::bind_method(D_METHOD("formula_table", "row", "column"), &D3Game::formula_table);
 	ClassDB::bind_method(D_METHOD("formula_run", "code", "values", "random_mode", "seed"),
 			&D3Game::formula_run, DEFVAL(Dictionary()), DEFVAL(String()), DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("power_evaluate", "name", "tag", "values", "random_mode", "seed"),

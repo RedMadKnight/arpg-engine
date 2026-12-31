@@ -379,6 +379,8 @@ func sell(item: Dictionary) -> int:
 	main.set("gold", int(main.get("gold")) + gain)
 	main.call("to_buyback", item, count)
 	main.call("shop_traded", item, gain)
+	if main.get("power_scripts") != null:
+		main.power_scripts.call("hero_event", "OnItemSoldEffect", [-1.0])
 	note.text = "%s: +%d" % [String(main.call("_item_name", item)), gain]
 	refresh()
 	return gain

@@ -17854,7 +17854,8 @@ func _watch_boss(delta: float) -> void:
 		return
 	boss_clock = 0.25
 	var near := walker.position
-	for one: Variant in _actors_near(walker.global_position, BOSS_NEAR):
+	var held: Array = [boss_piece] if boss_piece != null else []  # the one shown first: two do not take turns
+	for one: Variant in held + _actors_near(walker.global_position, BOSS_NEAR):
 		if not is_instance_valid(one):
 			continue
 		var piece: Node3D = one

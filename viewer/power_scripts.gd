@@ -1385,6 +1385,7 @@ func world_changed() -> void:
 		for r: Dictionary in (live.get(key, []) as Array).duplicate():
 			if float(r["holder"]) != HERO:
 				_remove_record(r, REASON_DEATH, false)
+	given.clear()
 	actor_ids.clear()
 	actor_pieces.clear()
 	for id: float in proxies.keys():

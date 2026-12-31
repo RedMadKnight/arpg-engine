@@ -35,9 +35,10 @@ while ($true) {
     if ($GameDir -ne "") {
         $GameDir = $GameDir.Trim().Trim('"')
         if ((Test-Path (Join-Path $GameDir "Common.cpk")) -and (Test-Path (Join-Path $GameDir "CoreCommon.cpk"))) { break }
-        Write-Host "No Common.cpk and CoreCommon.cpk in: $GameDir" -ForegroundColor Yellow
+        if ((Test-Path $GameDir) -and (Get-ChildItem $GameDir -Recurse -Filter "*.mpq" -ErrorAction SilentlyContinue | Select-Object -First 1)) { break }
+        Write-Host "No Common.cpk and CoreCommon.cpk, and no .mpq files, in: $GameDir" -ForegroundColor Yellow
     }
-    $GameDir = Read-Host "Folder with the game's .cpk files (Act1.cpk, Common.cpk, CoreCommon.cpk ...)"
+    $GameDir = Read-Host "Folder with the game's .cpk files (Act1.cpk, Common.cpk, CoreCommon.cpk ...), or a PC copy's .mpq files"
 }
 $GameDir = (Resolve-Path $GameDir).Path
 Write-Host "Game files: $GameDir"

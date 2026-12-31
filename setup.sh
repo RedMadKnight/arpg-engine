@@ -34,9 +34,13 @@ need() { command -v "$1" >/dev/null 2>&1 || fail "Missing: $1 ($2)"; }
 
 # --- 1. the game folder ---
 step "The game folder"
-while [ -z "$GAME_DIR" ] || [ ! -f "$GAME_DIR/Common.cpk" ] || [ ! -f "$GAME_DIR/CoreCommon.cpk" ]; do
-	[ -n "$GAME_DIR" ] && echo "No Common.cpk and CoreCommon.cpk in: $GAME_DIR"
-	read -r -p "Folder with the game's .cpk files (Act1.cpk, Common.cpk, CoreCommon.cpk ...): " GAME_DIR
+has_game() {
+	[ -f "$1/Common.cpk" ] && [ -f "$1/CoreCommon.cpk" ] && return 0
+	[ -d "$1" ] && [ -n "$(find "$1" -iname '*.mpq' -print -quit 2>/dev/null)" ]
+}
+while [ -z "$GAME_DIR" ] || ! has_game "$GAME_DIR"; do
+	[ -n "$GAME_DIR" ] && echo "No Common.cpk and CoreCommon.cpk, and no .mpq files, in: $GAME_DIR"
+	read -r -p "Folder with the game's .cpk files (Act1.cpk, Common.cpk, CoreCommon.cpk ...), or a PC copy's .mpq files: " GAME_DIR
 	GAME_DIR="${GAME_DIR%\"}"; GAME_DIR="${GAME_DIR#\"}"
 done
 GAME_DIR="$(cd "$GAME_DIR" && pwd)"

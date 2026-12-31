@@ -29,7 +29,8 @@ navigation and collision are read only this way. The tests use only a synthetic 
 ## How to start
 
 You need the `.cpk` archives of a game copy you own (the folder with `Act1.cpk`, `Common.cpk`,
-`CoreCommon.cpk` and so on). The setup script does the rest.
+`CoreCommon.cpk` and so on). The setup script does the rest. The `.mpq` archives of an old PC copy
+are opened too, but the engine has not been tried on a real one yet (see "MPQ archives" below).
 
 **Windows**: double-click `setup.cmd` (or run `setup.cmd -GameDir "D:\Games\Diablo III\CPKs"`)
 and give it the folder of the `.cpk` files. It:
@@ -1466,6 +1467,19 @@ the keys as stored.
 
 ## Reading the game files directly (native module)
 
+### MPQ archives (PC copies)
+
+A folder with `.mpq` archives and no `.cpk` is read as a PC copy (`native/src/d3/mpq.cpp`, written from
+the format's public descriptions): header versions 1 to 4, encrypted files, sectors packed with zlib,
+bzip2, LZMA or as sparse data, update archives (`d3-update-base-<build>.mpq`: new, patched and removed
+files, the highest build first) and the archives of a language. Not read: archives with only HET and BET
+tables, PKWARE "implode", audio codecs.
+
+This was tested on made-up archives only (`tests/make_mpq_fixture.py`). The records inside are read with
+the Switch copy's layouts, and a PC copy may differ from them, the more so the older its version; that is
+still to be checked on real files. A PC copy of patch 2.2.0 or later keeps its data in CASC storage, not in
+MPQ archives, and is not read.
+
 The engine is moving from exports to reading the game's `.cpk` archives itself, with no Python. The
 native module (`native/`, C++, a Godot GDExtension) holds the readers, ported from d3sno:
 
@@ -2251,8 +2265,8 @@ godot --headless --path . --script res://tests/run_tests.gd
 
 With the native module built, `tests/native_tests.gd` checks it on a small synthetic archive
 (made-up names and contents, written by `python -I -B tests/make_cpk_fixture.py` into
-`tests/fixture/cpk/`; the archive itself stays out of git, like every `*.cpk`, so run the
-generator once first):
+`tests/fixture/cpk/`, and MPQ ones by `tests/make_mpq_fixture.py` into `tests/fixture/mpq/`; the
+archives themselves stay out of git, like every `*.cpk` and `*.mpq`, so run both generators first):
 
 ```
 godot --headless --path . --script res://tests/native_tests.gd

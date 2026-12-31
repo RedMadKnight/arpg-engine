@@ -1057,7 +1057,7 @@ func _load_game_settings() -> void:
 
 
 func _update_game_label() -> void:
-	var lines := ["Game: " + (game.game_dir if not game.game_dir.is_empty() else "(choose the folder of the .cpk files)"),
+	var lines := ["Game: " + (game.game_dir if not game.game_dir.is_empty() else "(choose the folder of the .cpk or .mpq files)"),
 			"d3sno: " + (game.d3sno_dir if not game.d3sno_dir.is_empty() else "(choose the folder that holds d3sno)")]
 	lines.append("%d actors listed" % game.actors.size() if not game.actors.is_empty() else "Actor list not loaded yet")
 	game_label.text = "\n".join(lines)
@@ -35800,7 +35800,7 @@ func _build_ui() -> void:
 	dir_dialog.title = "Choose a d3sno export folder"
 	dir_dialog.dir_selected.connect(_open_export)
 	layer.add_child(dir_dialog)
-	game_dialog = _folder_dialog(layer, "Choose the game folder (the .cpk files)", func(dir: String) -> void:
+	game_dialog = _folder_dialog(layer, "Choose the game folder (the .cpk or .mpq files)", func(dir: String) -> void:
 		game.game_dir = dir
 		_set_setting("game_dir", dir)
 		_stop_server()

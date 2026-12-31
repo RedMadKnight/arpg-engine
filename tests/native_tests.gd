@@ -645,6 +645,32 @@ func _check_light(game: RefCounted) -> void:
 			"a world is not a light")
 
 
+## The PC game's archives (tests/make_mpq_fixture.py): a base, a locale's and an update with new, patched and
+## removed files; sectors packed each way, encrypted ones, a list that leaves a file out, one that is not read.
+func _check_mpq() -> void:
+	var dir := "res://tests/fixture/mpq"
+	if not FileAccess.file_exists(dir + "/CoreData.mpq"):
+		check(false, "no MPQ test archives; run python -I -B tests/make_mpq_fixture.py first")
+		return
+	var expected: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(dir + "/expected.json"))
+	var game: RefCounted = ClassDB.instantiate("D3Game")
+	check(game.open(ProjectSettings.globalize_path(dir)), "open the MPQ folder: " + str(game.get_error()))
+	check(game.archives().size() == 4, "four MPQ archives, got " + str(game.archives()))
+	var unread: Array = game.unread_archives()
+	check(unread.size() == 2, "a broken archive and a nameless file told of, got " + str(unread))
+	for name: String in expected["files"]:
+		var data: PackedByteArray = game.read(name)
+		check(game.get_error().is_empty(), "read %s: %s" % [name, game.get_error()])
+		check(game.sha256(name) == expected["files"][name], "bytes of " + name)
+		check(data.size() == int(expected["sizes"][name]), "size of " + name)
+	for name: String in expected["errors"]:
+		check(game.read(name).is_empty() and str(game.get_error()).contains(expected["errors"][name]),
+				"%s is refused: %s" % [name, game.get_error()])
+	check(not game.has("Actor\\TA_Gone.acr") and game.list("Actor\\TA_Gone*").is_empty(), "a file its update took away")
+	check(game.sno_name(1, 10) == "TA_Box" and game.sno_name(1, 11) == "TA_New", "the index, as the update has it")
+	check(game.has("Actor\\TA_New.acr"), "a file only the index names")
+
+
 func _initialize() -> void:
 	if not ClassDB.class_exists("D3Game"):
 		printerr("FAIL: the native module is not loaded (build it and run --import once)")
@@ -696,6 +722,7 @@ func _initialize() -> void:
 			"sno_group by the folder's names: %d %d" % [game.sno_group("Actor\\*.acr"), game.sno_group("Scene\\*.scn")])
 	check(game.sno_group("Appearance\\*.app") == -1, "sno_group of a name in three groups (TA_Rig) is not decided")
 	check(game.sno_group("Quest\\*.qst") == -1, "sno_group without indexed names is -1")
+	_check_mpq()
 	_check_appearance(game)
 	_check_animation(game)
 	_check_world(game)

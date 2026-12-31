@@ -20,6 +20,7 @@ struct InflateResult {
 	std::string error;    // not empty: the data is not a valid zlib stream
 };
 
-InflateResult zlib_inflate(const uint8_t *data, size_t size, size_t expected_out = 0);
+// `most_out`: more output than this is an error (checked by the match, so a little more may be made).
+InflateResult zlib_inflate(const uint8_t *data, size_t size, size_t expected_out = 0, size_t most_out = SIZE_MAX);
 
 }  // namespace d3

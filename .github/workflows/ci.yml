@@ -20,7 +20,8 @@ jobs:
         run: |
           python3 -I -B tests/make_fixture.py
           python3 -I -B tests/make_cpk_fixture.py
-          git diff --stat --exit-code -- tests/fixture/export tests/fixture/cpk/expected.json
+          python3 -I -B tests/make_mpq_fixture.py
+          git diff --stat --exit-code -- tests/fixture/export tests/fixture/cpk/expected.json tests/fixture/mpq/expected.json
 
       - name: Cache godot-cpp build
         uses: actions/cache@v4

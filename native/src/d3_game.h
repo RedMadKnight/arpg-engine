@@ -1,4 +1,4 @@
-// D3Game: a game folder for GDScript. Opens every .cpk archive below a folder and reads files by
+// D3Game: a game folder for GDScript. Opens every .cpk archive (or a PC copy's .mpq) below a folder and reads files by
 // name, with no export and no Python.
 //
 //   var game := D3Game.new()

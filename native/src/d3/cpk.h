@@ -3,6 +3,8 @@
 // archive.py reads (D3CPKUnpack, MIT); this is a port of that reader for the engine.
 #pragma once
 
+#include "archive.h"
+
 #include <cstdint>
 #include <cstdio>
 #include <list>
@@ -41,32 +43,28 @@ struct CpkHeader {
 	const char *build() const;  // "ps3", "switch" or "x360"
 };
 
-struct CpkFile {
-	uint64_t hash = 0;
-	uint64_t size = 0;
-	uint64_t count = 0;  // copies
-	uint64_t first = 0;  // first location
-	int32_t name = -1;   // index into CpkArchive::names, or -1 when no name has this hash
-};
+using CpkFile = ArchiveFile;
 
-class CpkArchive {
+class CpkArchive : public Archive {
 public:
-	~CpkArchive();
+	~CpkArchive() override;
 
 	// Open the file and read its tables. False with error() set when it is not a readable archive.
-	bool open(const std::string &path);
-	const std::string &error() const { return error_; }
+	bool open(const std::string &path) override;
+	const std::string &error() const override { return error_; }
+	uint64_t file_size() const override { return header_.file_size; }
+	const char *build() const override { return header_.build(); }
 
 	const CpkHeader &header() const { return header_; }
-	const std::vector<CpkFile> &files() const { return files_; }
-	const std::vector<std::string> &names() const { return names_; }
+	const std::vector<CpkFile> &files() const override { return files_; }
+	const std::vector<std::string> &names() const override { return names_; }
 	// The entry of this name (or hash), or nullptr.
 	const CpkFile *find(const std::string &name) const;
 	const CpkFile *find_hash(uint64_t hash) const;
 
 	// The bytes of one copy of a file. False with *error set when it cannot be read (a sector that
 	// does not inflate, or inflates to a length other than its table says).
-	bool read_file(const CpkFile &file, uint64_t copy, std::vector<uint8_t> &out, std::string *error);
+	bool read_file(const CpkFile &file, uint64_t copy, std::vector<uint8_t> &out, std::string *error) override;
 
 private:
 	struct Sector {

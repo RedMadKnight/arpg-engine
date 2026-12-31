@@ -113,7 +113,7 @@ const uint8_t DIST_EXTRA[30] = { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
 	7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 };
 const uint8_t CLEN_ORDER[19] = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
 
-void codes(Bits &bits, std::vector<uint8_t> &out, const Huffman &lit, const Huffman &dist) {
+void codes(Bits &bits, std::vector<uint8_t> &out, const Huffman &lit, const Huffman &dist, size_t most) {
 	for (;;) {
 		int sym = lit.decode(bits);
 		if (sym < 256) {
@@ -135,6 +135,9 @@ void codes(Bits &bits, std::vector<uint8_t> &out, const Huffman &lit, const Huff
 		size_t distance = DIST_BASE[d] + bits.take(DIST_EXTRA[d]);
 		if (distance > out.size()) {
 			throw BadData{ "invalid distance too far back" };
+		}
+		if (out.size() + length > most) {
+			throw BadData{ "more data than its size says" };
 		}
 		size_t from = out.size() - distance;
 		for (size_t i = 0; i < length; i++) {
@@ -175,12 +178,12 @@ struct FixedCodes {
 	}
 };
 
-void fixed_codes(Bits &bits, std::vector<uint8_t> &out) {
+void fixed_codes(Bits &bits, std::vector<uint8_t> &out, size_t most) {
 	static FixedCodes fixed;  // built once, safely when several threads read archives at a time
-	codes(bits, out, fixed.lit, fixed.dist);
+	codes(bits, out, fixed.lit, fixed.dist, most);
 }
 
-void dynamic_codes(Bits &bits, std::vector<uint8_t> &out) {
+void dynamic_codes(Bits &bits, std::vector<uint8_t> &out, size_t most) {
 	int nlen = int(bits.take(5)) + 257;
 	int ndist = int(bits.take(5)) + 1;
 	int ncode = int(bits.take(4)) + 4;
@@ -226,7 +229,7 @@ void dynamic_codes(Bits &bits, std::vector<uint8_t> &out) {
 	Huffman lit, dist;
 	lit.build(lengths, nlen);
 	dist.build(lengths + nlen, ndist);
-	codes(bits, out, lit, dist);
+	codes(bits, out, lit, dist, most);
 }
 
 uint32_t adler32(const std::vector<uint8_t> &data) {
@@ -246,7 +249,7 @@ uint32_t adler32(const std::vector<uint8_t> &data) {
 
 }  // namespace
 
-InflateResult zlib_inflate(const uint8_t *data, size_t size, size_t expected_out) {
+InflateResult zlib_inflate(const uint8_t *data, size_t size, size_t expected_out, size_t most_out) {
 	InflateResult result;
 	result.out.reserve(expected_out);
 	Bits bits(data, size);
@@ -272,9 +275,9 @@ InflateResult zlib_inflate(const uint8_t *data, size_t size, size_t expected_out
 			if (type == 0) {
 				stored(bits, result.out);
 			} else if (type == 1) {
-				fixed_codes(bits, result.out);
+				fixed_codes(bits, result.out, most_out);
 			} else if (type == 2) {
-				dynamic_codes(bits, result.out);
+				dynamic_codes(bits, result.out, most_out);
 			} else {
 				throw BadData{ "invalid block type" };
 			}

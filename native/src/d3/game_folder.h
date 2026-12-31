@@ -1,11 +1,18 @@
-// A game folder: every .cpk archive below it, opened once, and the files they hold by name.
+// A game folder: every .cpk archive below it (or, where there is none, every .mpq: the PC game's), opened
+// once, and the files they hold by name.
 //
 // Which copy of a file is read follows d3sno's export: the archives in order of their base name
 // (case folded), cutscene archives last; within that, the entry without a "|locale" part first,
 // then "|enUS", then the other locales sorted; the first copy that reads wins.
+//
+// The PC game's archives: an update's (d3-update-base-<build>.mpq) go before the ones it updates, the highest
+// build first; a locale is the entry's own, else the one its archive is named after (enUS_Text.mpq). An update
+// may hold a whole file, a patch of the older one (put on it here), or a mark that the file is gone. Files no
+// (listfile) names are looked for under the names the other lists and the CoreTOC index give.
 #pragma once
 
 #include "cpk.h"
+#include "mpq.h"
 
 #include <atomic>
 #include <map>
@@ -32,6 +39,7 @@ public:
 	bool open(const std::string &dir);
 	const std::string &error() const { return error_; }
 	const std::string &build() const { return build_; }
+	bool from_pc() const { return mpq_; }  // MPQ archives: the records are read as the Switch copy's
 
 	const std::vector<std::string> &archive_names() const { return stems_; }
 	const std::vector<ArchiveProblem> &unread() const { return unread_; }
@@ -68,7 +76,12 @@ private:
 		uint32_t file;
 		int rank;            // 0 no locale, 1 enUS, 2 other
 		std::string locale;  // for the order of the others
+		uint32_t update = 0;  // an MPQ update's build, 0 the game as first put in
 	};
+	// Copy `at` of a name whole: a patch is put on the next older copy of the same locale.
+	bool read_copy(const std::vector<Copy> &copies, size_t at, std::vector<uint8_t> &out, std::string *error) const;
+	void index_copies();
+	void name_the_rest(const std::vector<MpqArchive *> &archives);
 
 	void read_indexes() const;
 
@@ -82,7 +95,8 @@ private:
 	std::string error_;
 	std::string build_;
 	std::vector<std::string> stems_;
-	std::vector<std::unique_ptr<CpkArchive>> archives_;
+	std::vector<std::unique_ptr<Archive>> archives_;
+	bool mpq_ = false;
 	std::vector<ArchiveProblem> unread_;
 	std::unordered_map<std::string, std::vector<Copy>> by_name_;  // lowered name without locale
 

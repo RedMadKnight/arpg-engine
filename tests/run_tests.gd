@@ -2051,8 +2051,11 @@ func _near_target_checks() -> void:
 	main.scripting = (load("res://viewer/scripting.gd") as GDScript).new()
 	main.walk_path = PackedVector3Array([Vector3(50, 0, 0)])
 	main.attack_target = near
+	main.evade_kept = near
+	main.way_target = {"worlds": []}
 	main.warp_beside(hero, Vector3(0, 9, 0))
-	check(main.walk_path.is_empty() and main.attack_target == null and hero.position == Vector3(0, 9, 0),
+	check(main.walk_path.is_empty() and main.attack_target == null and main.evade_kept == null
+			and main.way_target.is_empty() and hero.position == Vector3(0, 9, 0),
 			"a hero warped by a script leaves his order behind")
 	main.operate.free()
 	main.scripting.free()

@@ -25869,6 +25869,9 @@ func warp_beside(piece: Node3D, to: Vector3) -> void:
 		var cell := walk_map.nearest_walkable(spot, 10)
 		if walk_map.is_open(cell):
 			spot = walk_map.centre_of(cell)
+	if piece == walker:  # a charge, a leap or a roll on its way would carry him back
+		_cut_cast()
+		evade_kept = null
 	piece.position = spot
 	if piece == walker:
 		_hero_interrupted()  # an order given before is not walked on from the new place

@@ -11480,6 +11480,12 @@ func _monster_kind(piece: Node3D) -> bool:
 	return (monster_specs.has(actor) or not actor.is_empty() and _read_monster_spec(actor)) and bool(monster_specs[actor][0])
 
 
+## Whether an actor has a monster file of its own (a monster, a townsman, a critter). That its numbers are
+## known says nothing: they are looked up for doors and chests too (their team, whether they can be hurt).
+func _has_monster_file(actor: String) -> bool:
+	return (monster_specs.has(actor) or not actor.is_empty() and _read_monster_spec(actor)) and bool(monster_specs[actor][14])
+
+
 ## Whether nothing hurts it: as a script last said (ActorSetInvulnerable), else as its actor's tag
 ## Invulnerable (0x1401C) says: Leah, the hydras, Diablo until his fight's script lets go of him.
 const TAG_INVULNERABLE := 0x1401c
@@ -32422,7 +32428,7 @@ func kill_scripted(piece: Node3D) -> bool:
 	var g := _native_game()
 	if g == null or not is_instance_valid(piece):
 		return false
-	if monster_specs.has(piece.get_meta("actor", "")):
+	if _has_monster_file(String(piece.get_meta("actor", ""))):
 		if not piece.get_meta("dead", false):  # (a body: nothing, and nobody is told)
 			_hurt_foe(piece, INF)
 		return true
@@ -32439,6 +32445,8 @@ func kill_scripted(piece: Node3D) -> bool:
 		_let_go(piece, piece.position.z - z.x)
 		return true
 	if _blocks_way(piece):
+		if _breakable(piece):
+			_mark_used(piece, "broken")  # gone on the next visit too (its script does not kill it again)
 		if _foes_free_near(piece):
 			_break_when_reached(g, piece)
 		elif _rock_over(piece) != null:  # a rock hangs over it (Cain's bridge): it gives way when that hits
@@ -32485,7 +32493,7 @@ func _rock_over(ground: Node3D) -> Node3D:
 	for p: Node3D in world_actors:
 		if is_instance_valid(p) and p != ground and p.visible and _flat_distance(p.position, ground.position) <= ROCK_OVER \
 				and not p.get_meta("dead", false) and not p.get_meta("creature", false) \
-				and not monster_specs.has(p.get_meta("actor", "")) and _z_range(p).x - ground.position.z > ROCK_HIGH:
+				and not _has_monster_file(String(p.get_meta("actor", ""))) and _z_range(p).x - ground.position.z > ROCK_HIGH:
 			return p
 	return null
 

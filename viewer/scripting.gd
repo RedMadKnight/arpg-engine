@@ -2922,16 +2922,31 @@ func _conversation_event(conversation: String, event: int) -> void:
 	var info: Dictionary = g.call("conversation_info", conversation)
 	var npcs: Array = info.get("npcs", [])
 	var said_by := _npc_of(handle)
+	var nobodys: bool = npcs.is_empty() or String(npcs[0]).is_empty()
+	var with: Variant = main.talk.get("listener")
+	if nobodys and is_instance_valid(with) and with != main.walker:  # its file names no one: who was spoken to (the stranger of the crater)
+		said_by = float((with as Node3D).get_meta("script_id", -1.0))
 	for id: float in actors.keys():
 		var a: Dictionary = actors[id]
 		if (a["hosts"].is_empty() and not a.has("conductor")) or not _active(id):
 			continue
-		var is_npc: bool = not npcs.is_empty() and not String(npcs[0]).is_empty() and String(npcs[0]) == a["actor"]
+		var is_npc: bool = id == said_by if nobodys else String(npcs[0]) == a["actor"]
+		var scene: Dictionary = conductors.get(String(a.get("conductor", "")), {})
+		var vm: Lua = scene.get("vm")
+		var host := float(scene.get("proxy", id))  # (whose links a scene's names go by)
 		_fire(id, event, [id if is_npc else said_by, PLAYER, conversation.get_file().get_basename()], func(msg: Dictionary) -> bool:
-			for f: Dictionary in msg["filters"]:
+			var filters: Array = msg["filters"]
+			for f: Dictionary in filters:
 				if int(f["kind"]) == FILTER_CONVERSATION:
 					return int(f["value"]) == handle
-			return is_npc)
+			# none named: any the actor of the first filter says (the stranger of the crater, linked to by that
+			# name), any at all when that names nobody
+			var kind := int(filters[0]["kind"]) if not filters.is_empty() else 0
+			if is_npc or kind == FILTER_SELF:
+				return is_npc and (kind in [0, FILTER_SELF] or _param_fits(filters[0], host, id, vm))
+			if kind == 0:
+				return a.has("conductor")
+			return said_by >= 0.0 and _param_fits(filters[0], host, said_by, vm))
 
 
 ## A thing that is no monster died: broken by the hero (`by` PLAYER) or killed by a script (-1). It is a
@@ -4562,7 +4577,7 @@ func _build_hydra() -> void:
 					if piece != null:
 						main.kill_scripted(piece)
 						_note("%s %s" % [n, act["name"]])
-						if not (main.monster_specs as Dictionary).has(act["actor"]):  # (a monster's death tells of itself)
+						if not main._has_monster_file(String(act["actor"])):  # (a monster's death tells of itself)
 							broke(piece, -1.0)
 						return []
 					if was and spawners.has(id):

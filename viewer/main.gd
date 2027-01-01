@@ -25945,11 +25945,12 @@ func _spots(w: Dictionary, piece: Node3D, now: float, hero_at: Vector3) -> bool:
 
 
 ## The brain of a monster whose hunt ended where it is not stepped: back in its idle state, as its next thoughts
-## would bring it, so it looks as far as an idle one does.
+## would bring it, so it looks as far as an idle one does. One still in its setup state stays there: only its own
+## entries take it out (Westmarch's guards, who turn into skeletons from it and never do from the idle one).
 func _brain_to_idle(w: Dictionary, now: float) -> void:
 	var slots: Array = w.get("brain_slots", [])
 	if w.has("seen_at") and slots.size() > BrainsLib.IDLE_SLOT and not String(slots[BrainsLib.IDLE_SLOT]).is_empty() \
-			and int(w.get("brain_slot", BrainsLib.IDLE_SLOT)) != BrainsLib.IDLE_SLOT:
+			and not int(w.get("brain_slot", BrainsLib.IDLE_SLOT)) in [BrainsLib.IDLE_SLOT, BrainsLib.SETUP_SLOT]:
 		brains.call("enter", w, BrainsLib.IDLE_SLOT, now)
 		w.erase("act")  # it thinks anew when next stepped
 

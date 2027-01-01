@@ -2176,6 +2176,9 @@ func _near_target_checks() -> void:
 	var lost := {"brain_slots": ["a", "b", "c", "d"], "brain_slot": 3, "seen_at": 0.0}
 	main._brain_to_idle(lost, 1.0)
 	check(int(lost["brain_slot"]) == 0, "one that lost the hero out of view looks as an idle one again")
+	lost = {"brain_slots": ["a", "b", "c", "d", "", "", "", "e"], "brain_slot": 7, "seen_at": 0.0}
+	main._brain_to_idle(lost, 1.0)
+	check(int(lost["brain_slot"]) == 7, "one in its setup state is not taken out of it by losing the hero")
 	root.remove_child(space)
 	main.operate = (load("res://viewer/operate.gd") as GDScript).new()
 	main.scripting = (load("res://viewer/scripting.gd") as GDScript).new()

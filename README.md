@@ -817,13 +817,23 @@ carrying the system is turned: a level-up, a massacre or a blinding flash goes o
 the side he faces. Cards stand as their facing says each frame, and only one facing straight up or down
 is turned by its system. Particles that are actors move by the same curves and stand by the same rules. Only
 physics cards are launched (within their spread); an actor's launch is for one with a rigid body (not run).
-Not run: the spin of a camera card about an axis of its own.
+A cylinder's motion goes outwards from where the particle is now, and a plain card with orientation curves
+spins about axes of its own. The point a mesh particle spins about is the middle of its box (ours).
 
 **Streaks** (viewer/streaks.gd). Kills close together make a massacre: the count, the bonus experience by the
 globals' tiers and the word for each; the time allowed between kills is the globals' for ranged and melee
 classes. Things smashed within 2 seconds of each other count too, and from the power's least number on they
 give its speed bonus, longer with every further one up to its cap. Traps that kill give resource. Things that
 can be smashed are neither lit nor named under the cursor.
+
+**Callouts** (viewer/callouts.gd). The hero's and the hired follower's own scripts are told what happens (a
+globe's healing, a kill streak's end, treasure, a quest's count), and say their lines by the scripts' own rules.
+
+**In combat**: the hero is in combat from a blow given or taken until no awake foe is in sight within 40. A health
+globe heals the follower and the pets within 50 as well, and so does a health well.
+
+**Rings and mist on water** (viewer/ripple_maps.gd): rings on the water and the trail through the mist are drawn
+from above into two maps around the hero, which the water and mist shaders read.
 
 **Particles in animations**: a creature's one-off animation (a script's, a gesture, a blow) puts out
 the particle systems its events name, each at its time at its hardpoint: the blacksmith's wife

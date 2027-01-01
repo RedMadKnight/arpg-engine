@@ -448,39 +448,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 	h.set_value("QuestGetBountyAct", zero)
 
 	# --- conversations, words, sounds, items ---
-	h.set_value("ActorSilenceCallouts", func(a: Array) -> Array:  # (actor, seconds)
-		var id: Variant = Lua._arg(a, 0)
-		if id is float and actors.has(id) and Lua._arg(a, 1) is float:
-			actors[id]["silent_until"] = Time.get_ticks_msec() + int(float(Lua._arg(a, 1)) * 1000.0)
-		return [])
-	h.set_value("ActorPlayCallout", func(a: Array) -> Array:  # (actor, conversation or its list, ...)
-		var by: Variant = Lua._arg(a, 0)
-		if by is float and actors.has(by) and Time.get_ticks_msec() < int(actors[by].get("silent_until", 0)):
-			return []
-		var name := Lua.to_text(Lua._arg(a, 1))
-		var conv := "Conversation\\" + name + ".cnv"
-		if bool(g.call("has", conv)):
-			s.call("_say", conv, Lua._arg(a, 0))
-		else:
-			var convs: Array = s.call("list_conversations", "ConversationList\\" + name + ".cnl")
-			if not convs.is_empty():
-				s.call("_say", String(convs.pick_random()), Lua._arg(a, 0))
-		return [])
-	# (list, player, speaker[, chance %, ticks to the next, a random part more]): our reading of the numbers
-	# from the scripts that give them (Leah_Banter each 5 s with 100, 3600, 180; ZK_Banter 100, 7200,
-	# 14400). A chatter, not said over another talk (ours).
-	var banter_next := {}
-	h.set_value("ActorPlayRandomBanterFromList", func(a: Array) -> Array:
-		var who := "%s|%s" % [Lua.to_text(Lua._arg(a, 0)), Lua._arg(a, 2)]
-		var number := func(n: int, other: float) -> float:
-			var x: Variant = Lua._arg(a, n)
-			return x if x is float else other
-		var now := Time.get_ticks_msec()
-		if now < int(banter_next.get(who, 0)) or main.talk == null or now < int(main.talk.get("callouts_rest")) or String(main.talk.get("current")) != "" \
-				or randf() * 100.0 >= number.call(3, 100.0):
-			return []
-		banter_next[who] = now + int((number.call(4, 0.0) + randf() * number.call(5, 0.0)) * 1000.0 / 60.0)
-		return (h.get_value("ActorPlayRandomConversationFromList") as Callable).call([Lua._arg(a, 2), Lua._arg(a, 0)]))
+	# (callouts and banter: callouts.gd)
 	for cancel in ["CancelConversationsForPlayer", "CancelConversation"]:
 		h.set_value(cancel, func(_a: Array) -> Array:
 			if main.talk != null:

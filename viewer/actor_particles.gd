@@ -15,7 +15,8 @@
 ## axes, out from a cylinder's axis or the origin and round it (its launch velocities are for an actor with a
 ## rigid body only). It stands as its facing says, each frame anew (_faced); the spin about its orientation axis,
 ## a world one (its own random one when the file names none), shows with the facings UP and FULL_SCREEN only
-## (_opis_particle_cards 1 and 5).
+## (_opis_particle_cards 1 and 5), and so does a random launch turn about its own x axis (flag bit 12); with flag
+## bit 24 it stands by its middle, not its origin (ours: the middle of its meshes' box for the game's sphere).
 ## A burst (a system count at its start and no spawn rate: Fists of Thunder's wave of force, two
 ## particles at once and none after) is that many copies born together, each living one particle life
 ## and then gone, not born again. Each copy's size follows the particle scale curve over its age (the
@@ -44,6 +45,10 @@ var states: Array = []          # per copy: its motion since its birth (_born)
 var moves := false              # whether a curve moves or turns the copies beyond their position curves
 var facing := 7                 # the file's nFacing
 var spins := false              # whether a spin curve is above 0 anywhere
+var flags := 0                  # the file's dwFlags
+var middles: Array = []         # per copy: the middle of its meshes in its own space (flag bit 24)
+const RANDOM_LAUNCH_SPIN := 1 << 12
+const ABOUT_ITS_MIDDLE := 1 << 24
 const SPINNING := [1, 8]        # UP, FULL_SCREEN: the facings that leave the orientation alone
 const MOVING := ["motion_cartesian_vel",
 		"motion_cartesian_acc", "motion_relative_cartesian_vel", "ext_motion_relative_cartesian_acc",
@@ -52,8 +57,9 @@ const MOVING := ["motion_cartesian_vel",
 
 
 ## The number of copies for a system's curves (D3Game.particle_info "curves"), and the timing read from them.
-func read(from: Dictionary, shape := 1, seconds := 0.0, endless := true, faces := 7) -> int:
+func read(from: Dictionary, shape := 1, seconds := 0.0, endless := true, faces := 7, bits := 0) -> int:
 	facing = faces
+	flags = bits
 	duration = seconds
 	infinite = endless
 	curves = from
@@ -108,9 +114,25 @@ func _ready() -> void:
 		sizes.append((copy as Node3D).scale if copy is Node3D else Vector3.ONE)
 		bases.append((copy as Node3D).basis.orthonormalized() if copy is Node3D and absf((copy as Node3D).basis.determinant()) > 1e-9 else Basis.IDENTITY)
 		states.append({})
+		middles.append(_middle_of(copy as Node3D) if flags & ABOUT_ITS_MIDDLE and copy is Node3D else Vector3.ZERO)
 	_process(0.0)
 	for birth: Array in births:  # born anew with the first frame, once it stands where it was put
 		birth[0] = INF
+
+
+static func _middle_of(copy: Node3D) -> Vector3:
+	var box := AABB()
+	for mi: MeshInstance3D in copy.find_children("*", "MeshInstance3D", true, false):
+		if mi.mesh == null:
+			continue
+		var at := Transform3D.IDENTITY
+		var n: Node = mi
+		while n != copy and n is Node3D:
+			at = (n as Node3D).transform * at
+			n = n.get_parent()
+		var one := at * mi.get_aabb()
+		box = one if box.size == Vector3.ZERO else box.merge(one)
+	return box.get_center()
 
 
 ## A place in the emitter's shape (PA10.5; radius and height are ranges, the box two corners).
@@ -163,8 +185,9 @@ func _born(r: float, world: Basis) -> Dictionary:
 	var about := _vector("orientation_axis", 0.0, r)
 	return {"speed": Vector3.ZERO, "across": across, "moved": Vector3.ZERO,
 			"about": about.normalized() if about.length() > 1e-5 else _any_way(), "turned": 0.0,
+			"launch": randf() * TAU if facing in SPINNING and flags & RANDOM_LAUNCH_SPIN else 0.0,
 			"way": Vector3.RIGHT, "stands": Basis.IDENTITY,
-			"radial": _number("ext_motion_cylinder_radial_pos", 0.0, r), "sphere": _number("ext_motion_sphere_radial_pos", 0.0, r)}
+			"radial": 0.0, "sphere": 0.0}  # (their first value is a jump outwards)
 
 
 ## How a copy stands: d the way out from the origin or the way it moves, the mesh's axes by the facing's table;
@@ -180,11 +203,13 @@ func _faced(s: Dictionary, at: Vector3, world: Basis) -> Basis:
 	s["at"] = at
 	var d := way
 	match facing:
-		0:
+		0, 13:  # 13 CAMERA_LOCKED_TO_XY: upright, towards the camera's heading
 			var camera := get_viewport().get_camera_3d() if is_inside_tree() else null
 			if camera == null:
 				return s["stands"]
 			d = global_basis.orthonormalized().inverse() * camera.global_basis.z  # towards the camera
+			if facing == 13:
+				d -= up * d.dot(up)
 		4, 5, 11:
 			var out := at - up * at.dot(up) if facing == 4 else at
 			d = out if out.length() > 0.001 else way
@@ -213,6 +238,11 @@ func _step(s: Dictionary, u: float, r: float, dt: float, at: Vector3, world: Bas
 	s["speed"] = (s["speed"] as Vector3) + (world * _vector("motion_cartesian_acc", u, r) + _vector("ext_motion_relative_cartesian_acc", u, r)) * dt
 	var v: Vector3 = (s["speed"] as Vector3) + world * _vector("motion_cartesian_vel", u, r) + _vector("motion_relative_cartesian_vel", u, r)
 	var across: Vector3 = s["across"]
+	var axis := _axis(u, r, world)
+	var flat := here - axis * here.dot(axis)  # out from the axis where it stands; the birth's own way only while on it
+	if flat.length() >= 0.001:
+		across = flat.normalized()
+		s["across"] = across
 	var out := here.normalized() if here.length() > 1e-4 else across
 	var radial := _number("ext_motion_cylinder_radial_pos", u, r)
 	var sphere := _number("ext_motion_sphere_radial_pos", u, r)
@@ -222,7 +252,6 @@ func _step(s: Dictionary, u: float, r: float, dt: float, at: Vector3, world: Bas
 	s["sphere"] = sphere
 	var turn := _number("motion_cylinder_angle_vel", u, r) * dt
 	if turn != 0.0:
-		var axis := _axis(u, r, world)
 		here = here.rotated(axis, turn)
 		s["across"] = across.rotated(axis, turn)
 	s["moved"] = here - at
@@ -349,6 +378,8 @@ func _process(delta: float) -> void:
 				if delta > 0.0:
 					_step(s, u, r, minf(delta, 0.1), at, world)
 				at += s["moved"]
+			if float(s["launch"]) != 0.0:
+				stands = stands * Basis(Vector3.RIGHT, float(s["launch"]))
 			if spins:  # (the two curves turn opposite ways)
 				stands = Basis(world * (s["about"] as Vector3), fposmod(float(s["turned"]) - _number("ext_orientation_position", u, r), TAU)) * stands
 			else:
@@ -362,6 +393,8 @@ func _process(delta: float) -> void:
 			if size.x == 0.0 or size.y == 0.0 or size.z == 0.0:
 				size = Vector3.ONE * 1e-4
 			copy.basis = stands.scaled_local(size)
+			if middles[k] != Vector3.ZERO:
+				copy.position -= copy.basis * (middles[k] as Vector3)
 		# (the particle colour is not the actor's: an actor is drawn white with the particle's alpha only)
 		for m: ShaderMaterial in materials[k]:
 			FxLayers.tell(m, "fade", fade)

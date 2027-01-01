@@ -348,9 +348,12 @@ static func _power(s: Object, main: Node, put: Callable) -> void:
 static func _plain(main: Node, who: Node3D, target: Node3D, power: String, at: Vector3) -> void:
 	if main.get("effect_groups") != null:
 		main.get("effect_groups").call("cast", power.get_file().get_basename(), who, who.position, target, at)
+	var fx: Object = main.get("spell_effects")
+	if who != main.get("walker") and fx != null and not bool(main.call("_foe", who)) and bool(fx.call("turns", power)):
+		fx.call("turn", who, power)  # a townsman made to turn into something
+		return
 	if who == main.get("walker") or not bool(main.call("_foe", who)):
 		return
-	var fx: Object = main.get("spell_effects")
 	if fx != null:
 		fx.call("begin", who, power)
 		if bool(fx.call("contact", who, power)):

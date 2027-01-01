@@ -21,6 +21,18 @@ const EV_DAMAGED := 1            # Actor Damaged (the one struck, who struck it)
 const EV_DOOR_OPENED := 53       # Door Completely Opened (the door)
 const EV_GATE_OPENED := 46       # Gate Gizmo Opened (the gate; gates.gd)
 const EV_SPAWNED := 4
+const EV_SIGHTED := 2           # Actor Sighted (who sees, the one seen; callouts.gd)
+const EV_HIRELING_ITEM := 19    # Hireling Equipped Item
+const EV_LOOT := 20             # Loot Dropped
+const EV_HIRELING_SKILL := 26   # Hireling Learned Skill
+const EV_OBJECTIVE_PROGRESS := 30  # Quest Objective Progressed
+const EV_TIMER_LOW := 33        # Quest Timer Running Out
+const EV_KILL_COUNTER := 17     # Player Kill Counter (the player, which one: 2 the killed with one blow)
+const EV_HEALED := 48           # Actor Healed (who, by whom, how much)
+const EV_RESURRECTED := 50      # Actor Resurrected
+const EV_USED_POWER := 51       # Actor Used Power (who, the power's name, its target)
+const FILTER_POWER := 27
+const FILTER_ALLY := 9          # a player or what is on its side
 const EV_ACTIVATED := 7
 const EV_TOWN_PORTAL := 18     # Player Town Portal (d3sno cov_enums_core script_event)
 const EV_BOSS_RESET := 52      # Boss Encounter Reset (the same)
@@ -105,11 +117,14 @@ const TRIGGER_REACH := 10.0
 const SPAWN_REACH := 70.0
 const WAVE_REACH := 100.0     # an idle spawner this near a group's last kill still keeps the group (ours)     # spawners put out their monsters when the hero is this near (ours)
 const TOLD_EVENTS := [EV_ACTOR_KILLED, EV_DAMAGED, EV_SPAWNED, EV_HEALTH_RANGE, EV_GIZMO, EV_CAN_OPERATE, EV_DOOR_OPENED, EV_GATE_OPENED, EV_USER,
-		EV_ENTERED_GAME, EV_LEFT_GAME, EV_PICKED_ITEM, EV_QUEUE_EMPTY, EV_GAINED_LEVEL, EV_HIRED, EV_DISMISSED]  # (tell)
+		EV_ENTERED_GAME, EV_LEFT_GAME, EV_PICKED_ITEM, EV_QUEUE_EMPTY, EV_GAINED_LEVEL, EV_HIRED, EV_DISMISSED,
+		EV_SIGHTED, EV_KILL_COUNTER, EV_HEALED, EV_RESURRECTED, EV_USED_POWER]  # (tell)
 const FILTER_WORLD := 26
 const PLACE_EVENTS := [EV_TRIGGER_ENTERED, EV_IN_RANGE, EV_TRIGGER_EXITED, EV_TRIGGER_PULSE, EV_HEART_BEAT]
 
+const Callouts := preload("res://viewer/callouts.gd")
 var main: Node = null
+var callouts: Callouts = Callouts.new(self)  # what the hero and the follower call out by themselves
 var g: Object = null
 var quests: RefCounted = null
 var vms := {}                 # script path -> {"vm", "messages"}
@@ -168,6 +183,7 @@ func setup(the_main: Node, game: Object, the_quests: RefCounted) -> void:
 	quests.changed.connect(_on_quests_changed)
 	quests.step_entered.connect(_step_entered)
 	quests.step_completed.connect(_step_completed)
+	quests.counted.connect(callouts.counted)
 	quests.quest_over.connect(func(quest: String) -> void: steps_over[quest.to_lower() + "|"] = true)
 	quests.quest_done.connect(_on_quest_done)
 
@@ -199,6 +215,7 @@ func entered_area(area: String) -> void:
 	for id: float in actors.keys():
 		if _hosts_scripts(id) and _active(id):
 			_fire(id, EV_ENTERED_AREA, [PLAYER, float(handle)], fits)
+	callouts.tell(EV_ENTERED_AREA, [PLAYER, float(handle)], fits)
 
 
 ## A user event (27: EventSend, the town portal's StoneOfRecallUsed): every script and scene whose message
@@ -221,6 +238,7 @@ func town_portal_cast() -> void:
 	for id: float in actors.keys():
 		if _active(id):
 			_fire(id, EV_TOWN_PORTAL, [PLAYER])
+	callouts.tell(EV_TOWN_PORTAL, [PLAYER])
 
 
 ## A boss encounter's script (its Reset, Complete or Start: boss_encounters.gd) run at `handler`
@@ -285,12 +303,16 @@ func entered_scene(scene: String) -> void:
 ## A monster was struck: its share of life went from `before` to `after` (1 full). Actor Health
 ## Entered Range runs when one of the two lies in the message's range and the other does not (filter 3:
 ## low, high, in percent: the Butcher's 0 to 80, 60 and 40): coming into it, and leaving it as well.
-func health_changed(piece: Node3D, before: float, after: float) -> void:
+func health_changed(piece: Node3D, before: float, after: float, by := PLAYER) -> void:
 	if not piece.has_meta("script_id"):
 		return
 	var id := float(piece.get_meta("script_id"))
 	if after < before:
-		tell(EV_DAMAGED, [id, PLAYER])
+		tell(EV_DAMAGED, [id, by])
+	tell_health(id, before, after)
+
+
+func tell_health(id: float, before: float, after: float) -> void:
 	tell(EV_HEALTH_RANGE, [id, before * 100.0, after * 100.0], func(msg: Dictionary) -> bool:
 		for f: Dictionary in msg["filters"]:
 			if int(f["kind"]) == 3:
@@ -350,6 +372,7 @@ func tell(event: int, params: Array, also := Callable(), only: Array = []) -> vo
 		var c: Dictionary = conductors[cn]
 		_fire_conductor(cn, event, params, func(msg: Dictionary) -> bool:
 			return _fits(msg, float(c["proxy"]), params, c["vm"]) and (not also.is_valid() or bool(also.call(msg))))
+	callouts.tell(event, params, also, only)
 
 
 ## Which of a message's parameters is the script's own actor, -1 none.
@@ -379,10 +402,12 @@ func _fits(msg: Dictionary, host: float, params: Array, vm: Lua = null) -> bool:
 
 func _param_fits(f: Dictionary, host: float, p: Variant, vm: Lua = null) -> bool:
 	var kind := int(f["kind"])
-	if not kind in [FILTER_SELF, FILTER_PLAYER, FILTER_ACTOR, FILTER_STRING_HASH, FILTER_GROUP, FILTER_GROUP_2,
-			FILTER_LINKED, FILTER_LINK_GROUP]:
+	if not kind in [FILTER_SELF, FILTER_PLAYER, FILTER_ALLY, FILTER_ACTOR, FILTER_STRING_HASH, FILTER_GROUP, FILTER_GROUP_2,
+			FILTER_LINKED, FILTER_LINK_GROUP, FILTER_POWER]:
 		return true  # any, or not about an actor: the event's own test
 	var value := _signed(int(f["value"]))
+	if kind == FILTER_POWER:
+		return p is String and _signed(_sno_of(p, 29)) == value
 	if p is String:  # an event's own name
 		return kind == FILTER_STRING_HASH and (String(f["text"]).to_lower() == (p as String).to_lower() or value == hash33_ci(p))
 	if not p is float:
@@ -390,6 +415,7 @@ func _param_fits(f: Dictionary, host: float, p: Variant, vm: Lua = null) -> bool
 	match kind:
 		FILTER_SELF: return p == host
 		FILTER_PLAYER: return p == PLAYER
+		FILTER_ALLY: return p == PLAYER or _on_hero_side(p)
 	if kind == FILTER_ACTOR:
 		var path := String(actors[p]["actor"]) if actors.has(p) else told_actor if p < 0.0 else ""
 		return not path.is_empty() and _signed(_sno_of(path)) == value
@@ -401,6 +427,13 @@ func _param_fits(f: Dictionary, host: float, p: Variant, vm: Lua = null) -> bool
 	if kind == FILTER_LINK_GROUP and vm != null and is_same(vm.globals.get_value(String(f["text"])), p):
 		return true  # the scene keeps it under that name
 	return _links_to(host, p, value if kind == FILTER_LINK_GROUP else 0)
+
+
+## Whether an actor is on the hero's side: the follower, an escort, a pet, any other of the players' team.
+func _on_hero_side(id: float) -> bool:
+	var p := _piece(id)
+	return p != null and is_instance_valid(p) and (bool(p.get_meta("follow", false)) or p.has_meta("hero_pet") \
+			or String(actors.get(id, {}).get("team", "")) == "TEAM_PLAYER_0" or int(main.call("_team_of", p)) == int(main.get("TEAM_PLAYERS")))
 
 
 var told_actor := ""  # the actor told of (its path) when it is no script actor (id -1)
@@ -569,6 +602,7 @@ func _timed_marks(t: Array, now: int) -> void:
 	var gone := (now - from) * TICKS / 1000.0
 	var whole := int(t[2]) * TICKS / 1000.0
 	t[3] = now
+	callouts.timer(whole - was, whole - gone)
 	_tell_timed(EV_TIMED_ELAPSED, int(t[1]), gone, func(msg: Dictionary) -> bool:
 		var at := _ticks_of(msg)
 		return at >= 0 and at > was and at <= gone)
@@ -1060,6 +1094,7 @@ func world_ready(entries: Array) -> void:
 	for cn: String in scenes:
 		conductors[cn] = scenes[cn]
 		actors[float(scenes[cn]["id"])] = _scene_actor(cn, Vector3.ZERO)
+	_release_scenes()
 	for e: Dictionary in entries:
 		var m: Dictionary = e["m"]
 		var tags: Dictionary = m.get("tags", {})
@@ -1152,6 +1187,7 @@ func world_ready(entries: Array) -> void:
 		if _active(id):
 			actors[id]["stood"] = true
 			_fire(id, EV_ENTERED_WORLD, [PLAYER, float(handle)], here)
+	callouts.tell(EV_ENTERED_WORLD, [PLAYER, float(handle)], here)
 	_appear(false)
 	_find_trigger_goals()
 	var late := told_late
@@ -1433,6 +1469,7 @@ func start_conductor(name: String, at: Vector3, proxy: Variant = null, resume_at
 		_note("conductor %s: not read" % name)
 		return
 	var vm := Lua.new()
+	scene_vms.append(vm)
 	var own := Lua.LuaTable.new()  # its Hydra: the shared one, with the calls that act on this conductor
 	own.fallback = func(k: Variant) -> Variant: return hydra.get_value(k)
 	own.set_value("ConductorAdvancePhase", func(_a: Array) -> Array:
@@ -1765,6 +1802,18 @@ func _phase_done(name: String, phase: int) -> void:
 	_enter_phase(name, phase + 1)
 
 
+## The machines of the scenes that are over are let go (as a world is built: none of them runs then).
+var scene_vms: Array = []
+func _release_scenes() -> void:
+	var used: Array = conductors.values().map(func(c: Dictionary) -> Variant: return c["vm"])
+	used.append_array(threads.map(func(t: Dictionary) -> Variant: return t["vm"]))
+	scene_vms = scene_vms.filter(func(vm: Lua) -> bool:
+		if used.any(func(u: Variant) -> bool: return is_same(u, vm)):
+			return true
+		vm.release([hydra])
+		return false)
+
+
 func _stop_conductor(name: String) -> void:
 	var c: Dictionary = conductors[name]
 	if not c["stopped"] and not c.get("again", false) and (c["info"]["phases"] as Array).size() >= 3:
@@ -1984,15 +2033,16 @@ func _detector_of(a: Dictionary) -> int:
 	return kind
 
 
-var _snos := {}  # actor path -> its SNO handle
+var _snos := {}  # "group|name" -> its SNO handle
 
 
-func _sno_of(actor: String) -> int:
-	if actor.is_empty():
+func _sno_of(path: String, group := 1) -> int:
+	if path.is_empty():
 		return -2
-	if not _snos.has(actor):
-		_snos[actor] = int(g.call("sno_handle", 1, actor.get_file().get_basename()))
-	return _snos[actor]
+	var key := "%d|%s" % [group, path]
+	if not _snos.has(key):
+		_snos[key] = int(g.call("sno_handle", group, path.get_file().get_basename()))
+	return _snos[key]
 
 
 ## Event 40 of a scene: the live actor its first filter means (_centres) with the hero within the radius
@@ -2790,6 +2840,7 @@ func _process(_delta: float) -> void:
 	if not timed.is_empty():
 		_timed_tick(now)
 	_conductor_beats(now)
+	callouts.tick(now)
 	if now >= slain_due and quests != null:
 		slain_due = now + 1000
 		if not (quests.slain as Dictionary).is_empty():
@@ -3457,9 +3508,8 @@ func _open_doors() -> void:
 			main.call("open_settled", _piece(id))
 
 
-## An actor's own script (its actor's tag Script), "" none. The followers' and the hero's (Hireling,
-## PlayerCallouts: talk only) are not run: they are put out by adopt_piece, or not at all, and what keeps
-## their callouts apart (cooldowns, silences) is not done.
+## An actor's own script (its actor's tag Script), "" none. The hired follower's and the hero's (Hireling,
+## PlayerCallouts: talk only) are run by callouts.gd: they are put out by adopt_piece, or not at all.
 var _own_scripts := {}  # actor path -> script path
 func _own_script(actor: String) -> String:
 	if actor.is_empty() or g == null:
@@ -4827,9 +4877,8 @@ func _build_hydra() -> void:
 				if _in_trigger(id, _position(other)):
 					inside_ids.append(other)
 		return [_table(inside_ids)])
-	# preload hints and calls on what we do not have: done as nothing
-	for hint in ["ReferenceEffectGroup", "ReferenceConversation", "ReferenceQuest"]:
-		h.set_value(hint, func(_a: Array) -> Array: return [])
+	for hint in ["ReferenceEffectGroup", "ReferenceQuest"]:  # the file they name
+		h.set_value(hint, func(a: Array) -> Array: return [Lua._arg(a, 0)])
 	h.set_value("PlayerGetCurrentHireling", func(_a: Array) -> Array:
 		var one: Variant = main.get("follower_piece")
 		return [adopt_piece(one) if is_instance_valid(one) else null])
@@ -5047,14 +5096,15 @@ func _build_hydra() -> void:
 	_more_hydra(h)
 	for name in ["QActorStopAllQueuedActions", "ActorSetTeam", "ActorSetInvulnerable",
 			"ActorSetNoDamage", "ActorSetCollidable", "ActorSheathWeapons", "ActorSetGuardObject",
-			"QActorFaceActor", "QActorFaceSameAsActor",
-			"ActorSilenceBanter", "ActorSetConversationStatus",
+			"QActorFaceActor", "QActorFaceSameAsActor", "ActorSetConversationStatus",
 			"ActorSetCannotBeTargetedByAI", "MinimapActivateMarker", "MinimapDeactivateMarker", "ActorPlayEffectGroup"]:
 		var n: String = name
 		h.set_value(n, func(a: Array) -> Array:
 			_note("%s %s" % [n, " ".join(a.map(func(x: Variant) -> String: return _shown(x)))])
 			return [])
-	HydraMore.install(self, h)  # the rest of the calls (and better answers for some of the above)
+	HydraMore.install(self, h)
+	callouts.main = main
+	callouts.install(h)  # the rest of the calls (and better answers for some of the above)
 	# a leash to a place (braki2 353): (actor, radius, anchor) the anchor's place, else its own
 	h.set_value("ActorSetAITether", func(a: Array) -> Array:
 		var piece := _piece(Lua._arg(a, 0))

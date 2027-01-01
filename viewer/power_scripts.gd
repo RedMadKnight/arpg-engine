@@ -67,7 +67,6 @@ const PDM_THORNS := 5.0
 const PDM_DOT := 4.0
 const RopesLib := preload("res://viewer/ropes.gd")
 const ROPE_HEIGHT := 4.0               # ours: a rope from the actor's chest
-const IN_COMBAT_SECONDS := 5.0         # ours: in combat this long after a blow
 const ITEM_LEVEL_DEFAULT := 70         # ours: the item a passive comes from, when its level is not read
 const ITEM_PET_KIND := 30.0            # PETTYPE_ITEM_PROC_PET_SLOT_PLAYER_HEAD (ours: one slot for all)
 const INF_DISTANCE := 3.4e38          # part 2: "infinity" in the distance answers
@@ -478,7 +477,13 @@ func cast_by(power: String, owner: Node3D, target: Node3D, point: Vector3, more 
 		return {}
 	var inst := _instance(power, _id(owner), _id(target) if target != null else NO_ACTOR, point)
 	inst.merge(more, true)
+	var world: Node = main.get("scripting")
 	_begin_cast(inst)
+	if world != null and is_instance_valid(owner) and owner.has_meta("script_id"):  # Actor Used Power (no target: null)
+		var at: Variant = null
+		if is_instance_valid(target):
+			at = world.PLAYER if target == main.walker else float(target.get_meta("script_id", -1.0))
+		world.tell(world.EV_USED_POWER, [float(owner.get_meta("script_id")), power.get_file().get_basename(), at])
 	return inst
 
 
@@ -2912,7 +2917,7 @@ func _hydra_last() -> void:
 		if p == null:
 			return [false]
 		if p == main.walker or p.has_meta("hero_pet"):
-			return [_now() - float(main.get("last_hurt")) < IN_COMBAT_SECONDS or main.attack_target != null]
+			return [main.call("hero_fighting")]
 		return [true])
 	_h("ActorIsPlayerTeam", func(a: Array) -> Array:
 		var p := _piece(_arg(a, 0))

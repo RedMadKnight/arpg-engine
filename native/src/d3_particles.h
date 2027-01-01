@@ -49,6 +49,8 @@ public:
 	PackedFloat32Array take_events();
 	// Where the particle of that number is, x along its way (the system's space); null once it is dead.
 	Variant place_of(int64_t number) const;
+	// Whether its cards turn by themselves and are drawn with their own axes, not the camera's.
+	bool spins() const { return spins_; }
 	bool wants_inputs() const { return wants_inputs_; }  // a curve goes by an actor, the hero or the weather
 	// Emits from these triangles (three points each, in the system's space): the owner's mesh, for the
 	// emitter types d3sno finds naming a part of it (6, 7, 11). Picked by area.
@@ -109,7 +111,7 @@ private:
 		INITIAL_SCALE, SPAWN_RATE, COLOR, ALPHA, SCALE, STRETCH, ANGLE, ANGULAR_VELOCITY, CYL_RADIAL_VEL,
 		CYL_ANGLE_VEL, CART_POS, CART_VEL, CART_ACC, REL_POS, REL_VEL, INIT_SOURCE_VEL, INIT_WORLD_VEL,
 		SPHERE_RADIAL_VEL, CYL_AXIS, CYL_RADIAL_POS, SPHERE_RADIAL_POS, REL_ACC, ATTRACTOR_VEL, ATTRACTOR_POS,
-		SPEED_SPAWN, SPEED_LIFE, ALPHA_AUX, SPREAD,
+		SPEED_SPAWN, SPEED_LIFE, ALPHA_AUX, SPREAD, ORIENT_AXIS, ORIENT_VEL, ORIENT_POS,
 		KEY_COUNT
 	};
 	struct Part {
@@ -122,6 +124,8 @@ private:
 		float frame = 0, frame_rate = 0;  // flipbook position and speed (frames per second)
 		uint32_t number = 0;
 		float went = 0;  // units it moved a tick in its last step
+		float own[3][3] = {};  // a spinning card's own axes x, y, z in the system's space (spins_)
+		float about[3] = { 0, 0, 1 };  // what it spins about when its file names no axis
 		float seed = 0;  // its own draw for the texture's scroll and turn (the shader's)
 	};
 	static const char *const KEY_NAMES[KEY_COUNT];
@@ -181,6 +185,8 @@ private:
 	bool prepump_waits_ = false;  // to be run once its frame is known: its first particles take the world's axes too
 	static std::vector<Plane> view_;
 	static Basis world_;
+	static Vector3 eye_;  // the way to the camera (look)
+	bool spins_ = false;  // its cards turn by themselves (the orientation curves)
 	static Vector3 wind_;
 	// Kinds 2, 3 and 9 with a physics file are point masses: that file's forces move them, not the motion curves.
 	void step_body(Part &p, float dt);

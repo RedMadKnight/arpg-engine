@@ -1777,6 +1777,17 @@ func _level_area_checks() -> void:
 
 func _lua_checks() -> void:
 	var Lua := preload("res://viewer/lua_vm.gd")
+	var spent := Lua.new()  # a machine let go: what held itself is gone, what it shared with others stays
+	var shared := Lua.LuaTable.new()
+	shared.set_value("kept", 1.0)
+	spent.globals.set_value("Hydra", shared)
+	var ring := Lua.LuaTable.new()
+	ring.set_value("self", ring)
+	spent.globals.set_value("ring", ring)
+	var held: WeakRef = weakref(ring)
+	ring = null
+	spent.release([shared])
+	check(held.get_ref() == null and shared.get_value("kept") == 1.0, "a released script machine leaves nothing behind")
 	var abc := func(op: int, a: int, b: int, c: int) -> int: return op | a << 6 | c << 14 | b << 23
 	var abx := func(op: int, a: int, bx: int) -> int: return op | a << 6 | bx << 14
 	var code := PackedInt64Array([abc.call(Lua.ADD, 2, 0, 1), abx.call(Lua.GETGLOBAL, 3, 0), abc.call(Lua.MOVE, 4, 2, 0),

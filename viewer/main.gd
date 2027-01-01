@@ -404,6 +404,9 @@ func _ready() -> void:
 	weather = WeatherLib.new()
 	weather.set("main", self)
 	add_child(weather)
+	var maps: Node = RippleMaps.new()
+	maps.set("main", self)
+	add_child(maps)
 	talk.started.connect(func(c: String) -> void:
 		mark_wait = 0.0  # the icons over the NPCs looked at again
 		_conversation_begun(c)
@@ -2839,7 +2842,7 @@ func _particle_node(g: Object, file: String, scale: float, stand_in := false, li
 		var holder := ActorParticles.new()
 		var curves: Dictionary = info.get("curves", {})
 		var copies := holder.read(curves, int(info.get("emitter_type", 1)),
-				float(info.get("duration", 0.0)), bool(info.get("infinite", true)), int(info.get("facing", 7)))
+				float(info.get("duration", 0.0)), bool(info.get("infinite", true)), int(info.get("facing", 7)), int(info.get("flags", 0)))
 		var size := ActorParticles._first(curves.get("particle_scale"), 1.0)
 		actor_particle_depth += 1
 		for k in copies:
@@ -2876,8 +2879,6 @@ func _particle_node(g: Object, file: String, scale: float, stand_in := false, li
 
 ## Why ParticleSystem.build gave no system for `file` (its checks in order), counted per file.
 func _note_failed_particle(g: Object, file: String, info: Dictionary) -> void:
-	if String(info.get("shader_map", "")).to_lower() == "particle_water_sim":
-		return  # not for the screen
 	if particle_failures.has(file):
 		particle_failures[file][0] += 1
 		return
@@ -3707,6 +3708,7 @@ const EffectGroupsLib := preload("res://viewer/effect_groups.gd")
 const ShakesLib := preload("res://viewer/shakes.gd")
 var shakes: Node = null             # the game's camera shakes (shakes.gd)
 const WeatherLib := preload("res://viewer/weather.gd")
+const RippleMaps := preload("res://viewer/ripple_maps.gd")
 const RopesLib := preload("res://viewer/ropes.gd")
 var script_view: Node = null        # the scripts' camera and fades (script_view.gd)
 var effect_groups: Node = null      # the scripts' effect groups (effect_groups.gd)
@@ -5324,7 +5326,8 @@ func _step_bar(delta: float) -> void:
 	var now := _now()
 	var gear := gear_stats()
 	var top := _resource_top() + float(gear.get("resource_max", 0.0))  # paragon, sets
-	var fighting := now - last_hurt < REGEN_AFTER or now - last_cast < REGEN_AFTER
+	var fighting := hero_fighting()
+	_low_life_survived(fighting)
 	# the class's regeneration a second (HeroData; below 0 the resource ebbs), out of combat its share
 	# of the maximum a second besides; life: its regeneration always, out of combat its share. Where
 	# the row gives none (or there is no row), our own refill: REFILL of the maximum for a resource
@@ -11037,6 +11040,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	var g := _native_game()
 	var top: float = _life_top(piece)
 	var killing: bool = piece.has_meta("killing")
+	if by_hero and damage != INF:
+		to_combat()
 	if killing:
 		pass
 	elif by_hero and damage != INF and (piece.get_meta("ghostly", false) or float(piece.get_meta("dodges_until", -INF)) > _now()):  # a ghostly champion: every blow dodged (braki2 355)
@@ -14878,6 +14883,7 @@ func _gain_xp(g: Object, amount: int) -> void:
 			if power_scripts != null:
 				power_scripts.call("hero_event", "OnLevelEffect")
 			scripting.call("player_event", scripting.EV_GAINED_LEVEL)
+			scripting.callouts.leveled()
 			paragon_changed()
 		_show_progress()
 		return
@@ -14911,12 +14917,12 @@ func _gain_xp(g: Object, amount: int) -> void:
 			extra.clear()
 		if paragon_line:
 			extra.append("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
-		scripting.call("player_event", scripting.EV_GAINED_LEVEL)
+		scripting.call("player_event", scripting.EV_GAINED_LEVEL)  # (its script: the hero's shout, callouts.gd)
+		scripting.callouts.leveled()
 		_level_up_line(before, extra)  # one line: the level, what it raised, the skills it unlocked
 		_viewer_status("level %d: %s" % [hero_level, ", ".join(["strength %d" % int(hero_stats.get("strength", 0)),
 				"dexterity %d" % int(hero_stats.get("dexterity", 0)), "intelligence %d" % int(hero_stats.get("intelligence", 0)),
 				"vitality %d" % int(hero_stats.get("vitality", 0)), "life %d" % int(life_max)])])
-		_hero_line("D_Hero_LevelUp_")
 		if not hero_dead:
 			_level_up_effect()
 			resource = _resource_top()
@@ -15039,6 +15045,8 @@ func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash :=
 		if d.has("gold") and gold_scalar > 0.0 and gold_scalar < 1.0:
 			d["gold"] = int(round(int(d["gold"]) * gold_scalar))
 	found = found.filter(func(d: Dictionary) -> bool: return not d.has("gold") or int(d["gold"]) > 0)
+	if bag <= 0:
+		scripting.callouts.treasure(found)
 	get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void:
 		for i in found.size():
 			var d: Dictionary = found[i]
@@ -15071,17 +15079,6 @@ func _trash_gold(item: Dictionary) -> int:
 	if quality == 0 and chance <= 0.0:
 		chance = float(game_globals().get("grey_to_gold_chance", 0.0))
 	return maxi(0, int(item.get("cost", 0))) if randf() < chance else 0
-
-
-## The class's own line (`stem` + class + M/F: D_Hero_LevelUp_BarbM), when the game has it.
-func _hero_line(stem: String) -> void:
-	var cls := int((loot.get("player") as Dictionary).get("class", -1))
-	if cls < 0 or sfx == null or walker == null:
-		return
-	var sound := "Sound" + char(92) + stem + String(TalkLib.CLASSES[cls]) + \
-			("F" if player_choice.to_lower().contains("female") else "M") + ".snd"
-	if _native_game().call("has", sound):
-		sfx.call("play_at", sound, walker.global_position)
 
 
 ## An item row's name in the viewer's locale (Items.stl, without its leading grammar tag), else its
@@ -15512,8 +15509,10 @@ var globe_row := {}
 ## a time: the percent a second is percent / seconds + Bonus_Health_Percent_Per_Second_From_Globes_Total
 ## and the seconds become percent / that, then / (1 + Faster_Healing_Percent). No time: at once; else a
 ## regeneration of heal / seconds (globe_regens, up to GLOBE_REGEN_MOST). A mana hero gains
-## Mana_Gained_From_Globes + Mana_Gained_From_Globes_Percent x its mana maximum. Only the hero is
-## healed: the follower has no life in the engine (the 50-unit share to friends not done).
+## Mana_Gained_From_Globes + Mana_Gained_From_Globes_Percent x its mana maximum. The follower and the
+## pets within GLOBE_REACH are healed as well, all at once; the globals' follower bonus is on top of the
+## follower's increase of a globe with a percent part (_opis_small_leftovers 4).
+const GLOBE_REACH := 50.0
 func _globe_heal(row: Dictionary) -> void:
 	var granted := 0.0
 	var percent := 0.0
@@ -15554,10 +15553,47 @@ func _globe_heal(row: Dictionary) -> void:
 		if rate > 0.0:
 			seconds = percent / rate
 		seconds /= 1.0 + float(gear.get("faster_healing", 0.0))
+	_globe_heal_allies(granted, percent)
+	scripting.callouts.healed(walker, heal)
 	if seconds <= 0.0:
 		heal_hero(heal)
 	elif heal > 0.0 and globe_regens.size() < GLOBE_REGEN_MOST:
 		globe_regens.append([heal / seconds, _now() + seconds])
+
+
+## The follower and the hero's pets within GLOBE_REACH, healed at once: their own maximum life counts, and the
+## follower's own gear (the pets go by the hero's).
+func _globe_heal_allies(granted: float, percent: float) -> void:
+	for who: Node3D in _near_allies():
+		var gear := _follower_gear_stats() if who == follower_piece else gear_stats()
+		var heal := granted + float(gear.get("globe_health", 0.0))
+		if percent > 0.0:
+			heal += percent * 0.01 * _ally_life_top(who)
+			heal *= 1.0 + float(gear.get("globe_heal_bonus", 0.0)) \
+					+ (global_value("follower_globe_bonus", 0.0) if who == follower_piece else 0.0)
+		heal_ally(who, heal)
+		if who == follower_piece:
+			scripting.callouts.healed(who, heal)
+
+
+func _near_allies() -> Array:
+	var all := [follower_piece] if is_instance_valid(follower_piece) else []
+	for e: Dictionary in hero_pets:
+		if is_instance_valid(e["piece"]):
+			all.append(e["piece"])
+	return all.filter(func(p: Node3D) -> bool:
+		return not p.get_meta("dead", false) and p.position.distance_to(walker.position) <= GLOBE_REACH)
+
+
+func heal_ally(who: Node3D, amount: float) -> void:
+	if amount > 0.0 and is_instance_valid(who) and not who.get_meta("dead", false) and who.has_meta("ally_life"):
+		who.set_meta("ally_life", minf(_ally_life_top(who), float(who.get_meta("ally_life")) + amount))
+
+
+## A health well fills them too (shrines.gd).
+func heal_near_allies() -> void:
+	for who: Node3D in _near_allies():
+		heal_ally(who, _ally_life_top(who))
 
 
 ## Every frame: the globes' regenerations heal, the ended ones go.
@@ -16127,6 +16163,7 @@ func _play_hero(hero: Dictionary) -> void:
 	opening_due = true
 	if scripting != null:
 		scripting.set("said_this_game", {})
+		scripting.callouts.reset()
 	player_choice = String(hero.get("actor", ""))
 	hero_level = int(hero.get("level", 1))
 	hero_xp = int(hero.get("xp", 0))
@@ -17290,8 +17327,8 @@ var sound_zone := {}         # the one the hero is in
 
 ## An audio-volume marker (type 4) as {"at", "turn", "radius" (a sphere; else 0), "half" (a box's half sizes),
 ## "music", "ambient", "reverb", "effect" ("" what it leaves to the scene)}, by its tags 0x87000..0x87105 with their defaults (d3sno
-## cov_tags); shape 2 is taken as the sphere (the markers with a Radius and no box carry it). Not done: a
-## volume linked to a chest, silent once that chest is open.
+## cov_tags); shape 2 is taken as the sphere (the markers with a Radius and no box carry it). "links": the markers it
+## is linked to; it is silent once a chest among them is open (_chest_open_among).
 static func _sound_zone(g: Object, m: Dictionary) -> Dictionary:
 	var tags: Dictionary = m.get("tags", {})
 	var file := func(tag: int, group: int, form: String) -> String:
@@ -17300,7 +17337,7 @@ static func _sound_zone(g: Object, m: Dictionary) -> Dictionary:
 		return form % known if not known.is_empty() else ""
 	var turn: Variant = m.get("rotation", Quaternion.IDENTITY)
 	return {"at": m["position"], "turn": Basis(turn) if turn is Quaternion else Basis.IDENTITY,
-			"range": String(m.get("quest_range", "")),
+			"range": String(m.get("quest_range", "")), "links": (m.get("links", []) as Array).map(func(l: Array) -> int: return int(l[0])),
 			"radius": float(tags.get(0x87101, 15.0)) if int(tags.get(0x87100, 1)) == 2 else 0.0,
 			"half": Vector3(float(tags.get(0x87102, 1.0)), float(tags.get(0x87103, 1.0)), float(tags.get(0x87104, 1.0))),
 			"music": file.call(0x87000, 62, "Music\\%s.mus"), "ambient": file.call(0x87002, 5, "AmbientSound\\%s.ams"),
@@ -17319,9 +17356,17 @@ static func _in_sound_zone(z: Dictionary, p: Vector3) -> bool:
 ## The first audio volume that holds a place ({} none).
 func _sound_zone_at(p: Vector3) -> Dictionary:
 	for z: Dictionary in sound_zones:
-		if _in_sound_zone(z, p) and (String(z["range"]).is_empty() or _range_holds(z["range"])):
+		if _in_sound_zone(z, p) and (String(z["range"]).is_empty() or _range_holds(z["range"])) and not _chest_open_among(z["links"]):
 			return z
 	return {}
+
+
+func _chest_open_among(links: Array) -> bool:
+	if links.is_empty() or scripting == null:
+		return false
+	return (scripting.get("actors") as Dictionary).values().any(func(a: Dictionary) -> bool:
+		return int((a["marker"] as Dictionary).get("hash", 0)) in links and is_instance_valid(a.get("piece")) \
+				and ((a["piece"] as Node3D).get_meta("looted", false) or (a["piece"] as Node3D).get_meta("opened", false)))
 
 
 ## The effect groups the world's markers name (type 31), each once, when the hero is near and its quest range holds.
@@ -20501,6 +20546,7 @@ func choose_follower_skill(kind: String, power: String) -> bool:
 	var row: Array = follower_kit(kind).filter(func(s: Dictionary) -> bool: return int(s["unlock_level"]) == level)
 	var known: Array = follower_skills(kind).filter(func(p: String) -> bool:
 			return not row.any(func(s: Dictionary) -> bool: return String(s["power"]) == p))
+	var again := row.any(func(s: Dictionary) -> bool: return follower_skills(kind).has(String(s["power"])))
 	known.append(power)
 	var all: Dictionary = (current_hero.get("follower_skills", {}) as Dictionary).duplicate()
 	all[kind] = known
@@ -20508,6 +20554,7 @@ func choose_follower_skill(kind: String, power: String) -> bool:
 	_save_hero()
 	if is_instance_valid(follower_piece) and follower_kind == kind:
 		_follower_learns()
+		scripting.callouts.follower_skill(again, power)
 	return true
 
 
@@ -20564,6 +20611,7 @@ func _hire_by(piece: Node3D) -> bool:
 		_gone_follower()
 	follower_kind = who
 	_status("%s: %s" % [_follower_name(who), _word("Hire")])
+	scripting.callouts.joined = ""
 	_keep_follower()
 	if scripting != null:
 		scripting.call("apply_ranges")  # (it leaves its place in the town, the one before takes its own)
@@ -20702,6 +20750,7 @@ func _keep_follower() -> void:
 		_dress_follower()
 		_follower_learns()
 		scripting.call("follower_told", follower_piece, true)
+		scripting.callouts.follower_here(follower_kind)
 	else:
 		follower_kind = ""  # its actor is missing: no follower
 
@@ -22788,7 +22837,7 @@ func use_carried(item: Dictionary) -> void:
 		# drunk again after its power's cool-down (_potion_cooldown). Braki2 253:
 		# it heals the globals' share of life plus the gear's life per health globe; its actor's Powerup
 		# Power (0x10705: a legendary potion's effect) is started on the hero when its script runs here;
-		# it is used up unless its actor is bottomless (0x10506). The allies' share is left out (one player).
+		# it is used up unless its actor is bottomless (0x10506). The allies' share is for other players.
 		var wait := _potion_cooldown() - (Time.get_ticks_msec() - potion_drunk) / 1000.0
 		if potion_drunk > 0 and wait > 0.0:
 			_status("%s: %d s" % [_item_name(item), ceili(wait)])
@@ -23914,8 +23963,7 @@ func _open_treasure(piece: Node3D, wait := 0.0) -> void:
 ## a roll spawns one of its Spawned Encounter's (0x10318) actors at it, with the chest's Spawned
 ## Monster Anim (0x10340) as its entrance: at that contact moment when Synchronize Spawn To Anim
 ## (0x10362, default 1) is set, else at once. With Chest Removes Collision On Operation (0x103C7) its
-## blocker goes. Not done: the trap (Chest Chance To Trigger Trap 0x1030F: which power the chest
-## casts, its "first power slot", is not traced), the Nephalem Valor stack (0x103C9: no Valor here),
+## blocker goes. Not done: the Nephalem Valor stack (0x103C9: no Valor here),
 ## the drop toward the camera at its radius + 7. Where the monster stands: _wreck_spawn. Its trap
 ## (_chest_trap) is checked at the same contact moment, outside a tiered rift. False for another gizmo.
 const GIZMO_CHEST := 1
@@ -25610,9 +25658,10 @@ func _broadcast_ai(delta: float) -> void:
 
 ## --- Monsters' life regeneration (braki2 254): every REGEN_EVERY a live, wounded awake monster
 ## regains MonsterLevels HPRegen (0x1C) at the monster level x its monster file's modifier slot 8
-## (0 when unset: none), a second, up to its life maximum. Ours: pets keep their own (_step_hero_pets);
+## (0 when unset: none), a second, up to its life maximum; the follower the same of HirelingHPRegen (0x74). Ours: pets keep their own (_step_hero_pets);
 ## ResistChill / ResistStun are not read.
 const ML_HP_REGEN := 0x1C / 4
+const ML_HIRELING_HP_REGEN := 0x74 / 4
 const MOD_HP_REGEN := 8
 const REGEN_EVERY := 20.0 / 60.0
 var regen_wait := 0.0
@@ -25624,6 +25673,8 @@ func _regen_monsters(delta: float) -> void:
 		return
 	var step := REGEN_EVERY - regen_wait
 	regen_wait = REGEN_EVERY
+	if is_instance_valid(follower_piece):
+		heal_ally(follower_piece, _level_column(ML_HIRELING_HP_REGEN) * _mod(_monster_mods(follower_piece), MOD_HP_REGEN) * step)
 	var base := _level_column(ML_HP_REGEN)
 	if base <= 0.0:
 		return
@@ -26034,6 +26085,8 @@ func _ally_swing(piece: Node3D, foe: Node3D, blow: Callable, scripts := true) ->
 	var now := _now()
 	var rec := _ally_brain(piece)
 	var e: Dictionary = {}
+	if scripting != null:
+		scripting.callouts.fought(piece)
 	if g != null and not rec.is_empty():
 		var only := func(x: Dictionary) -> bool:
 			return (String(x["power"]).is_empty() and int(x["state_switch"]) >= 0) or (_ally_castable(g, x, scripts)
@@ -28049,7 +28102,7 @@ func _hunts(w: Dictionary, piece: Node3D) -> bool:
 ## copied resistances and armour), at a monster through hurt_foe times the monster levels' HirelingDmg
 ## over Dmg (the payload's pet damage scalar not read: 1). Ours: a pet's life is its owner's maximum
 ## life (copied, braki2 184) regained at its copied regeneration, the follower's the monster levels'
-## HirelingHPMin plus HirelingHPDelta (at a roll) times its life modifier, with no regeneration;
+## HirelingHPMin plus HirelingHPDelta (at a roll) times its life modifier, regained in _regen_monsters;
 ## scripted friends set aggressive (meta "fights") are chosen as NPCs and struck, but never fall below
 ## 1 life (their own blows never kill); invulnerability, attacker slots, Custom_Target_Weight and the
 ## other target styles are not read. A monster power's script payloads and areas reach them too
@@ -28422,6 +28475,8 @@ func hurt_ally(who: Node3D, amount: float) -> void:
 	who.set_meta("hit_at", _now())
 	if left > 0.0:
 		who.set_meta("ally_life", left)
+		if who == follower_piece:
+			scripting.call("health_changed", who, (left + amount) / top, left / top, -1.0)
 		return
 	if _scripted_friend(who):
 		who.set_meta("ally_life", 1.0)  # a scripted friend never falls here, as its own blows never kill (ours)
@@ -28439,6 +28494,7 @@ func hurt_ally(who: Node3D, amount: float) -> void:
 ## The follower falls (its death animation); it stands again beside the hero later (_keep_follower).
 func _follower_falls() -> void:
 	var piece := follower_piece
+	scripting.callouts.follower_fell(follower_kind)
 	follower_piece = null
 	follower_down_until = _now() + global_value("hireling_resurrection_timer", FOLLOWER_REVIVE)
 	_end_follower_passives()
@@ -29300,6 +29356,7 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 		dodge = minf(1.0, dodge + float(gear.get("dodge_additive", 0.0)))
 		if dodge > 0.0 and randf() < dodge:
 			float_number(walker, FLOAT_DODGE)
+			to_combat()
 			achieve(AchievementsLib.DODGED, -1, {"piece": piece})
 			if thorny:
 				_thorns(piece, 0.0, gear)
@@ -29448,6 +29505,7 @@ func _hero_loses(amount: float, kind: String, by: Variant, what := FLOAT_TAKEN) 
 	if dev_god or _during(PowerRules.INVULNERABLE):
 		return
 	last_hurt = _now()
+	to_combat()
 	last_hurt_kind = kind
 	amount *= 1.0 - minf(float(power_totals().get("taken", 0.0)), 0.75)  # a power: all damage taken down
 	var lost := float(_gem("incoming", [amount, kind, by], amount))
@@ -29476,6 +29534,44 @@ func _thorns(foe: Node3D, taken: float, gear: Dictionary) -> void:
 		return
 	var primary := float(hero_stats.get(String(hero_stats.get("primary", "strength")), 0))
 	hurt_foe(foe, amount * (1.0 + primary / 100.0 * THORNS_PRIMARY), true, "thorns", true)
+
+
+## Out of the fight alive with a tenth of the life or less: the powers' scripts hear it (callout event 6),
+## once until the life has been full again (_opis_small_leftovers 10).
+const LOW_LIFE := 0.1
+var low_life_told := false
+var was_fighting := false
+func _low_life_survived(fighting: bool) -> void:
+	if life >= life_max * 0.999999:
+		low_life_told = false
+	if was_fighting and not fighting and not low_life_told and not hero_dead and life > 0.0 and life <= life_max * LOW_LIFE:
+		low_life_told = true
+		if power_scripts != null:
+			power_scripts.call("hero_event", "OnCalloutEventEffect", [6.0])
+	was_fighting = fighting
+
+
+## In the fight (_opis_small_leftovers, follow-up b): from a blow either way, while an enemy is within
+## COMBAT_NEAR in the line of sight, looked at every COMBAT_LOOK (ours: an awake one counts as listed).
+const COMBAT_NEAR := 40.0
+const COMBAT_LOOK := 20.0 / 60.0
+var in_combat := false
+var combat_look := 0.0
+func hero_fighting() -> bool:
+	if in_combat and _now() >= combat_look:
+		combat_look = _now() + COMBAT_LOOK
+		in_combat = awake_wanderers.any(func(w: Dictionary) -> bool:
+			return is_instance_valid(w["piece"]) and not (w["piece"] as Node3D).get_meta("dead", false) \
+					and (w["piece"] as Node3D).position.distance_to(walker.position) <= COMBAT_NEAR \
+					and _foe(w["piece"]) and _in_sight(w["piece"]))
+	return in_combat
+
+
+## The hero was hit (or dodged it), or hit a foe: in the fight until none awake is near in sight.
+func to_combat() -> void:
+	if not in_combat:
+		in_combat = true
+		combat_look = _now() + COMBAT_LOOK
 
 
 ## Life lost with nothing in between (a staggered blow's later part), shown as floating type `what`
@@ -32921,14 +33017,14 @@ func kill_scripted(piece: Node3D) -> bool:
 		return true
 	if bool(piece.get_meta("blocks", false)):
 		return true  # already being broken
+	if piece.get_meta("broken_before", false):  # on an earlier visit: it is gone already
+		return true
 	if piece.get_meta("let_go", false) or piece.get_meta("gave_way", false):
 		return true  # a blow let it go, or a rock broke it, before the script's kill
 	var z := _z_range(piece)
 	var under := physics.floor_at(piece.position, z.x)
 	if not is_nan(under) and z.x - under > ROCK_HIGH:  # a thing hanging up high (the rocks over the bridge)
 		_let_go(piece, piece.position.z - z.x)
-		return true
-	if piece.get_meta("broken_before", false):  # on an earlier visit: it is gone already
 		return true
 	if _blocks_way(piece):
 		if _breakable(piece) and int(breakable_cache[String(piece.get_meta("actor"))][4]) != GIZMO_REFORMING:
@@ -32988,6 +33084,7 @@ func _let_go(piece: Node3D, low: float) -> void:
 	piece.set_meta("dead", true)
 	piece.set_meta("let_go", true)
 	piece.set_meta("falling", true)
+	_mark_used(piece, "broken")  # on the next visit it hangs there no more
 	_gone_from_way(piece)
 	var landed := func(at: Vector3) -> void:
 		piece.remove_meta("falling")
@@ -34729,6 +34826,7 @@ func _water_material(g: Object, name: String, slots: Dictionary, scrolls: Dictio
 			var env: Vector4 = uv_of.call(LitMaterials.ENV_SLOT)
 			m.set_shader_parameter("env_drift", Vector2(env.z, env.w))
 			m.set_shader_parameter("vertex_alpha", name.contains("vertalpha"))
+			RippleMaps.read_by(m, RippleMaps.WATER)
 			return m
 		var uvs := PackedVector4Array()
 		for i in WATERFALL_SLOTS.size():
@@ -34749,6 +34847,7 @@ func _water_material(g: Object, name: String, slots: Dictionary, scrolls: Dictio
 		m.set_shader_parameter("held_mask", name.contains("clamp"))
 		m.set_shader_parameter("tint", _water_tint(colours))
 		m.render_priority = 1  # on the water
+		RippleMaps.read_by(m, RippleMaps.MIST)
 		return m
 	if program == "mist":
 		var m := ShaderMaterial.new()
@@ -34763,6 +34862,9 @@ func _water_material(g: Object, name: String, slots: Dictionary, scrolls: Dictio
 		m.set_shader_parameter("lit", name.contains("interactive") and not name.contains("vertalpha"))
 		m.set_shader_parameter("near_fade", name == "scene_fogplanes")
 		m.set_shader_parameter("vertex_alpha", name.contains("vertalpha"))
+		if name.contains("interactive"):
+			m.set_shader_parameter("parted", true)
+			RippleMaps.read_by(m, RippleMaps.MIST)
 		return m
 	if program == "clouds":
 		var m := ShaderMaterial.new()
@@ -34813,6 +34915,7 @@ func _water_material(g: Object, name: String, slots: Dictionary, scrolls: Dictio
 			var c: Color = colours.get(key, Color.BLACK)
 			m.set_shader_parameter(key, Vector3(c.r, c.g, c.b))
 		m.set_shader_parameter("power", maxf(float(colours.get("power", 0.0)), 1.0))
+		RippleMaps.read_by(m, RippleMaps.WATER)
 		return m
 	return null
 

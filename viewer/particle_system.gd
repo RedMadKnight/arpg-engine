@@ -22,7 +22,9 @@ const MAX_PARTICLES := 200
 const MAX_FRAMES := 64                    # a flipbook's frames the shader holds (some fires have 36 or 64)
 const BLENDS := {"additive": "blend_add", "alpha": "blend_mix", "premultiplied": "blend_premul_alpha",
 		"subtractive": "blend_sub", "multiply": "blend_mul", "unknown": "blend_mix"}
-const LAYER_INTERACTIVE_FOG := 16  # drawn only into the fog planes' ripple map (we have none): not drawn
+const LAYER_WATER := 4              # drawn only into the water's map of rings (ripple_maps.gd)
+const LAYER_INTERACTIVE_FOG := 16   # drawn only into the map that parts the mist (the same)
+const MAP_SHADER := preload("res://viewer/ripple.gdshader")
 const FLAT_FACINGS := [1, 3, 7, 9, 10, 12]  # UP, POSTER_ON_ARROW, STATIC (the system's axes: d3sno PA10.7,
                                             # their order inferred), GROUND, GROUND_PROJECTION, FRISBEE
 const UPRIGHT_FACINGS := [2, 6, 11]       # SIDE_OF_ARROW, CYLINDER_BILLBOARD, SPIKY_BALL
@@ -207,15 +209,17 @@ static func build(g: Object, name: String, texture_of: Callable, info: Variant =
 	# path in the game, here spawned as the rest (ours); 10's fixed world origin is not used (ours)
 	if data.is_empty() or int(data["kind"]) == 1:
 		return null
-	if String(data["shader_map"]).to_lower() == "particle_water_sim":
-		return null  # drawn into the water's simulation, never on the screen (a ripple: it showed as a green blot)
 	var tokens := blend_tokens(String(data["shader_map"]))
 	var drawn: Dictionary = data.get("shader_pass", {})
-	if not drawn.is_empty():
+	# never on the screen: drawn into the water's map (1) or the mist's (2), seen only through what reads them
+	var goes_into := 1 if String(data["shader_map"]).to_lower() == "particle_water_sim" or int(drawn.get("layer", 0)) == LAYER_WATER \
+			else 2 if int(drawn.get("layer", 0)) == LAYER_INTERACTIVE_FOG else 0
+	if goes_into != 0:
+		pass
+	elif not drawn.is_empty():
 		# the shader's pass decides (the clean-room description's point 5): not drawn with other than one
 		# pass, as distortion (its medium entry's layer 3) or into the interactive fog; else its blend
-		if bool(drawn.get("distortion", false)) or int(drawn.get("passes", 1)) != 1 \
-				or int(drawn.get("layer", 0)) == LAYER_INTERACTIVE_FOG:
+		if bool(drawn.get("distortion", false)) or int(drawn.get("passes", 1)) != 1:
 			return null
 		tokens["blend"] = pass_blend(drawn, String(tokens["blend"]))
 	elif tokens["blend"] == "distortion":
@@ -244,7 +248,10 @@ static func build(g: Object, name: String, texture_of: Callable, info: Variant =
 		return null
 	var system: Node3D = new()
 	system.setup(data, tokens, albedo, texture_of.call(mask) if not mask.is_empty() else [])
-	by_program((system.get_child(0) as MultiMeshInstance3D).material_override, data, texture_of, albedo[0])
+	if goes_into != 0:
+		system.drawn_into(goes_into, albedo[0])
+	else:
+		by_program((system.get_child(0) as MultiMeshInstance3D).material_override, data, texture_of, albedo[0])
 	system.name = name.get_file().get_basename().validate_node_name()
 	return system
 
@@ -367,6 +374,23 @@ static func _move(m: ShaderMaterial, prefix: String, t: Dictionary, centred := f
 	m.set_shader_parameter(prefix + "uv_turn", Vector2(float(t["rotation_start"]) if block else 0.0, float(t["rotation_speed"]) if moving else 0.0))
 	m.set_shader_parameter(prefix + "uv_turn_random", float(t["rotation_speed_random"]) if moving else 0.0)
 	m.set_shader_parameter(prefix + "uv_pivot", 0.5 if block and bool(t.get("rotate_about_centre", false)) else 0.0)
+
+
+var map_material: ShaderMaterial = null  # of a system drawn into a map (ripple_maps.gd), null for the rest
+
+
+func drawn_into(kind: int, albedo: Texture2D) -> void:
+	var draw := get_child(0) as MultiMeshInstance3D
+	draw.layers = 0  # (no camera of the world sees it)
+	map_material = ShaderMaterial.new()
+	map_material.shader = MAP_SHADER
+	map_material.set_shader_parameter("albedo_tex", albedo)
+	map_material.set_shader_parameter("by_alpha", kind == 2)
+	for key: String in ["frames", "frame_count", "aspect"]:
+		var value: Variant = (draw.material_override as ShaderMaterial).get_shader_parameter(key)
+		if value != null:
+			map_material.set_shader_parameter(key, value)
+	add_to_group(&"into_water" if kind == 1 else &"into_mist")
 
 
 static func _drawn_so(blend: String) -> Shader:
@@ -527,6 +551,8 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 	ClassDB.class_call_static(&"D3Particles", &"set_world", GAME_AXES)
 	sim.call("setup", data, flip, MAX_PARTICLES)
 	wants_inputs = bool(sim.call("wants_inputs"))
+	if sim.has_method("spins") and bool(sim.call("spins")):  # drawn with each card's own axes
+		material.set_shader_parameter("facing", 1)
 	events = EventsLib.of(data)
 	if events != null and (events.has(EventsLib.BORN) or events.has(EventsLib.DIED)):
 		sim.call("track", true)

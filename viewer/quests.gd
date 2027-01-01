@@ -49,6 +49,7 @@
 ##   set names, and are gone with it. Ours: challenges (4) are left out.
 extends RefCounted
 
+signal counted(left: int)  # one more of what a step counts: how many are left
 signal changed  # the step of some quest moved (ranges may have changed)
 signal quest_over(quest: String)  # it is complete, told before `changed`
 signal step_completed(quest: String, step: int)  # a step's objectives met: its reward is due
@@ -77,6 +78,7 @@ const DONE := -3
 const NO_STEP := -2
 ## The objective kinds counted (+1 an event, up to param_2); the others are set to 1 when they happen.
 const COUNTED := [1, 2, 3, 13, 14, 15, 16, 17]
+const TOLD_COUNTS := [2, 3, 13, 14, 16, 17]  # kills, things used, events: the scripts hear of them (event 30)
 const WORLD_CLEARED := 18
 const HERO_DIED := 1  # failure condition kind: a hero died (its count also at least param_1)
 ## Quest types whose steps are never resumable: events, pages of fate, challenges, bounties.
@@ -828,6 +830,8 @@ func _count(key: String, o: Dictionary) -> void:
 	var kind := int(o["kind"])
 	if kind in COUNTED:
 		progress[key] = mini(int(progress.get(key, 0)) + 1, _needed(o))
+		if kind in TOLD_COUNTS:
+			counted.emit(_needed(o) - int(progress[key]))
 	else:
 		progress[key] = _needed(o)  # 1 (Kill All Monsters In World: none left, its counter at its most)
 

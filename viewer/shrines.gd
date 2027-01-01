@@ -22,8 +22,8 @@ extends Node
 ## but invalid attribute cancels the whole buff. The attributes count on the hero through the engine's
 ## stat names (set_bonuses.gd stat_name, power_scripts.gd EXTRA_STATS: an experience attribute adds
 ## into the gear's experience group, not as a factor of its own); one the engine has no name for does
-## nothing. Not done: the share to allies (Shrine Buff Allies 0x9ab02 within Shrine Buff Radius
-## 0x9ab03: the engine's follower has no stats) and Has_Infinite_Shrine_Buffs (36000 ticks).
+## nothing. Shrine Buff Allies (0x9ab02 within 0x9ab03) goes to other heroes only: there are none. Not
+## done: Has_Infinite_Shrine_Buffs (36000 ticks).
 ## A power with neither (ours, as before), after the kind's name:
 ## - Blessed: damage taken x BLESSED_TAKEN;
 ## - Enlightened: experience + ENLIGHTENED_XP;
@@ -325,6 +325,7 @@ func restore(pieces: Array) -> void:
 
 
 func _heal() -> void:
+	main.call("heal_near_allies")
 	main.set("life", main.get("life_max"))
 	var gear: Dictionary = main.call("gear_stats")
 	main.set("resource", float(main.call("_resource_top")) + float(gear.get("resource_max", 0.0)))

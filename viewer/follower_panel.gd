@@ -270,6 +270,8 @@ func wear(item: Dictionary, place: String) -> bool:
 		main.call("add_carried", g[place])
 	g[place] = item
 	refresh()
+	if main.get("scripting") != null:
+		main.scripting.callouts.follower_given()
 	return true
 
 

@@ -31,7 +31,7 @@
 ## Its wind (_blow) goes to the cloth, the foliage and the physics particles; its sky actor (_put_sky) stands round the hero; in Adventure
 ## Mode the weather shown is one of those it lists as its random ones (_variant); in the cold ones people's
 ## breath shows (_breathe). Rain
-## that ripples splashes on the ground round the hero (_splash). Not done: the ripples it draws into the water's texture;
+## that ripples splashes on the ground round the hero (_splash). The rings it draws into the water's map: ripple_maps.gd;
 ## its local wind is read by nothing in the game. Ours: the fog's strength (FOG_MOST) and the blending, and that
 ## a weather shown stays at least MIN_HOLD seconds: a script's change asked for sooner waits (the
 ## last one asked wins; asking for the weather shown drops it), the same weather is not restarted.
@@ -432,6 +432,11 @@ const SPLASH_POINTS := 150
 const BORN_ON_POINTS := 6       # an emitter type that takes set_emitter_triangles
 var splashes: Node3D = null
 var splash_at := 0.0
+
+
+## How strongly the rain makes rings on the water, 0 when this weather makes none (ripple_maps.gd).
+func ripples() -> float:
+	return intensity() if int(info.get("flags", 0)) & RIPPLES != 0 else 0.0
 
 
 func _splash() -> void:

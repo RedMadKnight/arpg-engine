@@ -67,6 +67,7 @@ const SERVER := {
 	"chill_duration_player": [360, true], "bleed_duration": [364, true], "hit_chance": [372, true],
 	"durability_loss_frequency": [380, true], "player_resurrection_timer": [384, true],
 	"hireling_resurrection_timer": [388, true], "player_ghost_duration": [392, true],
+	"follower_globe_bonus": [444, true],  # a health globe's bonus percent for a follower (braki2 141)
 	"health_globe_drop_distance": [448, true], "health_shrine_convert_chance": [456, true],
 	"skill_swap_time": [676, true],  # arSkillSwapCoolupTime's first of two (1 s both)
 	"base_gold_pickup_radius": [684, true], "vacuum_pickup_radius": [688, true], "cooldown_minimum": [696, true],

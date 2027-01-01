@@ -247,13 +247,11 @@ static func _others(s: Node, main: Node) -> void:
 		return [])
 	s._h("PlayerGetPlayerIndex", func(_a: Array) -> Array: return [0.0])
 	s._h("ActorPlayCallout", func(a: Array) -> Array:  # (conversation, player, who says it, ...)
-		var name := Lua.to_text(s._arg(a, 0))
 		var world: Object = main.get("scripting")
-		if world != null:
-			var fn: Variant = (world.get("hydra") as Lua.LuaTable).get_value("ActorPlayCallout")
+		if world != null and a.size() > 2:
 			var by: Variant = s.HydraMonsters._world_number(s, world, s._arg(a, 2))
-			if fn is Callable and by != null:
-				(fn as Callable).call([by, name])  # (the level scripts give the speaker first)
+			if by is float:
+				world.callouts.callout([a[0], 1.0, by] + a.slice(3))
 		return [])
 	var hidden := func(a: Array) -> bool:
 		var p: Node3D = s._piece(s._arg(a, 0))

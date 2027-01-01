@@ -153,6 +153,31 @@ var globals := LuaTable.new()
 var errors: Array[String] = []
 
 
+## The machine will run no more: its tables and functions, which hold one another (and so would stay for good),
+## let go of each other. `keep`: tables shared with other machines, left as they are.
+func release(keep: Array = []) -> void:
+	var left: Array = [globals]
+	while not left.is_empty():
+		var v: Variant = left.pop_back()
+		if v is LuaTable:
+			if keep.any(func(k: Variant) -> bool: return is_same(k, v)):
+				continue
+			var t := v as LuaTable
+			left.append_array(t.hash.values())
+			t.hash = {}
+			t.fallback = Callable()
+		elif v is LuaClosure:
+			var f := v as LuaClosure
+			for u: UpVal in f.upvals:
+				left.append(u.value if u.closed else null)
+				if not u.closed:
+					left.append_array(u.regs)
+				u.value = null
+				u.regs = []
+				u.closed = true
+			f.upvals = []
+
+
 func _init() -> void:
 	globals.set_value("_G", globals)
 	globals.set_value("type", func(a: Array) -> Array: return [type_name(_arg(a, 0))])

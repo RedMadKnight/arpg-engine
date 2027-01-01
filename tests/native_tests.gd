@@ -336,6 +336,40 @@ func _check_animation(game: RefCounted) -> void:
 	while not bool(sim.call("finished")) and steps < 100:
 		sim.call("step", 0.1)
 		steps += 1
+	var tumbling := lived.duplicate(true)  # a plain card with an orientation spin turns by itself from the camera's way
+	tumbling["kind"] = 0
+	tumbling["facing"] = 0
+	var turning: Dictionary = (tumbling["curves"] as Dictionary).duplicate(true)
+	turning["ext_orientation_velocity"] = {"width": 1, "loop": Vector2(0, 1), "nodes": [[0.0, 1.0, 1.0]]}
+	turning["orientation_axis"] = {"width": 3, "loop": Vector2(0, 1), "nodes": [[0.0, Vector3(0, 0, 1), Vector3(0, 0, 1)]]}
+	tumbling["curves"] = turning
+	var tumble: Object = ClassDB.instantiate("D3Particles")
+	ClassDB.class_call_static(&"D3Particles", &"look", [Plane(Vector3(1, 0, 0), 60.0)])
+	tumble.call("setup", tumbling, {}, 200)
+	tumble.call("step", 0.01)
+	var face := PackedVector3Array()
+	for i in 2:
+		var tb: PackedFloat32Array = tumble.call("buffer")
+		face.append(Vector3(tb[2], tb[6], tb[10]).normalized())
+		for j in 10:
+			tumble.call("step", 0.01)
+	ClassDB.class_call_static(&"D3Particles", &"look", [])
+	check(bool(tumble.call("spins")) and absf(face[0].angle_to(face[1]) - 0.1) < 0.02 and absf(face[1].z) < 0.01,
+			"a spinning card turns 0.1 rad in 0.1 s about the world's axis: " + str(face))
+	var ring := lived.duplicate(true)  # born on a ring, they go out from its middle, not any way; a radius' first value is a jump
+	ring["emitter_type"] = 5
+	var out: Dictionary = (ring["curves"] as Dictionary).duplicate(true)
+	out["emitter_radius"] = {"width": 1, "loop": Vector2(0, 1), "nodes": [[0.0, 2.0, 2.0]]}
+	out["ext_motion_cylinder_radial_pos"] = {"width": 1, "loop": Vector2(0, 1), "nodes": [[0.0, 3.0, 3.0]]}
+	ring["curves"] = out
+	tumble.call("setup", ring, {}, 200)
+	var far_out := PackedFloat32Array()  # as it is first seen, and a step later
+	for i in 2:
+		tumble.call("step", 0.01)
+		var rb: PackedFloat32Array = tumble.call("buffer")
+		far_out.append(Vector2(rb[3], rb[7]).length() if rb.size() > 7 else -1.0)
+	check(absf(far_out[0] - 5.0) < 0.05 and absf(far_out[1] - 5.0) < 0.05,
+			"cylinder motion leads straight out from the axis: " + str(far_out))
 	var clutter := lived.duplicate(true)  # eType 4 to 8 go at once
 	clutter["kind"] = 8
 	sim.call("setup", clutter, {}, 200)

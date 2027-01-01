@@ -31,6 +31,10 @@ lights_and_shadows/directional_shadow/size=2048
 
 [shader_globals]
 
+rings_at={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
 weather={
 "type": "float",
 "value": 0.0

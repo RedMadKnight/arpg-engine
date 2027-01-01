@@ -82,6 +82,7 @@ const char *const D3Particles::KEY_NAMES[KEY_COUNT] = {
 	"ext_motion_cylinder_radial_pos", "ext_motion_sphere_radial_pos", "ext_motion_relative_cartesian_acc",
 	"ext_motion_attractor_vel", "ext_motion_attractor_pos", "ext_system_speed_spawn_rate",
 	"system_speed_duration_factor", "ext_particle_alpha_aux", "initial_source_relative_spread",
+	"orientation_axis", "ext_orientation_velocity", "ext_orientation_position",
 };
 
 // The curves read of the system itself or at a particle's birth, by its own actor's inputs.
@@ -217,6 +218,18 @@ void D3Particles::setup(const Dictionary &info, const Dictionary &flipbook, int 
 		body_random_delta_ = float(file.get("random_accel_delta", 0.0));
 		no_roll_ = kind == 6 || kind == 8;
 		frozen_ = kind == 4 || kind == 5 || kind == 7;
+	}
+	{
+		// A plain card with a spin above 0 anywhere turns by itself; the facings that set it anew each frame hide
+		// that: seen with BILLBOARD (0), UP (1) and FULL_SCREEN (8) (_opis_particle_cards 5)
+		const int facing = int(info.get("facing", 7));
+		spins_ = false;
+		for (int key : { ORIENT_VEL, ORIENT_POS }) {
+			for (const Node &n : curves_[key].nodes) {
+				spins_ = spins_ || std::max(n.lo[0], n.hi[0]) > 1e-6f;
+			}
+		}
+		spins_ = spins_ && kind_ == 0 && (facing == 0 || facing == 1 || facing == 8);
 	}
 	emitter_ = int(info.get("emitter_type", 1));
 	frames_ = std::max(int(flipbook.get("frames", 1)), 1);
@@ -493,7 +506,7 @@ void D3Particles::spawn(float sx, int k, int n) {
 	}
 	wrap(p);
 	gains_of(p);
-	for (int key : { CYL_RADIAL_POS, SPHERE_RADIAL_POS, ATTRACTOR_POS, ANGLE }) {
+	for (int key : { ATTRACTOR_POS, ANGLE }) {  // (the radial ones: below)
 		p.last[key][0] = curves_[key].scalar(0, p.r[key], 0.0f);
 	}
 	for (int key : { INIT_SOURCE_VEL, INIT_WORLD_VEL }) {  // what a physics card is launched with; plain ones ignore it
@@ -531,6 +544,44 @@ void D3Particles::spawn(float sx, int k, int n) {
 		float xl = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
 		for (int i = 0; i < 3; i++) p.across[i] = x[i] / xl;
 		rotate_about(p.across, axis, rand01() * TAU);
+		if (!body_ && curves_[SPHERE_RADIAL_POS].width) {  // the radial curves' first values: a jump outwards before it is seen
+			const float d = p.last[SPHERE_RADIAL_POS][0] = curves_[SPHERE_RADIAL_POS].scalar(0, p.r[SPHERE_RADIAL_POS], 0.0f);
+			const float far = std::sqrt(p.pos[0] * p.pos[0] + p.pos[1] * p.pos[1] + p.pos[2] * p.pos[2]);
+			float way[3];
+			for (int i = 0; i < 3; i++) way[i] = far < 1e-4f ? p.across[i] : p.pos[i] / far;
+			for (int i = 0; i < 3; i++) p.pos[i] += way[i] * d;
+		}
+		if (!body_ && curves_[CYL_RADIAL_POS].width) {
+			const float d = p.last[CYL_RADIAL_POS][0] = curves_[CYL_RADIAL_POS].scalar(0, p.r[CYL_RADIAL_POS], 0.0f);
+			const float high = p.pos[0] * axis[0] + p.pos[1] * axis[1] + p.pos[2] * axis[2];
+			float flat[3];
+			for (int i = 0; i < 3; i++) flat[i] = p.pos[i] - axis[i] * high;
+			const float away = std::sqrt(flat[0] * flat[0] + flat[1] * flat[1] + flat[2] * flat[2]);
+			if (away >= 0.001f) {
+				for (int i = 0; i < 3; i++) p.across[i] = flat[i] / away;
+			}
+			for (int i = 0; i < 3; i++) p.pos[i] += p.across[i] * d;
+		}
+	}
+	if (spins_) {  // it starts facing the camera, its top up, and turns from there about an axis of the world
+		float sky[3] = { 0, 0, 1 };
+		turned(sky);
+		const Vector3 up(sky[0], sky[1], sky[2]);
+		Vector3 d = has_frame_ && std::fabs(frame_.basis.determinant()) > 1e-12f
+				? frame_.basis.orthonormalized().inverse().xform(eye_) : to_system_.xform(world_.inverse().xform(eye_));
+		d = d.length_squared() > 1e-8f ? d.normalized() : up;
+		Vector3 x = up.cross(d);
+		if (x.length_squared() < 1e-8f) {
+			x = std::fabs(d.x) < 0.9f ? Vector3(1, 0, 0).cross(d) : Vector3(0, 1, 0).cross(d);
+		}
+		x = x.normalized();
+		const Vector3 y = d.cross(x);
+		const Vector3 axes[3] = { x, y, d };
+		for (int i = 0; i < 3; i++) {
+			p.own[i][0] = axes[i].x; p.own[i][1] = axes[i].y; p.own[i][2] = axes[i].z;
+		}
+		const float h = rand01() * 2 - 1, turn = rand01() * TAU, level = std::sqrt(1 - h * h);
+		p.about[0] = std::cos(turn) * level; p.about[1] = std::sin(turn) * level; p.about[2] = h;
 	}
 	p.start = sys(INITIAL_SCALE, sx, 1.0f);
 	p.roll = no_roll_ ? 0.0f : p.last[ANGLE][0] + (launch_spin_ ? rand01() * TAU : 0.0f);
@@ -695,7 +746,7 @@ void D3Particles::step(float dt) {
 			for (Part &p : parts_) {
 				const Vector3 at = carry.xform(Vector3(p.pos[0], p.pos[1], p.pos[2]));
 				p.pos[0] = at.x; p.pos[1] = at.y; p.pos[2] = at.z;
-				for (float *d : { p.vel, p.dir, p.across }) {
+				for (float *d : { p.vel, p.dir, p.across, p.own[0], p.own[1], p.own[2] }) {
 					const Vector3 w = turn.xform(Vector3(d[0], d[1], d[2]));
 					if (d == p.vel) {
 						d[0] = w.x; d[1] = w.y; d[2] = w.z;
@@ -812,6 +863,14 @@ void D3Particles::step(float dt) {
 				float d = 0;
 				delta(p, CYL_RADIAL_POS, a, &d);
 				d += curves_[CYL_RADIAL_VEL].scalar(a, p.r[CYL_RADIAL_VEL], 0.0f) * dt;
+				// out from the axis where it stands now; the way drawn at its birth only while it has never left the axis
+				const float high = p.pos[0] * axis[0] + p.pos[1] * axis[1] + p.pos[2] * axis[2];
+				float flat[3];
+				for (int k = 0; k < 3; k++) flat[k] = p.pos[k] - axis[k] * high;
+				const float away = std::sqrt(flat[0] * flat[0] + flat[1] * flat[1] + flat[2] * flat[2]);
+				if (away >= 0.001f) {
+					for (int k = 0; k < 3; k++) p.across[k] = flat[k] / away;
+				}
 				for (int k = 0; k < 3; k++) move[k] += p.across[k] * d;
 				const float turn = curves_[CYL_ANGLE_VEL].scalar(a, p.r[CYL_ANGLE_VEL], 0.0f) * dt;
 				if (turn != 0) {
@@ -835,6 +894,23 @@ void D3Particles::step(float dt) {
 		delta(p, ANGLE, a, &spin);
 		if (!no_roll_) {
 			p.roll = std::fmod(p.roll + spin + curves_[ANGULAR_VELOCITY].scalar(a, p.r[ANGULAR_VELOCITY], 0.0f) * dt, TAU);
+		}
+		if (spins_) {  // the two curves turn opposite ways
+			float by = 0;
+			delta(p, ORIENT_POS, a, &by);
+			by = curves_[ORIENT_VEL].scalar(a, p.r[ORIENT_VEL], 0.0f) * dt - by;
+			float axis[3] = { 0, 0, 0 };
+			if (curves_[ORIENT_AXIS].width == 3) {
+				curves_[ORIENT_AXIS].sample(a, p.r[ORIENT_AXIS], axis);
+			}
+			float len = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+			if (len < 1e-5f) {
+				for (int k = 0; k < 3; k++) axis[k] = p.about[k];
+				len = 1;
+			}
+			for (float &k : axis) k /= len;
+			turned(axis);
+			for (float *own : { p.own[0], p.own[1], p.own[2] }) rotate_about(own, axis, by);
 		}
 		// the flipbook: loops over all frames, or stops on the last (PA7)
 		const float end = float(frames_) - 0.0001f;
@@ -867,6 +943,7 @@ void D3Particles::step(float dt) {
 std::vector<Plane> D3Particles::view_;
 Basis D3Particles::world_;
 Vector3 D3Particles::wind_;
+Vector3 D3Particles::eye_(0, 0.7071f, 0.7071f);
 static constexpr float OUT_OF_VIEW = 0.1f;  // seconds between the runs of a system not seen (the longest step)
 static constexpr float VIEW_MARGIN = 10.0f;  // units it may move, or the view, between two of them
 static constexpr int ROOM_LEAST = 8;
@@ -875,6 +952,9 @@ void D3Particles::look(const Array &planes) {
 	view_.clear();
 	for (int64_t i = 0; i < planes.size(); i++) {
 		view_.push_back(planes[i]);
+	}
+	if (!view_.empty()) {
+		eye_ = view_[0].normal;  // (the near plane's: out of the view, to the camera)
 	}
 }
 
@@ -986,7 +1066,9 @@ PackedFloat32Array D3Particles::cards(int room) {
 		const int frame = std::min(int(p.frame), frames_ - 1);
 		// the basis's columns: x, y, z (z along the motion for arrow cards); rows of the 3x4 buffer
 		float x[3] = { 1, 0, 0 }, y[3] = { 0, 1, 0 }, z[3] = { 0, 0, 1 };
-		if (arrow_ == 2) {  // frisbee: d, side = d x up, side x d (PA10.7); no level side: +X
+		if (spins_) {
+			for (int k = 0; k < 3; k++) { x[k] = p.own[0][k]; y[k] = p.own[1][k]; z[k] = p.own[2][k]; }
+		} else if (arrow_ == 2) {  // frisbee: d, side = d x up, side x d (PA10.7); no level side: +X
 			const float *dd = p.dir;
 			float side[3] = { dd[1] * sky[2] - dd[2] * sky[1], dd[2] * sky[0] - dd[0] * sky[2], dd[0] * sky[1] - dd[1] * sky[0] };  // d x up
 			float n = std::sqrt(side[0] * side[0] + side[1] * side[1] + side[2] * side[2]);
@@ -1097,6 +1179,7 @@ void D3Particles::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_message_scalar", "value"), &D3Particles::set_message_scalar);
 	ClassDB::bind_method(D_METHOD("set_inputs", "values"), &D3Particles::set_inputs);
 	ClassDB::bind_method(D_METHOD("wants_inputs"), &D3Particles::wants_inputs);
+	ClassDB::bind_method(D_METHOD("spins"), &D3Particles::spins);
 	ClassDB::bind_method(D_METHOD("track", "on"), &D3Particles::track);
 	ClassDB::bind_method(D_METHOD("take_events"), &D3Particles::take_events);
 	ClassDB::bind_method(D_METHOD("place_of", "number"), &D3Particles::place_of);

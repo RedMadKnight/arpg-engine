@@ -102,7 +102,17 @@ static func filled(line: String, value: String, count: int) -> String:
 
 
 ## Another hero, or another game: nothing is carried over.
+## Killed with one blow (braki2 massacre 3: deaths at most 30 ticks apart, six or more): only told to the
+## scripts, as their counter 2 (the hero's shout of it: PlayerCallouts Kill_Counter).
+const BLOW_TIME := 0.5
+const BLOW_LEAST := 6
+const KILLED_WITH_ONE_BLOW := 2
+var blow := 0
+var blow_last := -1.0
+
+
 func reset() -> void:
+	blow = 0
 	kills = 0
 	pool = 0.0
 	grace_until = 0.0
@@ -135,6 +145,8 @@ func killed(g: Object, piece: Node3D, worth: float) -> void:
 	if bool(piece.get_meta("grants_no_xp", false)) or bool(piece.get_meta("drops_no_loot", false)) or worth <= 0.0:
 		return
 	var now: float = main.call("_now")
+	blow = blow + 1 if now - blow_last <= BLOW_TIME else 1
+	blow_last = now
 	kills += 1
 	last = now
 	pool += worth * float(POOL_RANKS.get(String(main.call("_rank", piece)), 1.0))
@@ -203,26 +215,42 @@ func _watch() -> void:
 		grace_until = 0.0
 		tier = -1
 		main.call("achieve", AchievementsLib.COUNTER_RESET, AchievementsLib.COUNTER_KILLS)
+		if count >= least():
+			_tell(0)
 		if count >= least() and main.loot != null:
 			var t := clampi(tier_of(count), 0, TIERS.size() - 1)
 			var bonus: float = main.call("global_value", "massacre_xp_bonus_%d" % t, 1.0)
 			var xp := 0 if main.hero_dead and bool(main.call("hero_hardcore")) else pays(pooled, bonus)
 			report = {"tier": t, "kills": count, "bonus": bonus}
-			if main.power_scripts != null:
-				main.power_scripts.call("hero_event", "OnCalloutEventEffect", [1.0])  # CET_KILL_MONSTER
 			if xp > 0:
 				main.call("_gain_xp", main.call("_native_game"), xp)
 	if things > 0 and now > things_last + THINGS_TIME:
 		var many := things
 		things = 0
 		main.call("achieve", AchievementsLib.COUNTER_RESET, AchievementsLib.COUNTER_THINGS)
+		if things_least > 0 and many >= things_least:
+			_tell(1)
 		if things_least > 0 and many >= things_least and main.power_scripts != null:
 			var left := float(main.power_scripts.call("time_left", THINGS_POWER))
 			things_ended = {"things": many, "seconds": left + THINGS_TIME if left > 0.0 else 0.0}
+	if blow > 0 and now > blow_last + BLOW_TIME:
+		if blow >= BLOW_LEAST:
+			_tell(KILLED_WITH_ONE_BLOW)
+		blow = 0
 	if trapped > 0 and now > trapped_last + TRAP_TIME:
 		var many := trapped
 		trapped = 0
+		_tell(3)
 		_trap_power(many)
+
+
+## A counter's end is told (_opis_small_leftovers 1 and 10): 0 the kill streak, 1 the smashed things, 2 the killed
+## with one blow, 3 a trap's kills; the scripts hear which, the powers' scripts a callout event one higher.
+func _tell(counter: int) -> void:
+	if main.scripting != null:
+		main.scripting.tell(main.scripting.EV_KILL_COUNTER, [main.scripting.PLAYER, float(counter)])
+	if main.power_scripts != null:
+		main.power_scripts.call("hero_event", "OnCalloutEventEffect", [float(counter + 1)])
 
 
 func _trap_power(many: int) -> void:

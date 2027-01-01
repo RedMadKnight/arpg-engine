@@ -1,11 +1,10 @@
 // Water (shader maps scene_river*, scene_large_water*, prop_Water, portal_Water, scene_Bog_Water, scene_tarpits,
 // scene_opaque_liquid), as our clean-room description of the game's programs gives it (braki2
 // _opis_water_programs): two normal maps, each with a scale and a scroll of its own, and the ripple map's calm
-// waves make the surface's normal; what lies below is seen shifted by it, under the water's own colour (slot 19,
+// waves and rings make the surface's normal; what lies below is seen shifted by it, under the water's own colour (slot 19,
 // its alpha how much it covers), then the foam where a mask is bright, then a picture of the surroundings shifted by
 // the normal, the more of it the flatter the eye looks along the water. The vertices' alpha is the soft bank.
-// Ours: what is seen through is the solid scene alone (the game's has the ground's decals too), no mirrored scene (the game adds one within 4 units of the plane) and no rings in the ripple map, only its
-// background; the highlight comes from every light, not from two; the light map's green is taken as 1, as
+// Ours: what is seen through is the solid scene alone (the game's has the ground's decals too), no mirrored scene (the game adds one within 4 units of the plane); the highlight comes from every light, not from two; the light map's green is taken as 1, as
 // elsewhere; the sum of lit and unlit is of stored values as if the light were a half (see lightmapped_gloss).
 shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_back;
@@ -39,6 +38,8 @@ uniform vec3 tint = vec3(1.0);  // ours: halfway between its ambient and diffuse
 uniform vec3 emissive = vec3(0.0);
 uniform vec3 specular = vec3(0.0);
 uniform float power = 1.0;
+
+#include "res://viewer/rings.gdshaderinc"
 
 const float RIPPLES = 154.0;  // the ripple map's width in units; its background's two scales are below
 varying vec3 world_pos;
@@ -75,7 +76,8 @@ void fragment() {
 	// the game's axes: x, y on the ground, z up; ours x, -z, y
 	vec2 q = world_pos.xz / RIPPLES;
 	const float e = 1.0 / 768.0;
-	vec3 n = normalize(vec3(wave(q + vec2(e, 0.0)) - wave(q - vec2(e, 0.0)), wave(q + vec2(0.0, e)) - wave(q - vec2(0.0, e)), 64.0 / 255.0));
+	vec2 slope = vec2(wave(q + vec2(e, 0.0)) - wave(q - vec2(e, 0.0)), wave(q + vec2(0.0, e)) - wave(q - vec2(0.0, e)));
+	vec3 n = normalize(vec3(slope + ring_slope(world_pos.xz), 64.0 / 255.0));
 	if (kind != 2) {
 		n = normalize(n + normal_at(normal_a, at(UV, uv_a, turn.x)) + normal_at(normal_b, at(UV, uv_b, turn.y)));
 	}

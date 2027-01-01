@@ -407,7 +407,7 @@ func install(h: Lua.LuaTable) -> void:
 			for w: Dictionary in main.get("wanderers"):
 				var other: Variant = w["piece"]
 				if is_instance_valid(other) and not (other as Node3D).get_meta("dead", false) \
-						and is_same((other as Node3D).get_meta("pack", null), (p as Node3D).get_meta("pack")):
+						and (other as Node3D).has_meta("pack") and is_same((other as Node3D).get_meta("pack"), (p as Node3D).get_meta("pack")):
 					out.append(s.call("adopt_piece", other, false))
 		return [s.call("_table", out)])
 	h.set_value("ActorIsInCombat", func(a: Array) -> Array:

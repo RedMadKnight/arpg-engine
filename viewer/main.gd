@@ -3656,6 +3656,27 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 			camera.toggle_follow())
 	follow_button = follow
 	hero_box.add_child(follow)
+	hero_box.add_child(_anim_range_row())
+
+
+## The choice of how far actors are animated (developer tools, Hero tab), kept in the settings.
+func _anim_range_row() -> Control:
+	var row := HBoxContainer.new()
+	var label := Label.new()
+	label.text = "Animation range"
+	row.add_child(label)
+	var pick := OptionButton.new()
+	pick.add_item("Fixed: the default camera's view")
+	pick.add_item("Dynamic: the current zoom")
+	pick.tooltip_text = "How far from the hero actors are animated. What monsters see and do does not depend on it."
+	pick.focus_mode = Control.FOCUS_NONE
+	anim_dynamic = bool(_setting("anim_range_dynamic", false))
+	pick.selected = 1 if anim_dynamic else 0
+	pick.item_selected.connect(func(i: int) -> void:
+		anim_dynamic = i == 1
+		_set_setting("anim_range_dynamic", anim_dynamic))
+	row.add_child(pick)
+	return row
 
 
 const SkillsLib := preload("res://viewer/skills.gd")
@@ -25558,7 +25579,8 @@ func _off_ground_waits(w: Dictionary, piece: Node3D) -> bool:
 ## The wanderers near the camera rest, then walk a step about their wander centre (_wander: the actor's
 ## wander tags), playing their walk animation and turned along the way (the model's +x forward).
 const SLEEP_FAR := 130.0  # game units from the hero beyond which a wanderer sleeps (ours)
-const WAKE_NEAR := 110.0  # and within which it wakes again
+const WAKE_NEAR := 110.0  # and within which it wakes again (at least: _sleep_or_wake)
+const WAKE_SLACK := 10.0  # between the two for one that sees farther
 const SCENE_FAR := 160.0  # ours: beyond it a place is out of the hero's active scenes (the game: twice the
                           # camera's view, plus 50; 317), its hunters forget, its bodies go
 const SCENE_CHECK := 2.0  # seconds between the looks (the game's 120 ticks)
@@ -25802,7 +25824,9 @@ func _step_wanderers(delta: float) -> void:
 			_track_enemy(w, piece, now)
 			continue
 		if not player.active:
-			continue
+			if not _spots(w, piece, now, hero_at):
+				continue  # (out of the camera's reach: not animated, but it still looks out for the hero)
+			player.active = true
 		if not piece.is_visible_in_tree():
 			continue  # hidden (another mode's copy, one a script has not enabled yet): it does nothing
 		if piece.has_meta("hero_pet"):
@@ -25888,8 +25912,8 @@ func _cc_look(w: Dictionary, piece: Node3D, player: AnimationPlayer, now: float)
 	return false
 
 
-## A wanderer far from the hero (SLEEP_FAR) sleeps: its animation player stops processing and it
-## neither thinks nor walks, as nothing there is seen; it wakes within WAKE_NEAR. Never one that
+## A wanderer far from the hero (SLEEP_FAR, or as far as its own sight) sleeps: its animation player stops
+## processing and it neither thinks nor walks, nor could it see the hero; it wakes within WAKE_NEAR or its sight. Never one that
 ## follows the hero, goes somewhere for a script, fights for it, or hunts. Ours: the cost of hundreds
 ## of animated monsters in a big outdoor world (Tristram's 500 and more).
 const SLEEP_CHECK := 1.0  # seconds between a wanderer's looks at how far the hero is
@@ -25900,12 +25924,48 @@ var awake_last: Variant = null
 var sleep_cursor := 0
 
 
+## Whether a monster the camera does not reach (its animations are off: _update_world_players) sees the hero
+## now. What is on the screen has no say in it: in the hero's active scenes (SCENE_FAR) each monster looks as far
+## as its own file says (its idle and combat radii, _hunts), many farther than the picture shows.
+func _spots(w: Dictionary, piece: Node3D, now: float, hero_at: Vector3) -> bool:
+	if not live or hero_at == Vector3.INF or now < float(w.get("look_at", -INF)):
+		return false
+	w["look_at"] = now + SCAN_TICKS / 60.0
+	if _flat_distance(piece.position, hero_at) > SCENE_FAR or not piece.is_visible_in_tree() or not _foe(piece) \
+			or piece.has_meta("hero_pet") or piece.get_meta("ai_off", false) or _held_for_talk(piece) \
+			or float(piece.get_meta("stunned_until", -INF)) > now or w.get("off_ground", false) and _off_ground_waits(w, piece):
+		return false
+	if piece.has_meta("go_to") or piece.get_meta("follow", false) or piece.get_meta("fights", false):
+		return true  # a script's errand or fight comes before its own eyes (_step_wanderers)
+	if not w.get("hunting", false):
+		_brain_to_idle(w, now)
+	var sees := _hunts(w, piece)
+	w["look_at"] = float(w.get("scan_at", now))  # (its next scan)
+	return sees
+
+
+## The brain of a monster whose hunt ended where it is not stepped: back in its idle state, as its next thoughts
+## would bring it, so it looks as far as an idle one does.
+func _brain_to_idle(w: Dictionary, now: float) -> void:
+	var slots: Array = w.get("brain_slots", [])
+	if w.has("seen_at") and slots.size() > BrainsLib.IDLE_SLOT and not String(slots[BrainsLib.IDLE_SLOT]).is_empty() \
+			and int(w.get("brain_slot", BrainsLib.IDLE_SLOT)) != BrainsLib.IDLE_SLOT:
+		brains.call("enter", w, BrainsLib.IDLE_SLOT, now)
+		w.erase("act")  # it thinks anew when next stepped
+
+
+## How far from the hero a monster may have to look (its idle radius round the scan centre before it: _hunts);
+## 0 for anyone else.
+func _sight_of(piece: Node3D) -> float:
+	return float(monster_specs[String(piece.get_meta("actor"))][2]) * (1.0 + SCAN_AHEAD) if _foe(piece) else 0.0
+
+
 ## The awake list kept with the wanderers: one added at the end is awake until looked at; when any is
 ## taken out (or the list is another), the list is made again.
 func _sync_awake() -> void:
 	var last: Variant = wanderers.back() if not wanderers.is_empty() else null
 	if not is_same(awake_of, wanderers) or wanderers.size() < awake_size \
-			or (wanderers.size() == awake_size and not is_same(last, awake_last)):
+			or awake_size > 0 and not is_same(wanderers[awake_size - 1], awake_last):  # (one taken out, whatever came after)
 		awake_of = wanderers
 		awake_wanderers = wanderers.filter(func(w: Dictionary) -> bool: return not w.get("asleep", false))
 	else:
@@ -25917,12 +25977,15 @@ func _sync_awake() -> void:
 
 
 func _sleep_or_wake(w: Dictionary, piece: Node3D, player: AnimationPlayer, hero_at: Vector3) -> void:
-	var reach := WAKE_NEAR if w.get("asleep", false) else SLEEP_FAR
+	# one that sees farther wakes as far off as it sees, within the hero's active scenes; so does one on the screen
+	var wake := clampf(maxf(_sight_of(piece), anim_reach), WAKE_NEAR, SCENE_FAR - WAKE_SLACK)
+	var reach := wake if w.get("asleep", false) else maxf(SLEEP_FAR, wake + WAKE_SLACK)
 	var far := hero_at != Vector3.INF and _flat_distance(piece.position, hero_at) > reach
 	if hero_at != Vector3.INF and _flat_distance(piece.position, hero_at) > SCENE_FAR \
 			and (bool(w.get("hunting", false)) or w.has("warn_due")) \
-			and not (w.get("script_hunt", false) and _flat_distance(piece.position, hero_at) < SCRIPT_HUNT_FAR) \
-			and _rank(piece).is_empty() and not (piece.get_meta("follow", false) \
+			and not ((w.get("script_hunt", false) or not _rank(piece).is_empty()) \
+					and _flat_distance(piece.position, hero_at) < SCRIPT_HUNT_FAR) \
+			and not (piece.get_meta("follow", false) \
 			or piece.has_meta("go_to") or piece.has_meta("hero_pet") or piece.get_meta("fights", false)):
 		# its place left the hero's active scenes: the game makes it an inactive marker again (317), so it
 		# forgets the hero and stops where it is (ours: kept, not re-made)
@@ -25932,6 +25995,7 @@ func _sleep_or_wake(w: Dictionary, piece: Node3D, player: AnimationPlayer, hero_
 			w.erase(k)
 		w["path"] = PackedVector3Array()
 		w["wander_at"] = piece.position
+		_brain_to_idle(w, _now())
 		if not piece.get_meta("acting", false) and player.has_animation(&"idle"):
 			_play_blended(player, &"idle", BLEND_TIME, false)
 	var sleep: bool = far and piece != vanity_pet and not (piece.get_meta("follow", false) or piece.has_meta("go_to") or piece.has_meta("hero_pet") \
@@ -33673,7 +33737,8 @@ func _rest(piece: Node3D) -> void:
 			(skel[0] as Skeleton3D).reset_bone_poses()
 
 
-## Only the actors near what the camera looks at are animated (the rest hold their pose), checked
+## Only the actors the default camera would show are animated (the rest hold their pose; what a monster
+## notices and does is its own matter: _spots, _busy_players), checked
 ## four times a second: a whole town has hundreds.
 ## The world runs (particles, standing animations, wandering, flickering lights) only while the camera is
 ## pinned to the hero, and only within LIVE_REACH of it; with the camera free it all waits where it is
@@ -33703,6 +33768,9 @@ func _update_live(delta := 0.0) -> void:
 
 
 const PLAYERS_EVERY := 0.25
+const BUSY_EVERY := 0.1  # seconds a list of the busy ones is kept (_busy_players)
+var busy_players := {}
+var players_checked_busy := 0.0
 var players_next := 0
 
 
@@ -33715,9 +33783,16 @@ func _update_world_players(delta: float) -> void:
 	var count := world_players.size() if players_checked >= 1.0 else mini(world_players.size(),
 			ceili(world_players.size() * delta / PLAYERS_EVERY))
 	players_checked = 0.0
-	var reach := minf(camera.distance * 1.2, LIVE_REACH)
+	var size := Vector2(get_viewport().get_visible_rect().size)
+	anim_reach = _anim_reach(size.x / maxf(size.y, 1.0))
+	var reach := anim_reach
 	var reach2 := reach * reach
 	var at := camera.target
+	if players_checked_busy <= 0.0:
+		players_checked_busy = BUSY_EVERY
+		busy_players = _busy_players()
+	players_checked_busy -= delta
+	var busy := busy_players
 	for i in count:
 		if players_next >= world_players.size():
 			players_next = 0
@@ -33729,7 +33804,7 @@ func _update_world_players(delta: float) -> void:
 		# an actor playing a picked animation keeps playing it wherever the camera is
 		var on := live and piece.global_position.distance_squared_to(at) < reach2
 		if not on:
-			on = piece.get_meta("acting", false)
+			on = piece.get_meta("acting", false) or live and busy.has(p)
 		if on and not piece.is_visible_in_tree() and _goes_round(p):
 			on = false  # hidden (a town's people of other parts of the story) and its loop ends nothing: not worked out
 			var again := _shown_again.bind(piece, p)
@@ -33739,6 +33814,36 @@ func _update_world_players(delta: float) -> void:
 			on = false  # a body lying still keeps its last pose, nothing plays on it (braki2 318)
 		if p.active != on:
 			p.active = on
+
+
+## How far from what the camera looks at actors are animated: as far as the default camera shows, zoomed in or
+## out (LIVE_REACH at most), or with the developer tools' dynamic choice as far as the current zoom shows, within
+## the hero's active scenes. With no hero, by this camera's distance.
+var anim_dynamic := false
+var anim_reach := LIVE_REACH
+func _anim_reach(aspect: float) -> float:
+	if walker == null:
+		return minf(camera.distance * 1.2, LIVE_REACH)
+	var shown: float = camera.default_reach(aspect)
+	if not anim_dynamic:
+		return minf(shown, LIVE_REACH)
+	return minf(shown * camera.distance / maxf(camera.follow_distance, 1.0), SCENE_FAR - WAKE_SLACK)
+
+
+## The players of those on their way wherever the camera is, who never sleep either (_sleep_or_wake): a foe after
+## the hero or just warned, one a script sends somewhere, one that follows or fights. With its player off a
+## wanderer does nothing (_step_wanderers): a foe of Belial's waves stood out of view, and the fight waited for it.
+func _busy_players() -> Dictionary:
+	var out := {}
+	for w: Dictionary in awake_wanderers:
+		var p: Variant = w["piece"]
+		if not is_instance_valid(p) or not is_instance_valid(w["player"]):
+			continue
+		var piece: Node3D = p
+		if bool(w.get("hunting", false)) or w.has("warn_due") or piece.has_meta("go_to") or piece.get_meta("follow", false) \
+				or piece.get_meta("fights", false) or piece.has_meta("hero_pet") or piece == vanity_pet or w.get("tether_back", false):
+			out[w["player"]] = true
+	return out
 
 
 ## A hidden one shown: it moves from that frame on (the next look round may be a quarter of a second off).

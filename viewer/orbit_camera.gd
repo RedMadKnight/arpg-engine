@@ -274,6 +274,29 @@ func _pan_ground(by: Vector2) -> void:
 	target += right * by.x + back * by.y
 
 
+## How far from what it looks at the default view shows the ground: its farthest corner, by the play Observer's
+## own offsets and lens (1.2 times the default distance without one), whatever the zoom or a turn now.
+## INF when a corner sees the sky.
+func default_reach(aspect: float) -> float:
+	if observer.is_empty():
+		return follow_distance * 1.2
+	var eye: Vector3 = observer.get("camera_offset", Vector3.ZERO)
+	eye += eye.normalized()
+	var ahead := (Vector3(observer.get("look_at_offset", Vector3.ZERO)) - eye).normalized()
+	var right := ahead.cross(Vector3(0, 0, 1)).normalized()
+	var up := right.cross(ahead)
+	var half := tan(float(observer.get("fov", 0.6)) / 2.0)
+	var reach := 0.0
+	for x: float in [-1.0, 1.0]:
+		for y: float in [-1.0, 1.0]:
+			var ray := ahead + right * x * half * aspect + up * y * half
+			if ray.z > -0.01:
+				return INF
+			var at := eye - ray * (eye.z / ray.z)
+			reach = maxf(reach, Vector2(at.x, at.y).length())
+	return reach
+
+
 func _apply() -> void:
 	var d := distance * zoom_scale
 	var p := pitch

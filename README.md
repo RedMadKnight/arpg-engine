@@ -1537,7 +1537,10 @@ x1_OpenWorld, AdventureMode or X1_LR_ actor is left out with all it holds, so Ne
 Tyrael of Heaven, Lorath Nahr or rift obelisk in the campaign; the marker's `label` is its set's).
 Each actor whose anim set has a Neutral animation (else
 Unalert Neutral; the tags as d3sno's `cov_tags.tsv` names them) plays it in a loop, from a random
-point; only the actors near what the camera looks at move, the rest hold their pose. Monsters and
+point; only the actors within the animation range move, the rest hold their pose: as far as the
+default camera shows, zoomed in or out, or by the current zoom (Developer Tools, Hero tab, **Animation
+range**). What a monster notices does not depend on it: within the hero's active scenes each looks as
+far as its own file says. Monsters and
 critters (the actor's `eType`) with a Town Walk or Walk animation rest a few seconds, then walk along
 an A* path to a random walkable square of their area near home, turned along the way, cross-fading
 between standing and walking; characters (and the hero) stop rather than walk through one another.
@@ -2269,7 +2272,8 @@ count (ours, measured on New Tristram, 1280x720, an AMD BC-250: 106 ms a frame b
 vsync's 16.7 ms after):
 - quest marks: the quest NPCs (actor -> its conversations) are worked out once per check, not per
   actor (`scripting.quest_talkers`);
-- wanderers farther than 130 units from the hero (awake again within 110) sleep: neither stepped
+- wanderers farther than 130 units from the hero (awake again within 110; farther, up to 160 and 150,
+  for one that sees farther or is still on the screen) sleep: neither stepped
   nor animated, looked at again every 0.4-0.6 s; those following, walking a script's way, fighting
   or acting never sleep;
 - the scripts' watched triggers keep their key, reach, event and actor filter once worked out; a

@@ -2097,6 +2097,86 @@ func _near_target_checks() -> void:
 	check((main.blow_targets_near(true, Vector3.ZERO, 1.0e7) as Array).has(far), "a reach over all the world takes all of it")
 	main.warp_beside(far, Vector3(2, 0, 0))
 	check((main.blow_targets_near(true, Vector3.ZERO, 10.0) as Array).has(far), "one warped there is found at once")
+	var still := AnimationPlayer.new()
+	far.add_child(still)
+	var rows: Array = [{"piece": far, "player": still}]
+	main.awake_wanderers = rows
+	var idle_busy: bool = (main._busy_players() as Dictionary).has(still)
+	rows[0]["hunting"] = true
+	check(not idle_busy and (main._busy_players() as Dictionary).has(still), "a foe after the hero moves out of view too")
+	rows[0]["hunting"] = false
+	far.set_meta("go_to", Vector3.ZERO)
+	check((main._busy_players() as Dictionary).has(still), "and one a script sends somewhere")
+	far.remove_meta("go_to")
+	still.free()
+	main.wanderers = [{"n": 0}, {"n": 1}, {"n": 2}]
+	main._sync_awake()
+	main.wanderers.remove_at(1)
+	main.wanderers.append({"n": 3})
+	main.wanderers.append({"n": 4})
+	main._sync_awake()
+	check(main.awake_wanderers.map(func(w: Dictionary) -> int: return w["n"]) == [0, 2, 3, 4],
+			"one dies as two come: both of them are stepped, the dead one is not")
+	main.wanderers = []
+	main._sync_awake()
+	var lens: Camera3D = (load("res://viewer/orbit_camera.gd") as GDScript).new()
+	lens.observer = {"camera_offset": Vector3(44.45, 44.45, 49.49), "look_at_offset": Vector3(-3, -3, 0), "fov": 0.610865}
+	var shown: float = lens.default_reach(16.0 / 9.0)
+	lens.distance = 10.0
+	check(absf(shown - 116.69) < 0.1 and is_equal_approx(lens.default_reach(16.0 / 9.0), shown),
+			"animated as far as the default camera shows, whatever the zoom")
+	main.camera = lens
+	lens.follow_distance = 80.0
+	var ranges: Array = []
+	for dynamic: bool in [false, true]:
+		main.anim_dynamic = dynamic
+		for far_off: float in [40.0, 80.0, 400.0]:
+			lens.distance = far_off
+			ranges.append(snappedf(main._anim_reach(16.0 / 9.0), 1.0))
+	check(ranges == [117.0, 117.0, 117.0, 58.0, 117.0, 150.0], "the animation range fixed, or by the zoom when chosen so")
+	main.anim_dynamic = false
+	main.camera = null
+	lens.free()
+	# a monster out of the camera's reach sees as far as its own file says, not as the picture does
+	root.add_child(space)
+	for kind: Array in [["FarEyes", 120.0], ["NearEyes", 30.0]]:
+		var spec: Array = [true, 1.0, kind[1], 135.0, 0, PackedFloat32Array(), 1.0, 5.0, false, 0.0, 0.0, 0.0, 0.0, 10, true, false]
+		main.monster_specs[kind[0]] = spec
+		main.monster_target_styles[kind[0]] = 0
+		main.critter_kinds[kind[0]] = [false]
+		var eyes: Node3D = put.call(kind[0], 100.0, true)
+		eyes.set_meta("team", 10)
+		var row := {"piece": eyes, "look_at": INF}
+		var early: bool = main._spots(row, eyes, 0.0, Vector3.ZERO)
+		row["look_at"] = -INF
+		var sees: bool = main._spots(row, eyes, 0.0, Vector3.ZERO)
+		check(not early and sees == (kind[0] == "FarEyes"), "%s: the hero 100 units off seen or not by its own sight" % kind[0])
+		spec[2] = 300.0
+		eyes.position.x = 200.0
+		row = {"piece": eyes}
+		check(not main._spots(row, eyes, 0.0, Vector3.ZERO), "%s: nothing out of the active scenes" % kind[0])
+		spec[2] = kind[1]
+		var idle_player := AnimationPlayer.new()
+		eyes.add_child(idle_player)
+		row = {"piece": eyes, "asleep": true}
+		var awake: Array = []
+		for d: float in [125.0, 105.0, 125.0, 155.0]:  # comes near, goes off again
+			eyes.position.x = d
+			main.anim_reach = 0.0
+			main._sleep_or_wake(row, eyes, idle_player, Vector3.ZERO)
+			awake.append(not row["asleep"])
+		check(awake == ([true, true, true, false] if kind[0] == "FarEyes" else [false, true, true, false]),
+				"%s: awake as far off as it sees" % kind[0])
+		eyes.position.x = 10.0
+		eyes.set_meta("go_to", Vector3.ZERO)
+		row = {"piece": eyes}
+		check(main._spots(row, eyes, 0.0, Vector3.ZERO) and not row.has("hunting"), "%s: a script's errand first" % kind[0])
+	main.brains = (load("res://viewer/brains.gd") as GDScript).new(null)
+	main.brains.states["a"] = []
+	var lost := {"brain_slots": ["a", "b", "c", "d"], "brain_slot": 3, "seen_at": 0.0}
+	main._brain_to_idle(lost, 1.0)
+	check(int(lost["brain_slot"]) == 0, "one that lost the hero out of view looks as an idle one again")
+	root.remove_child(space)
 	main.operate = (load("res://viewer/operate.gd") as GDScript).new()
 	main.scripting = (load("res://viewer/scripting.gd") as GDScript).new()
 	main.walk_path = PackedVector3Array([Vector3(50, 0, 0)])

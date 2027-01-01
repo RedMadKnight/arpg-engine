@@ -2695,6 +2695,7 @@ func _event_checks() -> void:
 ## Which program draws a part, by its shader map's name, slots and colours (viewer/lit_materials.gd).
 func _lit_material_checks() -> void:
 	const Lit := preload("res://viewer/lit_materials.gd")
+	const Main := preload("res://viewer/main.gd")
 	var full := {1: "a.tex", 4: "env.tex", 5: "gloss.tex", 6: "glow.tex"}
 	for name: String in ["actor_alphatest_gloss_herotint_skin", "actor_gloss_skin", "cloth_alphatest_gloss", "actor_opaque_glow_skin"]:
 		check(Lit.lit_body(name, full), "a lit body with gloss or glow: " + name)
@@ -2709,6 +2710,17 @@ func _lit_material_checks() -> void:
 			and not Lit.lit_scene("scene_foliage_transparent_spec", full, shiny), "black specular, no gloss map or see-through: no shine")
 	check(Lit.lit_scene("scene_opaque", {1: "a.tex"}, {"emissive": Color(0.2, 0, 0)}), "light of its own needs no gloss")
 	check(Lit.two_sided("cloth_alphatest_gloss") and not Lit.two_sided("actor_gloss_skin") and not Lit.two_sided("cloth_alphatest_singlesided"), "a cape is drawn from both sides")
+	var programs := {"scene_river": "water", "scene_river_transparentground_gloss_alpha_cesspools": "water", "prop_water_skin": "water",
+			"scene_heaven_glow_nolighting_nofog": "water", "scene_heaven_glow_windows": "", "scene_river_scum_wrap": "scum",
+			"scene_puddle_vertalpha": "puddle", "scene_transparent_5_layer": "fall", "scene_transparent_5_layer_ground": "fall",
+			"scene_transparent": "", "scene_fogplanes_sky": "mist", "scene_interactive_diff_scroll_fogplanes_vertalpha": "mist",
+			"scene_opaque_floor": "", "scene_snowstorm": "clouds", "scene_crater_st_smokesheet": "clouds"}
+	for name: String in programs:
+		check(Main._water_program(name) == programs[name], "the water's program of " + name)
+	check(Main._water_program("prop_opaque", "Textures\\WaterTrough_NM_PT.tex") == "water"
+			and Main._water_program("prop_opaque", "Textures\\Water_A_diff.tex") == "", "water known by its normal map")
+	var half := Main._water_tint({"ambient": Color(0.2, 0.4, 0.0), "diffuse": Color(1, 1, 1)})
+	check(half.is_equal_approx(Vector3(0.6, 0.7, 0.5)) and Main._water_tint({}) == Vector3.ONE, "a water's own colour: " + str(half))
 	const Curves := preload("res://viewer/light_curves.gd")
 	check(is_equal_approx(Curves.specular_of(Color(0.2, 0.5, 0.1), 2.0), 1.0) and Curves.specular_of(Color.WHITE, 0.0) == 0.0
 			and Curves.specular_of(null, 1.0) == 0.0, "a light's highlight goes by its own specular colour and intensity")

@@ -9,6 +9,7 @@ export/
 d3_export/
 *.cpk
 *.mpq
+/tests/fixture/casc/*/
 
 __pycache__/
 

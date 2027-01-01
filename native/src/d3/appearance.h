@@ -139,6 +139,7 @@ struct TextureAnimation {
 	float scale[2] = { 1, 1 };
 	float speed[2] = { 0, 0 };
 	float translation[6] = { 0, 0, 0, 0, 0, 0 };
+	float turn = 0;  // the full form's turning, radians per tick
 };
 
 struct TextureSlot {
@@ -156,6 +157,8 @@ struct MaterialLook {
 	float fx[4] = { 0, 1, 1, 1 };  // its FX Function, FX Val 0, FX Val 1 and FX Time (0x30300 to 0x30303)
 	uint32_t fx_flags = 0;    // 1 No Receive FX (0x30103)
 	float flash_power = 0.5f; // its tag map's Hit Flash Power (0x30405)
+	float normal_scale = 1;   // its Normal Map Scale (0x30102)
+	float ambient[4] = { 1, 1, 1, 1 }, diffuse[4] = { 1, 1, 1, 1 };  // (Switch, x360)
 	float specular[4] = { 0, 0, 0, 0 }, emissive[4] = { 0, 0, 0, 0 }, power = 0;  // the block's (Switch, x360)
 	std::vector<TextureSlot> textures;
 	int32_t texture(uint32_t type) const {  // the first slot of the type; -1 when none
@@ -206,9 +209,9 @@ bool parse_appearance(const uint8_t *data, size_t size, const std::string &build
 // The block of a scene material (.mat), as a look's own; its tags give the edge and flash powers. False: unreadable.
 bool parse_master_material(const uint8_t *data, size_t size, const std::string &build, MaterialLook &master);
 
-// A look that names a scene material (material_handle) is drawn by that one: its shader map, colours and every
-// texture it names, in place of the look's own. The look's alpha (slot 19) stays, and its light map (slot 2, baked for
-// this piece alone: a master's is some other piece's), as do the slots the master has none for.
+// A look that names a scene material (material_handle) is drawn by that one: its shader map, its colours and its
+// list of textures, each with its scale and scroll. Of the look's own only the light map (slot 2), 18, the alpha (19),
+// the river mask (55) and 58 count, in place of the master's (braki2 _opis_water_programs 12).
 void apply_master_material(const MaterialLook &master, MaterialLook &look);
 
 }  // namespace d3

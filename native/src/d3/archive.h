@@ -1,4 +1,4 @@
-// What a game folder needs of an archive, whichever its form (cpk.h: the consoles', mpq.h: the PC's).
+// What a game folder needs of an archive, whichever its form (cpk.h: the consoles', mpq.h and casc.h: the PC's).
 #pragma once
 
 #include <cstdint>
@@ -23,6 +23,7 @@ public:
 	virtual ~Archive() = default;
 	virtual bool open(const std::string &path) = 0;
 	virtual const std::string &error() const = 0;
+	virtual std::string note() const { return ""; }  // what an opened archive does not give, for the user
 	virtual uint64_t file_size() const = 0;
 	virtual const char *build() const = 0;
 	virtual const std::vector<ArchiveFile> &files() const = 0;

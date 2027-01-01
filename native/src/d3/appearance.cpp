@@ -3,6 +3,7 @@
 #include "view.h"
 
 #include <algorithm>
+#include <iterator>
 #include <cfloat>
 #include <cmath>
 #include <cstring>
@@ -625,6 +626,8 @@ void material_block(const View &view, uint64_t position, bool ps3, MaterialLook 
 	look.shader_map = view.i32(position);
 	if (!ps3) {  // ambient +4, diffuse +0x14, specular +0x24, emissive +0x34, power +0x44
 		for (int k = 0; k < 4; k++) {
+			look.ambient[k] = view.f32(position + 0x04 + 4 * k);
+			look.diffuse[k] = view.f32(position + 0x14 + 4 * k);
 			look.specular[k] = view.f32(position + 0x24 + 4 * k);
 			look.emissive[k] = view.f32(position + 0x34 + 4 * k);
 		}
@@ -666,6 +669,7 @@ void material_block(const View &view, uint64_t position, bool ps3, MaterialLook 
 			for (int k = 0; k < 6; k++) {
 				a.translation[k] = blob.f32(68 + 4 * k);
 			}
+			a.turn = blob.f32(96);
 		}
 		look.textures.push_back(slot);
 	}
@@ -693,6 +697,9 @@ void material_tags(const View &view, uint64_t position, MaterialLook &look) {
 			}
 			if (t.tag == 0x30103 && t.type != TAG_FLOAT && t.value != 0) {
 				look.fx_flags |= 1;
+			}
+			if (t.tag == 0x30102 && t.type == TAG_FLOAT) {
+				look.normal_scale = t.as_float();
 			}
 			if (t.tag == 0x30405 && t.type == TAG_FLOAT) {
 				look.flash_power = t.as_float();
@@ -757,6 +764,7 @@ bool parse_master_material(const uint8_t *data, size_t size, const std::string &
 		master = MaterialLook();
 		master.edge_power = -1;  // none given: the look's stay
 		master.flash_power = -1;
+		master.normal_scale = -1;
 		master.fx[0] = -1;
 		material_block(view, 0x30, ps3, master);
 		if (!ps3) {
@@ -769,11 +777,13 @@ bool parse_master_material(const uint8_t *data, size_t size, const std::string &
 }
 
 void apply_master_material(const MaterialLook &master, MaterialLook &look) {
-	const uint32_t OWN_LIGHTMAP = 2, OWN_ALPHA = 19;
+	const uint32_t OWN[] = { 2, 18, 19, 55, 58 };  // light map, a blend map, alpha, river mask, one more
 	if (master.shader_map != -1) {
 		look.shader_map = master.shader_map;
 	}
 	for (int k = 0; k < 4; k++) {
+		look.ambient[k] = master.ambient[k];
+		look.diffuse[k] = master.diffuse[k];
 		look.specular[k] = master.specular[k];
 		look.emissive[k] = master.emissive[k];
 	}
@@ -787,25 +797,25 @@ void apply_master_material(const MaterialLook &master, MaterialLook &look) {
 		}
 	}
 	look.fx_flags |= master.fx_flags;
+	if (master.normal_scale >= 0) {
+		look.normal_scale = master.normal_scale;
+	}
 	if (master.flash_power >= 0) {
 		look.flash_power = master.flash_power;
 	}
-	for (const TextureSlot &t : master.textures) {
-		if (t.handle == -1 || t.type == OWN_ALPHA || t.type == OWN_LIGHTMAP) {
+	std::vector<TextureSlot> slots = master.textures;
+	for (const TextureSlot &own : look.textures) {
+		if (std::find(std::begin(OWN), std::end(OWN), own.type) == std::end(OWN)) {
 			continue;
 		}
-		bool placed = false;
-		for (TextureSlot &own : look.textures) {
-			if (own.type == t.type) {
-				own = t;
-				placed = true;
-				break;
-			}
-		}
-		if (!placed) {
-			look.textures.push_back(t);
+		auto same = std::find_if(slots.begin(), slots.end(), [&](const TextureSlot &t) { return t.type == own.type; });
+		if (same != slots.end()) {
+			*same = own;
+		} else {
+			slots.push_back(own);
 		}
 	}
+	look.textures = std::move(slots);
 }
 
 bool parse_appearance(const uint8_t *data, size_t size, const std::string &build, Appearance &app, std::string *error) {

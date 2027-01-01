@@ -20,7 +20,7 @@ add_library(d3native SHARED
     src/d3_walk_grid.cpp src/d3_walk_grid.h
     src/d3/inflate.cpp src/d3/inflate.h
     src/d3/cpk.cpp src/d3/cpk.h src/d3/archive.h
-    src/d3/mpq.cpp src/d3/mpq.h src/d3/decompress.cpp src/d3/decompress.h
+    src/d3/mpq.cpp src/d3/mpq.h src/d3/casc.cpp src/d3/casc.h src/d3/decompress.cpp src/d3/decompress.h
     src/d3/game_folder.cpp src/d3/game_folder.h
     src/d3/texture.cpp src/d3/texture.h
     src/d3/toc.cpp src/d3/toc.h
@@ -63,7 +63,7 @@ set_target_properties(d3native PROPERTIES
 
 # d3read: the reader without Godot, for checks on a whole game folder (cmake --build ... --target d3read)
 add_executable(d3read EXCLUDE_FROM_ALL tools/d3read.cpp
-    src/d3/inflate.cpp src/d3/cpk.cpp src/d3/mpq.cpp src/d3/decompress.cpp src/d3/game_folder.cpp src/d3/texture.cpp src/d3/toc.cpp src/d3/appearance.cpp
+    src/d3/inflate.cpp src/d3/cpk.cpp src/d3/mpq.cpp src/d3/casc.cpp src/d3/decompress.cpp src/d3/game_folder.cpp src/d3/texture.cpp src/d3/toc.cpp src/d3/appearance.cpp
     src/d3/animation.cpp src/d3/world.cpp src/d3/light.cpp src/d3/particle.cpp
     src/d3/navigation.cpp src/d3/collision.cpp)
 target_include_directories(d3read PRIVATE src)

@@ -29,8 +29,9 @@ navigation and collision are read only this way. The tests use only a synthetic 
 ## How to start
 
 You need the `.cpk` archives of a game copy you own (the folder with `Act1.cpk`, `Common.cpk`,
-`CoreCommon.cpk` and so on). The setup script does the rest. The `.mpq` archives of an old PC copy
-are opened too, but the engine has not been tried on a real one yet (see "MPQ archives" below).
+`CoreCommon.cpk` and so on). The setup script does the rest. A PC copy's folder is opened
+too, whether it keeps its data in CASC storage (patch 2.2.0 and later) or in `.mpq` archives (before), but
+the engine has not been tried on a real one yet (see "CASC storage" and "MPQ archives" below).
 
 **Windows**: double-click `setup.cmd` (or run `setup.cmd -GameDir "D:\Games\Diablo III\CPKs"`)
 and give it the folder of the `.cpk` files. It:
@@ -1477,8 +1478,20 @@ tables, PKWARE "implode", audio codecs.
 
 This was tested on made-up archives only (`tests/make_mpq_fixture.py`). The records inside are read with
 the Switch copy's layouts, and a PC copy may differ from them, the more so the older its version; that is
-still to be checked on real files. A PC copy of patch 2.2.0 or later keeps its data in CASC storage, not in
-MPQ archives, and is not read.
+still to be checked on real files.
+
+### CASC storage (PC copies of patch 2.2.0 and later)
+
+Choose the folder that holds `.build.info` (or its `Data` folder). The reader (`native/src/d3/casc.cpp`,
+written from a description of the format) goes offline from the active build's config through the encoding table
+and the index files to the data files, checks every file it reads by the checksums stored with it, and names the
+files by the storage's own `CoreTOC.dat` and `Packages.dat`. The platform's files go before the common ones; a
+language's files are that language's. Files the copy lists but has not (another language, a download under way)
+are left out. Nothing is ever written to the folder. Not read: encrypted files and storages of other games.
+
+The container was checked on the index files and encoding table of a real installation of another game, and the
+Diablo III part on a made-up storage only (`tests/make_casc_fixture.py`). As with MPQ archives, the records
+inside are read with the Switch copy's layouts, still to be checked on a real PC copy.
 
 The engine is moving from exports to reading the game's `.cpk` archives itself, with no Python. The
 native module (`native/`, C++, a Godot GDExtension) holds the readers, ported from d3sno:
@@ -1723,26 +1736,26 @@ as hard-edged white planes over the ground). Parts whose shader map is named `sc
 diffuse's alpha holds: on the layered grounds (`scene_opaque_5_layer_floor`,
 `scene_opaque_gloss_5_layer_lightmap_floor_sideproj`) that alpha is not an opacity, and reading it as
 one dropped the whole ground of `trOUT_TownAttack` (our reading of the names). Each part's material names its shader map (`scene_river`,
-`scene_fogPlanes` and the like), and that name picks how a location's see-through surfaces are drawn,
-since the game's own shaders for them are not described: water (`scene_river*`, `scene_large_water*`;
-else a river mask in texture slot 55 or a water normal map as diffuse) gets a tinted, glossy stand-in
-of our own whose normal map drifts and ripples (`viewer/water.gdshader`), but the scum on it
-(`scene_river_scum*`, whose slot holds a colour such as `x1_Bog_Algae_02`, not a normal map: read as
-one, it drew the bogs' pools black) is drawn as a blended colour layer; waterfalls
-(`scene_transparent_5_layer`) take their opacity from the alpha of the mask in slot 19
-(`SHADERTEX_ALPHA`) and their streaks fall; fog planes, clouds and sand storms are faint, drift slowly
-and fade where they meet the ground or come near the camera (`viewer/veil.gdshader`; one check box
-hides them). The cloud banks (`scene_MistClouds`, `scene_SandStorm`) show only below the ground the
+`scene_fogPlanes` and the like), and that name picks how a location's see-through surfaces are drawn
+(`_water_program` in `viewer/main.gd`), after our clean-room descriptions of the game's programs. Water
+(`scene_river*`, `scene_large_water*`, tar, the bogs' and the Heavens' pools; else a water's normal map as diffuse:
+`viewer/water.gdshader`) sees the bed shifted by two moving normal maps, under its own colour (slot 19), a river's foam
+and a picture of the surroundings that grows as the eye looks flatter; its scum (`scene_river_scum*`,
+`viewer/scum.gdshader`), the puddles (`viewer/puddle.gdshader`), the waterfalls (`scene_transparent_5_layer*`, up to
+four pictures by the four channels of a mask: `viewer/waterfall.gdshader`) and the sheets of mist (`*fogPlanes*`:
+`viewer/fog_planes.gdshader`) have a shader each. Clouds, smoke and the
+storms of sand and snow (`viewer/clouds.gdshader`) are as described too: the clouds and the sand are as strong as the
+weather is at the moment. What is ours in them stands at the head of
+each; one check box hides the mist and the clouds. The cloud banks (`scene_MistClouds`) show only below the ground the
 hero stands on, fading out from 4 units above it (ours): in the Highlands they hang 20 to 90 units
-over the paths, and drawn there they covered the ground in pale sheets. The stored vertex colour's fourth byte, 0 at a river's banks and a cloud's edges and 1
-elsewhere, fades those surfaces: our reading, not described in d3sno. None of these materials names
-a texture animation (the scrolls that the native module now reads, d3sno's
-`parse_texture_animation`, sit on effects and characters), so every drift here is our own choice.
+over the paths, and drawn there they covered the ground in pale sheets. The stored vertex
+colour's fourth byte, 0 at a river's banks and a cloud's edges and 1 elsewhere, fades water, clouds and the maps
+named `*vertalpha`. Water, falls, mist and
+clouds move as their materials say.
 Most looks of a location's part (61 of 100 in a sample) name a scene material (`.mat`): that one's shader
 map, colours and textures take the place of the look's own (`apply_master_material` in
-`native/src/d3/appearance.cpp`). The look keeps its alpha texture (slot 19), its light map (slot 2: a
-material names the light map of one piece out of the many that share it) and the slots the material has
-none for. Lit bodies with gloss and glow maps (`actor_*_gloss*`, `*_glow*`, `cloth_*`) are drawn by
+`native/src/d3/appearance.cpp`). The look keeps its own light map (slot 2),
+alpha (19), river mask (55) and slots 18 and 58, where it has them; all else is the material's. Lit bodies with gloss and glow maps (`actor_*_gloss*`, `*_glow*`, `cloth_*`) are drawn by
 `viewer/lit.gdshader`: the environment picture (slot 4) times the gloss (slot 5) times a half is always
 there, a light with a specular colour of its own (`light_specular`, from the `.lit`; near half of them have
 none) adds a highlight of the material's specular colour and power, and the glow (slot 6) and the
@@ -2265,8 +2278,9 @@ godot --headless --path . --script res://tests/run_tests.gd
 
 With the native module built, `tests/native_tests.gd` checks it on a small synthetic archive
 (made-up names and contents, written by `python -I -B tests/make_cpk_fixture.py` into
-`tests/fixture/cpk/`, and MPQ ones by `tests/make_mpq_fixture.py` into `tests/fixture/mpq/`; the
-archives themselves stay out of git, like every `*.cpk` and `*.mpq`, so run both generators first):
+`tests/fixture/cpk/`, and MPQ ones by `tests/make_mpq_fixture.py` into `tests/fixture/mpq/`, and a
+CASC storage by `tests/make_casc_fixture.py` into `tests/fixture/casc/`; the archives themselves stay out of
+git, like every `*.cpk` and `*.mpq`, so run the three generators first):
 
 ```
 godot --headless --path . --script res://tests/native_tests.gd

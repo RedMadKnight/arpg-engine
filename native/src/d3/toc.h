@@ -20,9 +20,17 @@ struct TocEntry {
 	std::string name;  // Latin-1
 };
 
-// The entries of one index file of the given build ("ps3", "switch" or "x360"). False with *error set.
+// The entries of one index file of the given build ("ps3", "switch", "x360", or "pc": as Switch's, its third
+// array unknown and so not checked). False with *error set.
 bool parse_core_toc(const uint8_t *data, size_t size, const std::string &build, std::vector<TocEntry> &out,
 		std::string *error);
+
+// The folder and the extension of a group's files; null for a group with none known.
+struct SnoKind {
+	int group;
+	const char *folder, *ext;
+};
+const SnoKind *sno_kind(int group);
 
 // Whether a file's base name is an index file: CoreTOC.dat, CommonTOC.dat or Act1TOC.dat .. Act5TOC.dat (any case).
 bool is_index_name(const std::string &base_name);

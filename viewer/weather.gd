@@ -49,6 +49,7 @@ var starting := false
 var world := ""                 # the shown world's name ("trOUT_Town")
 var world_weather := ""         # the world's own weather file
 var overrides := {}             # world name (lower case) -> weather file a script put on it
+var told := -1.0                # the intensity the shaders were last given
 var held := -1.0                # a script's intensity, while held_until is ahead
 var held_until := 0.0
 var clock := 0.0
@@ -792,6 +793,10 @@ func _no_lights() -> void:
 
 
 func _process(delta: float) -> void:
+	var now := intensity()
+	if absf(now - told) > 0.002:
+		told = now
+		RenderingServer.global_shader_parameter_set(&"weather", now)  # clouds.gdshader
 	clock += delta
 	if has_pending and clock - shown_at >= MIN_HOLD:
 		_set_base(pending)

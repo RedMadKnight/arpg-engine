@@ -1,0 +1,21 @@
+{
+ "errors": {
+  "Actor\\TA_Away.acr": "no file",
+  "Actor\\TA_Locked.acr": "encrypted (key 0807060504030201)"
+ },
+ "files": {
+  "Actor\\TA_Box.acr": "c0f520073adcefe81145acd56b32fe48822cbe2b8176767e5b3fa74a5fea50de",
+  "Actor\\TA_Empty.acr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "Actor\\TA_Small.acr": "81db8ebbbbc69c6c6ad4a6aa92b76e0c08af547da236b9e2c9dbe1d8285a8130",
+  "Actor\\TA_Twice.acr": "9c8bde8ab3bea974e23d91078dfa996bcdfc9a220ccfb00eec2d9ebe9686d17a",
+  "Asset50\\TA_Odd.a50": "ca437a6d4f338a3d97c79124366e0af2ec085bb40454f4df0e7cfbb1c4f7f72a",
+  "Data_D3\\PC\\Misc\\TA_Table.txt": "f27a103074cdad611b47be263f6ebb8bec84e0350f9c64b469d9bd3e13737ed1",
+  "SNO\\999": "6e283d913e524ed5ee46d888b5a37500db322a3295c5bdb46a007b07453be801",
+  "ShaderMap\\TA_Map.shm": "d5b5ba5dd890832decf83cb9a6010a733d170182f4146498966b1d7ec33a3a7b",
+  "SoundBank\\TA_Bank.sbk": "8e95f6686202dcd9ad71452a4cb9a5efec828c23eea2ac3fc86108877b80de67",
+  "SoundBank\\TA_Bank\\0000.fsb": "63bd8e43027efc30e6728ffe2915a7e97ac9cc02f3cf23e0eb6e55fe93898bd4",
+  "SoundBank\\TA_Bank\\0012.smp": "f6ea5c032e530a21d62de2c8bd7b673e9afa5239574bcec069bfdfc0722b2bb8",
+  "StringList\\TA_Text.stl|enUS": "8ee1b27440b0c25855dbad625630c1b940be388c8820ed7f9c41797806a98cbf",
+  "StringList\\TA_Text.stl|plPL": "5267d2f466c02bce5d62518fbccbe87bc175252701fe85c1dcc471a60947d399"
+ }
+}

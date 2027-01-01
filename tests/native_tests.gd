@@ -671,6 +671,79 @@ func _check_mpq() -> void:
 	check(game.has("Actor\\TA_New.acr"), "a file only the index names")
 
 
+## Copies of the storage with a data file spoilt or cut short: a file reads right or is refused with a reason.
+func _check_casc_damage(from: String, files: Dictionary) -> void:
+	var to := OS.get_cache_dir().path_join("arpg_casc_test_%d" % OS.get_process_id())
+	for cut: bool in [false, true]:
+		_copy_folder(from, to, cut)
+		var game: RefCounted = ClassDB.instantiate("D3Game")
+		var bad := 0
+		var wrong := PackedStringArray()
+		if not game.open(to):
+			bad += 1
+			check(not str(game.get_error()).is_empty(), "a damaged storage is refused with a reason")
+		else:
+			for name: String in files:
+				if game.read(name).is_empty() and not str(game.get_error()).is_empty():
+					bad += 1
+				elif game.sha256(name) != files[name]:
+					wrong.append(name)
+		check(bad > 0 and wrong.is_empty(), "a storage %s: %d refused, wrong %s" % ["cut short" if cut else "spoilt", bad, str(wrong)])
+		game = null
+		_remove_folder(to)
+
+
+func _copy_folder(from: String, to: String, cut: bool) -> void:
+	DirAccess.make_dir_recursive_absolute(to)
+	var dir := DirAccess.open(from)
+	dir.include_hidden = true
+	for name in dir.get_files():
+		var bytes := FileAccess.get_file_as_bytes(from.path_join(name))
+		if name.begins_with("data."):  # its last file: the others stay whole
+			if cut:
+				bytes.resize(bytes.size() - 8)
+			else:
+				bytes[bytes.size() - 4] ^= 0x55
+		FileAccess.open(to.path_join(name), FileAccess.WRITE).store_buffer(bytes)
+	for name in dir.get_directories():
+		_copy_folder(from.path_join(name), to.path_join(name), cut)
+
+
+func _remove_folder(path: String) -> void:
+	var dir := DirAccess.open(path)
+	dir.include_hidden = true
+	for name in dir.get_files():
+		DirAccess.remove_absolute(path.path_join(name))
+	for name in dir.get_directories():
+		_remove_folder(path.path_join(name))
+	DirAccess.remove_absolute(path)
+
+
+func _check_casc() -> void:
+	var dir := ProjectSettings.globalize_path("res://tests/fixture/casc")
+	if not FileAccess.file_exists(dir + "/game/.build.info"):
+		check(false, "no CASC test storage; run python -I -B tests/make_casc_fixture.py first")
+		return
+	var expected: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(dir + "/expected.json"))
+	var game: RefCounted = ClassDB.instantiate("D3Game")
+	check(game.open(dir), "open a folder with two CASC storages, one Diablo III's: " + str(game.get_error()))
+	check(game.archives() == PackedStringArray(["CASC"]), "one CASC storage, got " + str(game.archives()))
+	check(str(game.unread_archives()).contains("1 files are not installed"), "a missing file told of: " + str(game.unread_archives()))
+	for name: String in expected["files"]:
+		check(game.sha256(name) == expected["files"][name], "bytes of %s: %s" % [name, game.get_error()])
+	for name: String in expected["errors"]:
+		check(game.read(name).is_empty() and str(game.get_error()).contains(expected["errors"][name]),
+				"%s is refused: %s" % [name, game.get_error()])
+	check(game.read("StringList\\TA_Text.stl") == game.read("StringList\\TA_Text.stl|enUS"), "a text without a language is enUS")
+	check(game.read("StringList\\TA_Text.stl|deDE").is_empty(), "a language that is not installed")
+	check(game.list("Actor\\*").size() == 5, "the files installed are listed: " + str(game.list("Actor\\*")))
+	check(game.sno_name(41, 20) == "TA_Bank" and game.sno_handle(1, "ta_box") == 10, "the storage's index")
+	check(game.open(dir + "/game/Data"), "open by its Data folder: " + str(game.get_error()))
+	check(game.open(dir + "/game/Data/"), "open by its Data folder with a slash: " + str(game.get_error()))
+	_check_casc_damage(dir + "/game", expected["files"])
+	check(not game.open(dir + "/other") and str(game.get_error()).contains("another game"), "another game's storage: " + str(game.get_error()))
+
+
 func _initialize() -> void:
 	if not ClassDB.class_exists("D3Game"):
 		printerr("FAIL: the native module is not loaded (build it and run --import once)")
@@ -723,6 +796,7 @@ func _initialize() -> void:
 	check(game.sno_group("Appearance\\*.app") == -1, "sno_group of a name in three groups (TA_Rig) is not decided")
 	check(game.sno_group("Quest\\*.qst") == -1, "sno_group without indexed names is -1")
 	_check_mpq()
+	_check_casc()
 	_check_appearance(game)
 	_check_animation(game)
 	_check_world(game)

@@ -630,11 +630,14 @@ Dictionary D3Game::appearance_info(const String &name) {
 					// second values (initial, speed, delta each)
 					Vector2 speed = a.kind == d3::TextureAnimation::SCROLL ? Vector2(a.speed[0], a.speed[1])
 							: a.kind == d3::TextureAnimation::FULL ? Vector2(a.translation[1], a.translation[4]) : Vector2();
-					if (speed != Vector2()) {
+					if (speed != Vector2() || a.turn != 0.0f) {
 						Dictionary one;
 						one["kind"] = a.kind == d3::TextureAnimation::SCROLL ? "scroll" : "full";
 						one["scale"] = Vector2(a.scale[0], a.scale[1]);
 						one["speed"] = speed;
+						if (a.turn != 0.0f) {
+							one["turn"] = a.turn;  // radians per tick
+						}
 						scrolls[int64_t(t.type)] = one;
 					}
 				}
@@ -649,6 +652,9 @@ Dictionary D3Game::appearance_info(const String &name) {
 			fx_flags.push_back(int32_t(m->per_look[k].fx_flags));
 			const d3::MaterialLook &l = m->per_look[k];
 			Dictionary colours;
+			colours["ambient"] = Color(l.ambient[0], l.ambient[1], l.ambient[2], l.ambient[3]);
+			colours["diffuse"] = Color(l.diffuse[0], l.diffuse[1], l.diffuse[2], l.diffuse[3]);
+			colours["normal_scale"] = l.normal_scale;
 			colours["specular"] = Color(l.specular[0], l.specular[1], l.specular[2], l.specular[3]);
 			colours["emissive"] = Color(l.emissive[0], l.emissive[1], l.emissive[2], l.emissive[3]);
 			colours["power"] = l.power;

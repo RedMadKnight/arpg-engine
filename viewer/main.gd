@@ -1057,7 +1057,7 @@ func _load_game_settings() -> void:
 
 
 func _update_game_label() -> void:
-	var lines := ["Game: " + (game.game_dir if not game.game_dir.is_empty() else "(choose the folder of the .cpk or .mpq files)"),
+	var lines := ["Game: " + (game.game_dir if not game.game_dir.is_empty() else "(choose the folder of the .cpk files, or of a PC copy)"),
 			"d3sno: " + (game.d3sno_dir if not game.d3sno_dir.is_empty() else "(choose the folder that holds d3sno)")]
 	lines.append("%d actors listed" % game.actors.size() if not game.actors.is_empty() else "Actor list not loaded yet")
 	game_label.text = "\n".join(lines)
@@ -13614,6 +13614,7 @@ func _warm_flash(root: Node3D) -> void:
 	effects.append(GLOW_SHADER)
 	effects.append_array(LitMaterials.all_shaders())
 	effects.append(SkinOverlaysLib.SHADER)
+	effects.append_array([WATER_SHADER, PUDDLE_SHADER, WATERFALL_SHADER, SCUM_SHADER, FOG_PLANES_SHADER, CLOUDS_SHADER])
 	var game_mesh := _game_quad()
 	for shader: Shader in effects:
 		var m := ShaderMaterial.new()
@@ -34031,7 +34032,12 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 			done += 1
 			continue
 		if diffuse[look].is_empty():
-			continue
+			var own: Array = part.get("slots", [])  # a sheet of mist has its picture in the alpha's slot only
+			var shown_by: PackedStringArray = part.get("shader", PackedStringArray())
+			if look >= own.size() or look >= shown_by.size() or _water_program(shown_by[look].to_lower()) != "mist" \
+					or not own[look].has(ALPHA_SLOT):
+				continue
+			diffuse[look] = own[look][ALPHA_SLOT]
 		if _is_placeholder_texture(diffuse[look]):
 			mi.visible = false  # an editor's stand-in, not drawn in the game
 			continue
@@ -34084,9 +34090,7 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		if material == null and alpha and _is_blended_ground(shader):
 			material = _ground_material(g, texture, look_slots, shader, true)
 		if material == null and alpha:
-			material = _location_material(g, shader, texture, look_slots)
-		if material == null and alpha and _is_water(diffuse[look], look_slots):
-			material = _water_shader_material(texture, false)
+			material = _location_material(g, shader, texture, look_slots, scrolls[look] if look < scrolls.size() else {}, look_tiling, colours)
 		if material == null and alpha and look_slots.has(LIGHTMAP_SLOT) and _is_layered_ground(shader, look_slots):
 			material = _ground_material(g, texture, look_slots, shader)
 		if material == null and alpha and look_slots.has(LIGHTMAP_SLOT):
@@ -34137,11 +34141,6 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 	return done
 
 
-## Water in a location: a material with a river mask in texture slot 55 (seen on every river of
-## Tristram), or whose diffuse slot holds a water normal map (LargeWater_NM_trOut and the like),
-## made for the game's own water shader: the test when the part's shader map has no name we know
-## (`_location_material` goes by that name first). That shader is not described in d3sno, so this is
-## a stand-in of our own (`viewer/water.gdshader`).
 const LAYERED_SHADER := preload("res://viewer/layered.gdshader")
 ## ShaderTex (d3sno f58_enums): DIFFUSE_LAYER_1..4 with ALPHA_LAYER_1..4.
 const LAYER_SLOTS := [[11, 12], [13, 14], [15, 16], [17, 42]]
@@ -34253,9 +34252,9 @@ const FOLIAGE_SWAY := 3.0  # units of sway at a full weight (leaves reach about 
 const LIGHTMAPPED_FOLIAGE_SHADER := preload("res://viewer/lightmapped_foliage.gdshader")
 var lightmap_scales := {}         # lightmap texture name -> its V scale
 var lightmapped: Array[ShaderMaterial] = []  # the location's materials with a lightmap
-## The cloud banks of the chasms (scene_MistClouds, scene_SandStorm): seen below the ground the hero
+## The cloud banks of the chasms (scene_MistClouds): seen below the ground the hero
 ## stands on, they fade out above it (from BELOW_CLEARANCE units over it, over 10 more), so a bank
-## that hangs over the ground walked on does not cover it (ours: the game's shader is not described).
+## that hangs over the ground walked on does not cover it (ours).
 var below_veils: Array[ShaderMaterial] = []
 const BELOW_CLEARANCE := 4.0
 var below_height := INF
@@ -34599,12 +34598,12 @@ static func _albedo_of(mi: MeshInstance3D) -> Texture2D:
 
 
 
-## A check box for the mist, fog and cloud surfaces of a location (drawn by our own reading).
+## A check box for the mist, fog and cloud surfaces of a location.
 func _veil_box(root: Node3D) -> void:
 	var veils: Array[MeshInstance3D] = []
 	for mi: MeshInstance3D in ModelLoader.find_all(root, "MeshInstance3D"):
 		var sh := String(mi.get_meta("shader", "")).to_lower()
-		if sh.begins_with("scene_mistclouds") or sh.begins_with("scene_sandstorm") or sh.contains("fogplanes"):
+		if _water_program(sh) in ["mist", "clouds"]:
 			veils.append(mi)
 	if veils.is_empty():
 		return
@@ -34618,62 +34617,204 @@ func _veil_box(root: Node3D) -> void:
 
 
 ## The material of a location's part whose shader map (its name, as the game names it) draws water,
-## mist, clouds or edges that fade out (`viewer/water.gdshader`, `viewer/veil.gdshader`), or null
-## for the others. How the game draws them is not described: these are our own stand-ins.
-func _location_material(g: Object, shader: String, texture: Texture2D, slots: Dictionary) -> Material:
+## mist, clouds (_water_material) or edges that fade out (`viewer/veil.gdshader`), or null for the
+## others. _water_material's are as described; the edges that fade out are our own.
+func _location_material(g: Object, shader: String, texture: Texture2D, slots: Dictionary, scrolls := {}, tiling := {},
+		colours := {}) -> Material:
 	var name := shader.to_lower()
-	if name.begins_with("scene_river_scum"):
-		# the scum on a river or a bog's pools: its slot holds a colour (x1_Bog_Algae_02), not a water
-		# normal map; read as one, it gave the bogs' pools black (our reading of the name)
-		var scum := StandardMaterial3D.new()
-		scum.albedo_texture = texture
-		scum.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		scum.cull_mode = BaseMaterial3D.CULL_DISABLED
-		scum.metallic = 0.0
-		scum.roughness = 0.9
-		return scum
-	if name.begins_with("scene_river") or name.begins_with("scene_large_water"):
-		return _water_shader_material(texture, true)
+	var water := _water_material(g, name, slots, scrolls, tiling, colours)
+	if water != null:
+		return water
+	if not name.begins_with("scene_vertalpha"):
+		return null
 	var veil := ShaderMaterial.new()
 	veil.shader = VEIL_SHADER
 	veil.set_shader_parameter("albedo_tex", texture)
-	if name.begins_with("scene_transparent_5_layer") and slots.has(ALPHA_SLOT):
-		var mask := _game_texture(g, slots[ALPHA_SLOT])
-		if mask == null:
-			return null
-		veil.set_shader_parameter("mask_tex", mask)
-		veil.set_shader_parameter("use_mask", true)
-		veil.set_shader_parameter("opacity", 0.9)
-		veil.set_shader_parameter("drift", Vector2(0.0, -0.45))  # a waterfall's streaks fall
-		veil.set_shader_parameter("soft", 1.0)
-	elif name.begins_with("scene_fogplanes") or name.begins_with("scene_interactive_fogplanes"):
-		# mist and spray (at the foot of the waterfalls): two samples drifting apart, so it boils
-		veil.set_shader_parameter("drift", Vector2(0.04, 0.03))
-		veil.set_shader_parameter("churn", Vector2(-0.035, 0.05))
-		veil.set_shader_parameter("opacity", 0.35)  # several overlap
-		veil.set_shader_parameter("soft", 4.0)
-		veil.set_shader_parameter("near_fade", 15.0)
-	elif name.begins_with("scene_mistclouds") or name.begins_with("scene_sandstorm"):
-		# banks of cloud in the chasms, opaque in their middle: faint, so the ground shows through
-		veil.set_shader_parameter("use_texture_alpha", false)
-		veil.set_shader_parameter("opacity", 0.12 if name.begins_with("scene_sandstorm") else 0.25)
-		veil.set_shader_parameter("drift", Vector2(0.006, 0.004))
-		veil.set_shader_parameter("soft", 12.0)
-		veil.set_shader_parameter("near_fade", 20.0)
-		below_veils.append(veil)
-	elif name.begins_with("scene_vertalpha"):
-		pass  # the texture's alpha and the vertex alpha only
-	else:
-		return null
 	return veil
 
 
-func _water_shader_material(normal_map: Texture2D, vertex_alpha: bool) -> ShaderMaterial:
-	var water := ShaderMaterial.new()
-	water.shader = WATER_SHADER
-	water.set_shader_parameter("normal_tex", normal_map)
-	water.set_shader_parameter("vertex_alpha", vertex_alpha)
-	return water
+const PUDDLE_SHADER := preload("res://viewer/puddle.gdshader")
+const SCUM_SHADER := preload("res://viewer/scum.gdshader")
+const FOG_PLANES_SHADER := preload("res://viewer/fog_planes.gdshader")
+const CLOUDS_SHADER := preload("res://viewer/clouds.gdshader")
+## The clouds' and storms' programs by the shader map's name (the first that begins it): viewer/clouds.gdshader.
+const CLOUDS := [
+	["scene_mistclouds", {"gain": 2.0, "by_weather": true}],
+	["scene_sandstorm_transparent_ground", {"near_fade": false, "by_weather": true}],
+	["scene_sandstorm", {"by_weather": true}],
+	["scene_sandvortex", {"gain": 4.0, "bright": 2.0, "own_alpha": true, "near_fade": false}],
+	["scene_snowstorm", {"gain": 4.0, "own_alpha": true}],
+	["scene_crater_st_smokesheet", {"gain": 4.0, "bright": 2.0, "own_alpha": true}],
+	["scene_crater_smokesheet", {"gain": 4.0, "bright": 2.0, "smoke": true}],
+]
+const WATERFALL_SHADER := preload("res://viewer/waterfall.gdshader")
+const WATERFALL_SLOTS := [1, 11, 13, 15]
+## The water's programs: how its look from above and its look along it mix (base, rise, power of the Fresnel term),
+## by the start of the shader map's name; the first that fits (braki2 _opis_water_programs 2.8, the variant the game
+## picks by default). "kind" and the rest: viewer/water.gdshader.
+const WATERS := [
+	["scene_river", {"fresnel": Vector3(0.2, 0.8, 5), "foam": true}],
+	["scene_large_water_fixedenv", {"fresnel": Vector3(0.2, 0.8, 5), "env_by_screen": true}],
+	["scene_large_water_gloss_alpha", {"fresnel": Vector3(0.5, 0.5, 5), "cover": true, "gloss": true, "scaled": true}],
+	["scene_large_water", {"fresnel": Vector3(0.2, 0.8, 5)}],
+	["prop_water", {"fresnel": Vector3(0.1, 0.9, 2)}],
+	["portal_water", {"fresnel": Vector3(0.1, 0.9, 2)}],
+	["scene_bog_water", {"fresnel": Vector3(0.5, 0.5, 5), "kind": 1, "cover": true, "gloss": true}],
+	["scene_tarpits", {"fresnel": Vector3(0.5, 0.5, 5), "kind": 1, "cover": true, "gloss": true}],
+	["scene_opaque_liquid", {"fresnel": Vector3(0.4, 0.6, 0.4), "kind": 2}],
+	["scene_sewer_water", {"fresnel": Vector3(0.4, 0.6, 0.4)}],
+	["scene_heaven_glow_nolighting_nofog", {"fresnel": Vector3(0.5, 0.5, 5), "unlit": true}],
+	["scene_heaven_tealglow", {"fresnel": Vector3(0.5, 0.5, 5), "unlit": true}],  # ours: as the one above
+	["water", {"fresnel": Vector3(0.2, 0.8, 5)}],  # the last: one known by its normal map only (_water_program)
+]
+
+
+## A water's own colour: halfway between its ambient and its diffuse colour (ours: one light here, not two sums).
+static func _water_tint(colours: Dictionary) -> Vector3:
+	var c: Color = ((colours.get("ambient", Color.WHITE) as Color) + (colours.get("diffuse", Color.WHITE) as Color)) * 0.5
+	return Vector3(c.r, c.g, c.b)
+
+
+## Which of the programs below draws a shader map (its name in small letters): "fall", "puddle", "scum", "mist",
+## "clouds", "water", or "" for none. A map that is none by its name but has a water's normal map for its picture is water too
+## (ours: a barrel's, x1_westm_Barrel_B_water).
+static func _water_program(name: String, picture := "") -> String:
+	if name.begins_with("scene_puddle"):
+		return "puddle"
+	if name.begins_with("scene_transparent_5_layer"):
+		return "fall"
+	if name.begins_with("scene_river_scum"):
+		return "scum"
+	if name.contains("fogplanes") and not name.ends_with("battlenetscreen"):
+		return "mist"
+	for c: Array in CLOUDS:
+		if name.begins_with(c[0]):
+			return "clouds"
+	for w: Array in WATERS:
+		if name.begins_with(w[0]):
+			return "water"
+	var file := picture.get_file().to_lower()
+	return "water" if file.contains("water") and file.contains("_nm") else ""
+
+
+## The material of water, its scum, a puddle, a waterfall, a sheet of mist or a cloud by its shader map's name (small letters),
+## or null for the others.
+func _water_material(g: Object, name: String, slots: Dictionary, scrolls: Dictionary, tiling: Dictionary,
+		colours: Dictionary) -> ShaderMaterial:
+	var program := _water_program(name, String(slots.get(DIFFUSE_SLOT, "")))
+	if program.is_empty():
+		return null
+	var uv_of := func(slot: int) -> Vector4:
+		if scrolls.has(slot) or not tiling.has(slot):
+			return _slot_uv(scrolls, slot)
+		return Vector4(tiling[slot].x, tiling[slot].y, 0, 0)
+	var read := func(slot: int) -> Texture2D:
+		return _game_texture(g, slots[slot]) if slots.has(slot) else null
+	var puddle := program == "puddle"
+	if puddle or program == "fall":
+		var own: Texture2D = read.call(DIFFUSE_SLOT)
+		if own == null or (not puddle and read.call(ALPHA_SLOT) == null):
+			return null
+		var m: ShaderMaterial = _lightmapped_material(g, own, slots[LIGHTMAP_SLOT], true) if slots.has(LIGHTMAP_SLOT) else null
+		if m == null:
+			m = ShaderMaterial.new()
+			m.set_shader_parameter("albedo_tex", own)
+			m.set_shader_parameter("lightmap_strength", 0.0)
+		m.shader = PUDDLE_SHADER if puddle else WATERFALL_SHADER
+		m.set_shader_parameter("tint", _water_tint(colours))
+		if puddle:
+			m.set_shader_parameter("uv_own", uv_of.call(DIFFUSE_SLOT))
+			m.set_shader_parameter("env_tex", read.call(LitMaterials.ENV_SLOT))
+			m.set_shader_parameter("gloss_tex", read.call(LitMaterials.GLOSS_SLOT))
+			var env: Vector4 = uv_of.call(LitMaterials.ENV_SLOT)
+			m.set_shader_parameter("env_drift", Vector2(env.z, env.w))
+			m.set_shader_parameter("vertex_alpha", name.contains("vertalpha"))
+			return m
+		var uvs := PackedVector4Array()
+		for i in WATERFALL_SLOTS.size():
+			m.set_shader_parameter("layer_%d" % i, read.call(WATERFALL_SLOTS[i]))
+			uvs.append(uv_of.call(WATERFALL_SLOTS[i]))
+		m.set_shader_parameter("layer_uv", uvs)
+		m.set_shader_parameter("mask_tex", read.call(ALPHA_SLOT))
+		m.set_shader_parameter("mask_uv", uv_of.call(ALPHA_SLOT))
+		m.set_shader_parameter("held_mask", name.contains("_ground"))
+		return m
+	if program == "scum":
+		var m := ShaderMaterial.new()
+		m.shader = SCUM_SHADER
+		for one: Array in [["scum_a", 11, "uv_a"], ["scum_b", 12, "uv_b"], ["scum_c", 14, "uv_c"]]:
+			m.set_shader_parameter(one[0], read.call(one[1]))
+			m.set_shader_parameter(one[2], uv_of.call(one[1]))
+		m.set_shader_parameter("river_mask", read.call(WATER_MASK_SLOT))
+		m.set_shader_parameter("held_mask", name.contains("clamp"))
+		m.set_shader_parameter("tint", _water_tint(colours))
+		m.render_priority = 1  # on the water
+		return m
+	if program == "mist":
+		var m := ShaderMaterial.new()
+		m.shader = FOG_PLANES_SHADER
+		for one: Array in [["fog_a", 12, "uv_a"], ["fog_b", 14, "uv_b"], ["fog_c", ALPHA_SLOT, "uv_c"]]:
+			m.set_shader_parameter(one[0], read.call(one[1]))
+			m.set_shader_parameter(one[2], uv_of.call(one[1]))
+		if name.begins_with("scene_fogplanes"):
+			m.set_shader_parameter("uv_c", Vector4(1, 1, 0, 0))  # its picture stands still
+		m.set_shader_parameter("held_c", not name.contains("diff_scroll"))
+		m.set_shader_parameter("tint", _water_tint(colours))
+		m.set_shader_parameter("lit", name.contains("interactive") and not name.contains("vertalpha"))
+		m.set_shader_parameter("near_fade", name == "scene_fogplanes")
+		m.set_shader_parameter("vertex_alpha", name.contains("vertalpha"))
+		return m
+	if program == "clouds":
+		var m := ShaderMaterial.new()
+		m.shader = CLOUDS_SHADER
+		for one: Array in [["colour_tex", DIFFUSE_SLOT, "uv_colour"], ["veil_a", 12, "uv_a"], ["veil_b", 14, "uv_b"], ["veil_c", 16, "uv_c"]]:
+			m.set_shader_parameter(one[0], read.call(one[1]))
+			m.set_shader_parameter(one[2], uv_of.call(one[1]))
+		for c: Array in CLOUDS:
+			if name.begins_with(c[0]):
+				for key: String in c[1]:
+					m.set_shader_parameter(key, c[1][key])
+				break
+		var own: Color = colours.get("emissive", Color.BLACK)
+		m.set_shader_parameter("emissive", Vector3(own.r, own.g, own.b))
+		m.set_shader_parameter("tint", _water_tint(colours))
+		if name.begins_with("scene_mistclouds"):
+			if is_finite(below_height):
+				m.set_shader_parameter("ceiling", below_height + BELOW_CLEARANCE)
+			below_veils.append(m)
+		return m
+	for w: Array in WATERS:
+		if not name.begins_with(w[0]) and w != WATERS[-1]:
+			continue
+		var how: Dictionary = w[1]
+		var m := ShaderMaterial.new()
+		m.shader = WATER_SHADER
+		var turn := Vector4.ZERO
+		var k := 0
+		for one: Array in [["normal_a", 3, "uv_a"], ["normal_b", 1, "uv_b"], ["murk_tex", ALPHA_SLOT, "uv_murk"],
+				["env_tex", LitMaterials.ENV_SLOT, "uv_env"], ["foam_tex", 11, "uv_foam"], ["foam_mask", WATER_MASK_SLOT, ""],
+				["cover_tex", 12, ""]]:
+			m.set_shader_parameter(one[0], read.call(one[1]))
+			if one[2] != "":
+				m.set_shader_parameter(one[2], uv_of.call(one[1]))
+			if k < 4:
+				turn[k] = float((scrolls.get(one[1], {}) as Dictionary).get("turn", 0.0)) * 60.0  # per tick
+			k += 1
+		m.set_shader_parameter("turn", turn)
+		m.set_shader_parameter("held_mask", name.contains("cesspools"))
+		m.set_shader_parameter("waves_tex", _game_texture(g, "Textures\\puddleWaves.tex"))
+		for key: String in ["fresnel", "foam", "cover", "env_by_screen", "kind", "unlit"]:
+			if how.has(key):
+				m.set_shader_parameter(key, how[key])
+		if how.get("scaled", false):
+			m.set_shader_parameter("normal_scale", float(colours.get("normal_scale", 1.0)))
+		m.set_shader_parameter("tint", _water_tint(colours))
+		for key: String in ["emissive"] + (["specular"] if how.get("gloss", false) or name.contains("cesspools") else []):
+			var c: Color = colours.get(key, Color.BLACK)
+			m.set_shader_parameter(key, Vector3(c.r, c.g, c.b))
+		m.set_shader_parameter("power", maxf(float(colours.get("power", 0.0)), 1.0))
+		return m
+	return null
 
 
 ## A location's part with its lightmap (`viewer/lightmapped.gdshaderinc`), or null when the
@@ -34786,11 +34927,6 @@ func _game_texture(g: Object, name: String) -> Texture2D:
 			return null
 		texture_cache[name] = texture
 	return texture_cache[name]
-
-
-static func _is_water(diffuse: String, slots: Dictionary) -> bool:
-	var file := diffuse.get_file().to_lower()
-	return slots.has(WATER_MASK_SLOT) or (file.contains("water") and file.contains("_nm"))
 
 
 ## Whether a decoded texture has transparent pixels (kept per name).
@@ -35800,7 +35936,7 @@ func _build_ui() -> void:
 	dir_dialog.title = "Choose a d3sno export folder"
 	dir_dialog.dir_selected.connect(_open_export)
 	layer.add_child(dir_dialog)
-	game_dialog = _folder_dialog(layer, "Choose the game folder (the .cpk or .mpq files)", func(dir: String) -> void:
+	game_dialog = _folder_dialog(layer, "Choose the game folder (the .cpk files, or a PC copy)", func(dir: String) -> void:
 		game.game_dir = dir
 		_set_setting("game_dir", dir)
 		_stop_server()

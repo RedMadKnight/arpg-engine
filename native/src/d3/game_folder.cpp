@@ -175,13 +175,24 @@ bool GameFolder::open(const std::string &dir) {
 		bool mpq = false;
 	};
 	std::vector<Found> found;
+	std::vector<fs::path> storages;  // .build.info: a PC copy's CASC storage
 	std::error_code ec;
 	root_ = dir;
 	fs::path root = fs::u8path(dir);
+	if (!root.has_filename() && root.has_relative_path()) {
+		root = root.parent_path();  // (written with a slash at its end)
+	}
+	if (lower_ascii(root.filename().u8string()) == "data" && fs::is_regular_file(root.parent_path() / ".build.info", ec)) {
+		storages.push_back(root.parent_path() / ".build.info");  // its Data folder was chosen
+	}
 	for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
 			it != end; it.increment(ec)) {
 		if (ec) {
 			break;
+		}
+		if (it->path().filename() == ".build.info" && it->is_regular_file(ec)) {
+			storages.push_back(it->path());
+			continue;
 		}
 		const std::string ext = lower_ascii(it->path().extension().u8string());
 		if (!it->is_regular_file(ec) || (ext != ".cpk" && ext != ".mpq")) {
@@ -195,12 +206,15 @@ bool GameFolder::open(const std::string &dir) {
 		f.rel_key = lower_ascii(fs::relative(f.path, root, ec).u8string());
 		found.push_back(std::move(f));
 	}
-	if (ec && found.empty()) {
+	if (ec && found.empty() && storages.empty()) {
 		error_ = "cannot read the folder: " + ec.message();
 		return false;
 	}
-	mpq_ = !found.empty() && std::all_of(found.begin(), found.end(), [](const Found &f) { return f.mpq; });
-	if (!mpq_) {  // a console's folder: a stray .mpq in it is none of its archives
+	if (std::all_of(found.begin(), found.end(), [](const Found &f) { return f.mpq; }) && open_storage(storages)) {
+		return true;
+	}
+	pc_ = !found.empty() && std::all_of(found.begin(), found.end(), [](const Found &f) { return f.mpq; });
+	if (!pc_) {  // a console's folder: a stray .mpq in it is none of its archives
 		found.erase(std::remove_if(found.begin(), found.end(), [](const Found &f) { return f.mpq; }), found.end());
 	}
 	std::sort(found.begin(), found.end(), [](const Found &a, const Found &b) {
@@ -239,7 +253,7 @@ bool GameFolder::open(const std::string &dir) {
 		paths_.push_back(f.path.u8string());
 	}
 	if (archives_.empty()) {
-		error_ = "no recognised archive";
+		error_ = unread_.empty() ? "no recognised archive" : unread_.front().archive + ": " + unread_.front().message;
 		return false;
 	}
 	if (builds.size() > 1) {
@@ -253,16 +267,44 @@ bool GameFolder::open(const std::string &dir) {
 	return true;
 }
 
+// The first CASC storage that is Diablo III's: it holds the whole game.
+bool GameFolder::open_storage(std::vector<fs::path> &storages) {
+	std::sort(storages.begin(), storages.end());
+	for (const fs::path &path : storages) {
+		auto casc = std::make_unique<CascArchive>();
+		std::string message = "not enough memory";
+		try {
+			if (casc->open(path.u8string())) {
+				pc_ = true;
+				unread_.clear();
+				build_ = casc->build();
+				if (!casc->note().empty()) {
+					unread_.push_back({ "CASC", casc->note() });
+				}
+				stems_.push_back("CASC");
+				paths_.push_back(path.u8string());
+				archives_.push_back(std::move(casc));
+				index_copies();
+				return true;
+			}
+			message = casc->error();
+		} catch (const std::bad_alloc &) {
+		}
+		unread_.push_back({ "CASC", message });
+	}
+	return false;
+}
+
 // The copies of each name, in reading order.
 void GameFolder::index_copies() {
 	by_name_.clear();
 	for (uint32_t a = 0; a < archives_.size(); a++) {
 		const Archive &cpk = *archives_[a];
-		const std::string own_locale = mpq_ ? locale_in(stems_[a]) : "";
+		const std::string own_locale = pc_ ? locale_in(stems_[a]) : "";
 		// an update by its name, or by what only an update holds
-		const bool changes = mpq_ && std::any_of(cpk.files().begin(), cpk.files().end(),
+		const bool changes = pc_ && std::any_of(cpk.files().begin(), cpk.files().end(),
 				[](const ArchiveFile &f) { return f.patch || f.deleted; });
-		const uint32_t update = mpq_ ? update_in(stems_[a], changes) : 0;
+		const uint32_t update = pc_ ? update_in(stems_[a], changes) : 0;
 		const auto &names = cpk.names();
 		for (uint32_t i = 0; i < cpk.files().size(); i++) {
 			int32_t n = cpk.files()[i].name;
@@ -270,7 +312,7 @@ void GameFolder::index_copies() {
 				continue;
 			}
 			const std::string &full = names[size_t(n)];
-			if (mpq_ && full[0] == '(') {
+			if (pc_ && full[0] == '(') {
 				continue;  // the archive's own: (listfile), (attributes)
 			}
 			size_t bar = full.find('|');
@@ -279,7 +321,7 @@ void GameFolder::index_copies() {
 				copy.locale = full.substr(bar + 1);
 				copy.rank = copy.locale == "enUS" ? 1 : 2;
 			}
-			if (mpq_) {
+			if (pc_) {
 				copy.update = update;
 				copy.locale = cpk.files()[i].locale.empty() ? own_locale : cpk.files()[i].locale;
 				copy.rank = copy.locale.empty() ? 0 : (copy.locale == "enUS" ? 1 : 2);
@@ -320,7 +362,7 @@ std::vector<std::string> GameFolder::list(const std::string &pattern) const {
 		for (const CpkFile &f : a->files()) {
 			if (f.name >= 0) {
 				const std::string &name = a->names()[size_t(f.name)];
-				if (glob_match(wanted, lower_ascii(name)) && (!mpq_ || has(name))) {
+				if (glob_match(wanted, lower_ascii(name)) && (!pc_ || has(name))) {
 					found.insert(name);
 				}
 			}
@@ -409,26 +451,6 @@ void GameFolder::name_the_rest(const std::vector<MpqArchive *> &archives) {
 	if (archives.empty()) {
 		return;
 	}
-	struct Kind {
-		uint32_t group;
-		const char *folder, *ext;
-	};
-	static const Kind KINDS[] = { { 1, "Actor", "acr" }, { 2, "Adventure", "adv" }, { 3, "AIBehavior", "aib" },
-		{ 4, "AIState", "ais" }, { 5, "AmbientSound", "ams" }, { 6, "Anim", "ani" }, { 7, "Anim2D", "an2" },
-		{ 8, "AnimSet", "ans" }, { 9, "Appearance", "app" }, { 11, "Cloth", "clt" }, { 12, "Conversation", "cnv" },
-		{ 13, "ConversationList", "cnl" }, { 14, "EffectGroup", "efg" }, { 15, "Encounter", "enc" },
-		{ 17, "Explosion", "xpl" }, { 18, "FlagSet", "flg" }, { 19, "Font", "fnt" }, { 20, "GameBalance", "gam" },
-		{ 21, "Globals", "glo" }, { 22, "LevelArea", "lvl" }, { 23, "Light", "lit" }, { 24, "MarkerSet", "mrk" },
-		{ 25, "Monster", "mon" }, { 26, "Observer", "obs" }, { 27, "Particle", "prt" }, { 28, "Physics", "phy" },
-		{ 29, "Power", "pow" }, { 31, "Quest", "qst" }, { 32, "Rope", "rop" }, { 33, "Scene", "scn" },
-		{ 35, "Script", "scr" }, { 36, "ShaderMap", "shm" }, { 37, "Shaders", "shd" }, { 38, "Shakes", "shk" },
-		{ 39, "SkillKit", "skl" }, { 40, "Sound", "snd" }, { 41, "SoundBank", "sbk" }, { 42, "StringList", "stl" },
-		{ 43, "Surface", "srf" }, { 44, "Textures", "tex" }, { 45, "Trail", "trl" }, { 46, "UI", "ui" },
-		{ 47, "Weather", "wth" }, { 48, "Worlds", "wrl" }, { 49, "Recipe", "rcp" }, { 51, "Condition", "cnd" },
-		{ 52, "TreasureClass", "trs" }, { 54, "Conductor", "con" }, { 55, "TimedEvent", "tme" }, { 56, "Act", "act" },
-		{ 57, "Material", "mat" }, { 58, "QuestRange", "qsr" }, { 59, "Lore", "lor" }, { 60, "Reverb", "rev" },
-		{ 61, "PhysMesh", "phm" }, { 62, "Music", "mus" }, { 63, "Tutorial", "tut" }, { 64, "BossEncounter", "bos" },
-		{ 67, "AnimTree", "ant" }, { 68, "Vibrations", "vib" }, { 69, "DungeonFinder", "dfn" } };
 	auto nameless = [](const MpqArchive *a) {
 		return std::any_of(a->files().begin(), a->files().end(), [](const ArchiveFile &f) { return f.name < 0; });
 	};
@@ -453,12 +475,10 @@ void GameFolder::name_the_rest(const std::vector<MpqArchive *> &archives) {
 		}
 		std::vector<uint8_t> data;
 		std::vector<TocEntry> entries;
-		if (read(item.first, data, nullptr) && parse_core_toc(data.data(), data.size(), build_, entries, nullptr)) {
+		if (read(item.first, data, nullptr) && parse_core_toc(data.data(), data.size(), "pc", entries, nullptr)) {
 			for (const TocEntry &e : entries) {
-				for (const Kind &k : KINDS) {
-					if (int32_t(k.group) == e.group) {
-						all.insert(std::string(k.folder) + "\\" + e.name + "." + k.ext);
-					}
+				if (const SnoKind *k = sno_kind(e.group)) {
+					all.insert(std::string(k->folder) + "\\" + e.name + "." + k->ext);
 				}
 			}
 		}
@@ -489,7 +509,7 @@ bool GameFolder::read(const std::string &name, std::vector<uint8_t> &out, std::s
 	}
 	std::string wanted_locale = bar == std::string::npos ? "" : name.substr(bar + 1);
 	std::string first_error;
-	if (mpq_) {  // the first copy and no other: one that fails must not pass an older or foreign one for it
+	if (pc_) {  // the first copy and no other: one that fails must not pass an older or foreign one for it
 		for (size_t i = 0; i < it->second.size(); i++) {
 			const Copy &c = it->second[i];
 			if (!wanted_locale.empty() && c.locale != wanted_locale) {
@@ -551,7 +571,7 @@ void GameFolder::read_indexes() const {
 	auto take = [this](const std::string &label, const std::vector<uint8_t> &data) {
 		std::vector<TocEntry> entries;
 		std::string message;
-		if (!parse_core_toc(data.data(), data.size(), build_, entries, &message)) {
+		if (!parse_core_toc(data.data(), data.size(), pc_ ? "pc" : build_, entries, &message)) {
 			index_unread_.push_back({ label, message });
 			return;
 		}
@@ -570,7 +590,7 @@ void GameFolder::read_indexes() const {
 		}
 		take(l.second.filename().u8string(), data);
 	}
-	if (mpq_) {  // the index as its updates left it
+	if (pc_) {  // the index as its updates left it
 		for (const auto &item : by_name_) {
 			const size_t slash = item.first.find_last_of("/\\");
 			if (is_index_name(slash == std::string::npos ? item.first : item.first.substr(slash + 1))) {

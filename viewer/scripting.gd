@@ -2225,6 +2225,10 @@ func _load_library(vm: Lua) -> void:
 		vm.resume(th)
 		if th.failed != "":
 			_note("%s: %s" % [LIBRARY.get_file(), th.failed])
+		# OURS: the library's own counts every actor on the monsters' team that is not deleted, and a barrel is on it
+		# by its file: read so, Tyrael in the Gardens of Hope says nothing until every barrel about him is broken.
+		# Whether the game's search finds such things is not known; here only living foes count.
+		vm.globals.set_value("ActorIsNearHostiles", hydra.get_value("ActorIsNearHostiles"))
 
 
 ## Whether the actor `id` holds back until a talk is had (quests.waits_for_talk): by its own quest
@@ -5063,9 +5067,11 @@ func _build_hydra() -> void:
 		return [false])
 	h.set_value("ActorIsNearHostiles", func(a: Array) -> Array:  # (actor, radius): a live monster near
 		var at := _position(float(Lua._arg(a, 0))) if Lua._arg(a, 0) is float else Vector3.INF
-		var reach := float(Lua._arg(a, 1)) if Lua._arg(a, 1) is float else 40.0
+		var reach := float(Lua._arg(a, 1)) if Lua._arg(a, 1) is float else 50.0  # (the library's default)
 		for id: float in actors:
 			var o: Dictionary = actors[id]
+			if o["deleted"] or not _active(id):
+				continue
 			var foe: bool = o["piece"] != null and is_instance_valid(o["piece"]) and main._foe(o["piece"])  # (not a mark a script put out)
 			if foe and o["alive"] and _position(id).distance_to(at) <= reach:
 				return [true]

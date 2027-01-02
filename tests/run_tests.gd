@@ -2379,6 +2379,7 @@ func _step_over_checks() -> void:
 				"name": "Gate", "range": "QuestRange\\R.qsr", "deleted": false}
 	s.actors[1.0].merge({"appeared": true}, true)
 	var seen: Array = []
+	s.look_hero = s._position(s.PLAYER)
 	for _frame in 4:
 		s._look_at_some(s.LOOK_PASS / 4.0)
 		seen.append(ran.size())
@@ -2386,6 +2387,11 @@ func _step_over_checks() -> void:
 			"the world's actors looked at a few a frame (%s %s)" % [ran, seen])
 	s._look_at_some(s.LOOK_PASS * 5.0)
 	check(ran.size() == 6, "and told once (%s)" % [ran])
+	for id: float in [2.0, 3.0, 4.0]:
+		s.actors[id].merge({"appeared": false, "active": false}, true)
+	s.look_hero += Vector3(s.LOOK_JUMP * 2.0, 0, 0)
+	s._look_at_some(0.001)
+	check(ran.size() == 12, "all at once as the hero is suddenly elsewhere (%d)" % ran.size())
 	there.walker.free()
 	there.free()
 	s.free()

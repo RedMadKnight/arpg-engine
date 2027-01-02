@@ -2837,7 +2837,11 @@ func warp_done() -> void:
 const SPAWN_LOOK_MS := 100
 ## Everyone in the world is looked at (who appears or is activated as the hero comes near: _appear, _activate)
 ## once in LOOK_PASS seconds, some each frame (ours): the bog's 7300 at once held every sixth frame for 12 ms.
+## All at once, in their order, as the hero is suddenly elsewhere (LOOK_JUMP since the last frame) or a boss's fight begins.
 const LOOK_PASS := 0.2
+const LOOK_JUMP := 20.0  # game units
+var look_hero := Vector3.INF
+var look_fight := false
 var look_ids: Array = []
 var look_next := 0
 
@@ -2846,12 +2850,19 @@ func _look_at_some(delta: float) -> void:
 	if look_next >= look_ids.size():
 		look_ids = actors.keys()
 		look_next = 0
+	var at := _position(PLAYER)
+	var fight: bool = main.call("boss_encounter_running")
+	if at.distance_to(look_hero) > LOOK_JUMP or fight and not look_fight:
+		look_ids = actors.keys()
+		look_next = 0
+		delta = LOOK_PASS
+	look_hero = at
+	look_fight = fight
 	var some := look_ids.slice(look_next, look_next + maxi(ceili(look_ids.size() * delta / LOOK_PASS), 1))
 	look_next += some.size()
 	_appear_of(some)
 	_activate_of(some, false)
-	if look_next >= look_ids.size():  # all of them seen
-		_tell_begun()
+	_tell_begun()
 
 
 var spawn_look_at := 0

@@ -477,6 +477,7 @@ func _ready() -> void:
 	get_tree().node_added.connect(_sound_button)
 	menus.call("remember_bus_levels")
 	menus.call("apply_sound")
+	menus.call("heed_override")
 	menus.call("apply_video")
 	if args.has("render-scale"):
 		_apply_render_scale(float(args["render-scale"]))
@@ -19872,7 +19873,7 @@ func _frame_preview(piece: Node3D) -> void:
 
 ## The window closed (its cross, Alt+F4) while a hero is played: as Exit Game, saved first.
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_WM_CLOSE_REQUEST and _played():
+	if what == NOTIFICATION_WM_CLOSE_REQUEST and _played() and not menus.is_loading():  # (travel has saved already)
 		menus.leaving.emit()
 
 
@@ -19890,7 +19891,7 @@ func _save_soon() -> void:
 
 ## Writes the hero being played (nothing in the viewer).
 func _save_hero(now_and_then := false) -> void:
-	if current_hero.is_empty():
+	if current_hero.is_empty() or current_hero.has("removed"):
 		return
 	current_hero["actor"] = player_choice
 	current_hero["level"] = hero_level
@@ -36030,6 +36031,9 @@ func _build_ui() -> void:
 		if scripting != null:
 			scripting.call("left_game"))
 	menus.leaving.connect(_save_hero)
+	menus.hero_removed.connect(func(id: String) -> void:  # the one last played: his world still runs on behind the screen
+		if String(current_hero.get("id", "")) == id:
+			current_hero["removed"] = true)
 	menus.leaving.connect(_boss_close)
 	menus.leaving.connect(_leave_achievements)
 	tree_exiting.connect(_leave_achievements)  # (the window closed)

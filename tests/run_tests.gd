@@ -2095,9 +2095,23 @@ class AnyRange:
 class Screens extends Control:
 	signal leaving
 	var start := Control.new()
+	var loading := false
+
+	func is_loading() -> bool:
+		return loading
 
 	func _init() -> void:
 		start.visible = false
+
+
+class KeptSettings extends Node:
+	var kept := {"render_thread": true}
+
+	func _setting(key: String, default: Variant = null) -> Variant:
+		return kept.get(key, default)
+
+	func _set_setting(key: String, value: Variant) -> void:
+		kept[key] = value
 
 
 class NoEvents extends AnyRange:
@@ -2277,10 +2291,15 @@ func _near_target_checks() -> void:
 	var left := [0]
 	screens.leaving.connect(func() -> void: left[0] += 1)
 	main._notification(Node.NOTIFICATION_WM_CLOSE_REQUEST)
+	screens.loading = true
+	main._notification(Node.NOTIFICATION_WM_CLOSE_REQUEST)
 	screens.start.visible = true
 	played.append(main._played())
 	main._notification(Node.NOTIFICATION_WM_CLOSE_REQUEST)
 	check(played == [false, true, false] and left[0] == 1, "a hero is saved while played, and as the window closes (%s %s)" % [played, left])
+	main.current_hero = {"id": "x", "removed": true}
+	main._save_hero()
+	check(main.current_hero.size() == 2, "nor is one deleted ever again")
 	main.save_clock = 3.0
 	main._save_soon()
 	var soon: float = main.save_clock
@@ -2401,6 +2420,15 @@ func _render_thread_checks() -> void:
 	Menus.keep_render_thread(false, path)
 	var left := FileAccess.get_file_as_string(path)
 	check(left.contains("window/size/mode=3") and not left.contains("thread_model"), "what else is in it stays (%s)" % left)
+	var screens: Control = Menus.new()
+	var kept := KeptSettings.new()
+	screens.main = kept
+	screens.heed_override(path)
+	var with_file: bool = kept.kept["render_thread"]
+	screens.heed_override("user://no_override.cfg")
+	check(with_file and not kept.kept["render_thread"], "the option goes off with the file deleted")
+	screens.free()
+	kept.free()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
 

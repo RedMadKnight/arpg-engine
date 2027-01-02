@@ -32,6 +32,7 @@ signal films_requested                # Cinematics: main.gd opens the films' lis
 signal quit_requested
 signal setting_changed(key: String, value: Variant)
 signal hero_chosen(hero: Dictionary)  # Start Game with a hero of the Select Hero screen
+signal hero_removed(id: String)
 signal leaving                        # Leave Game or Exit Game: main.gd saves the hero first
 signal preview_wanted(actor: String, hero: Dictionary)  # the hero (or class) for main.gd's stage
 
@@ -1000,6 +1001,17 @@ func remember_bus_levels() -> void:
 const OVERRIDE := "res://override.cfg"
 const THREAD_KEY := "driver/threads/thread_model"
 const THREAD_OWN := 2  # RenderingServer's own thread ("Separate")
+
+
+## At the start, before the options are applied: an override.cfg the player deleted (the game did not start with
+## the thread of its own) turns the option off too.
+func heed_override(path := OVERRIDE) -> void:
+	if bool(_load_setting("render_thread", false)) and not FileAccess.file_exists(path):
+		_save_setting("render_thread", false)
+		if setting_controls.has("render_thread"):
+			(setting_controls["render_thread"][0] as CheckBox).set_pressed_no_signal(false)
+
+
 static func keep_render_thread(own: bool, path := OVERRIDE) -> void:
 	var file := ConfigFile.new()
 	var there := FileAccess.file_exists(path)
@@ -1119,6 +1131,7 @@ func _build_heroes() -> void:
 			return
 		confirm("%s: %s?" % [tr_word("Delete Hero"), String(chosen_hero.get("name", ""))], func() -> void:
 			HeroesLib.remove(String(chosen_hero.get("id", "")))
+			hero_removed.emit(String(chosen_hero.get("id", "")))
 			chosen_hero = {}
 			open_heroes()))
 	delete.custom_minimum_size = Vector2(300, 44)
@@ -1956,6 +1969,7 @@ func _use_game_heroes() -> void:
 			return
 		confirm("%s: %s?" % [tr_word("Delete Hero"), String(chosen_hero.get("name", ""))], func() -> void:
 			HeroesLib.remove(String(chosen_hero.get("id", "")))
+			hero_removed.emit(String(chosen_hero.get("id", "")))
 			chosen_hero = {}
 			open_heroes()))
 	# Create New Hero

@@ -114,6 +114,7 @@ func _ready() -> void:
 		sizes.append((copy as Node3D).scale if copy is Node3D else Vector3.ONE)
 		bases.append((copy as Node3D).basis.orthonormalized() if copy is Node3D and absf((copy as Node3D).basis.determinant()) > 1e-9 else Basis.IDENTITY)
 		states.append({})
+		radii.append(_radius_of(copy as Node3D) if copy is Node3D else 0.0)
 		middles.append(_middle_of(copy as Node3D) if flags & ABOUT_ITS_MIDDLE and copy is Node3D else Vector3.ZERO)
 	_process(0.0)
 	for birth: Array in births:  # born anew with the first frame, once it stands where it was put
@@ -121,6 +122,15 @@ func _ready() -> void:
 
 
 static func _middle_of(copy: Node3D) -> Vector3:
+	return _box_of(copy).get_center()
+
+
+static func _radius_of(copy: Node3D) -> float:
+	var box := _box_of(copy)
+	return box.get_center().length() + box.size.length() * 0.5
+
+
+static func _box_of(copy: Node3D) -> AABB:
 	var box := AABB()
 	for mi: MeshInstance3D in copy.find_children("*", "MeshInstance3D", true, false):
 		if mi.mesh == null:
@@ -132,7 +142,7 @@ static func _middle_of(copy: Node3D) -> Vector3:
 			n = n.get_parent()
 		var one := at * mi.get_aabb()
 		box = one if box.size == Vector3.ZERO else box.merge(one)
-	return box.get_center()
+	return box
 
 
 ## A place in the emitter's shape (PA10.5; radius and height are ranges, the box two corners).
@@ -295,7 +305,12 @@ var gone_told := {}  # the copies of a burst whose end was told
 
 var sized := false
 var slept_at := -1.0  # ParticleSystem.clock when it began to wait
-
+var aside := false    # it waits only as it is out of the camera's view: stepped each time it is looked at there
+                      # (ParticleSystem.IDLE_FRAMES; ours: a bog's 136 took 2 ms a frame)
+var spread := 0.0     # how far its copies reach from it now, in its own space
+var radii: Array = []  # per copy: how far its meshes reach from its origin
+const VIEW_MARGIN := 15.0  # units it may move, or the view, between two looks
+const LONGEST_STEP := 0.3  # seconds: of one out of view
 
 ## Whether a waiting one is to be placed again (particle_system.gd wake_waiting): near and seen, or its
 ## burst's time over.
@@ -304,13 +319,20 @@ func wanted() -> bool:
 		return false
 	if burst and time + ParticleSystem.clock - slept_at >= life:
 		return true
+	if aside:
+		return true
 	return is_visible_in_tree() and global_position.distance_to(ParticleSystem.centre) <= ParticleSystem.reach
 
 
 func _process(delta: float) -> void:
+	var step := minf(delta, 0.1)
 	if slept_at >= 0.0:  # (this frame's own delta is added below)
-		time += maxf(ParticleSystem.clock - slept_at - delta, 0.0)
+		var missed := maxf(ParticleSystem.clock - slept_at - delta, 0.0)
+		time += missed
+		if aside:
+			step += missed
 		slept_at = -1.0
+	aside = false
 	if not sized and is_inside_tree():
 		sized = true
 		ParticleSystem.own_size(self)
@@ -322,6 +344,8 @@ func _process(delta: float) -> void:
 		set_process(false)
 		ParticleSystem.sleepers.append(self)
 		return  # unseen or far (as particle_system.gd waits): its copies are placed again once near
+	step = minf(step, LONGEST_STEP)
+	spread = 0.0
 	var first_size := _first(curves.get("particle_scale"), 1.0)
 	var over := closing or not infinite and duration > 0.0 and time >= duration
 	var system_alpha := _system("system_alpha", 1.0)
@@ -376,7 +400,7 @@ func _process(delta: float) -> void:
 		if not s.is_empty():
 			if moves or spins:
 				if delta > 0.0:
-					_step(s, u, r, minf(delta, 0.1), at, world)
+					_step(s, u, r, step, at, world)
 				at += s["moved"]
 			if float(s["launch"]) != 0.0:
 				stands = stands * Basis(Vector3.RIGHT, float(s["launch"]))
@@ -393,6 +417,7 @@ func _process(delta: float) -> void:
 			if size.x == 0.0 or size.y == 0.0 or size.z == 0.0:
 				size = Vector3.ONE * 1e-4
 			copy.basis = stands.scaled_local(size)
+			spread = maxf(spread, at.length() + float(radii[k]) * maxf(size.x, maxf(size.y, size.z)))
 			if middles[k] != Vector3.ZERO:
 				copy.position -= copy.basis * (middles[k] as Vector3)
 		# (the particle colour is not the actor's: an actor is drawn white with the particle's alpha only)
@@ -403,3 +428,9 @@ func _process(delta: float) -> void:
 		events.tell(self, EventsLib.MADE)
 		for k: int in born:
 			_tell_copy(k, EventsLib.BORN)
+	if delta > 0.0 and ParticleSystem.seen_from != null and is_inside_tree() and get_viewport() == ParticleSystem.seen_from \
+			and not is_queued_for_deletion() and ParticleSystem.out_of_view(global_position, spread * global_basis.get_scale().x + VIEW_MARGIN):
+		aside = true
+		slept_at = ParticleSystem.clock
+		set_process(false)
+		ParticleSystem.sleepers.append(self)

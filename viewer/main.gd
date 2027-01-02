@@ -25978,6 +25978,10 @@ func _sync_awake() -> void:
 
 
 func _sleep_or_wake(w: Dictionary, piece: Node3D, player: AnimationPlayer, hero_at: Vector3) -> void:
+	if w.get("asleep", false) and hero_at != Vector3.INF and _flat_distance(piece.position, hero_at) > SCENE_FAR \
+			and not (piece.has_meta("go_to") or piece.has_meta("follow") or piece.has_meta("fights") or piece.has_meta("acting") \
+			or piece.has_meta("hero_pet") or w.has("warn_due") or w.get("hunting", false)) and piece != vanity_pet:
+		return  # asleep beyond where any wakes, and sent nowhere: as most of a big world are
 	# one that sees farther wakes as far off as it sees, within the hero's active scenes; so does one on the screen
 	var wake := clampf(maxf(_sight_of(piece), anim_reach), WAKE_NEAR, SCENE_FAR - WAKE_SLACK)
 	var reach := wake if w.get("asleep", false) else maxf(SLEEP_FAR, wake + WAKE_SLACK)

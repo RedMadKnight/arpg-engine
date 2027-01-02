@@ -13,6 +13,7 @@ extends Node
 
 const ParticleSystem := preload("res://viewer/particle_system.gd")
 const REACH := 90.0
+const FAR_LOOK := 0.2   # seconds between the looks at one farther off
 const TICKS := 60.0
 const PATHS := ["color", "intensity", "ambient_color", "ambient_intensity", "inner_radius", "radius", "falloff",
 		"specular_color", "specular_intensity"]
@@ -31,6 +32,7 @@ class Entry:
 	var span := 1.0      # seconds
 	var lasts := true
 	var age := 0.0
+	var rest := 0.0      # seconds until one out of REACH is looked at again
 	var scale := 1.0     # of the energy
 	var least := 0.0
 	var most := INF
@@ -127,10 +129,15 @@ func _process(delta: float) -> void:
 		if not is_instance_valid(e.light):
 			gone = true
 			continue
+		e.rest -= delta
+		if e.rest > 0.0:
+			e.age += delta
+			continue
 		if not e.light.is_inside_tree():
 			continue
 		e.age += delta
 		if not (e.light is DirectionalLight3D) and e.light.global_position.distance_squared_to(ParticleSystem.centre) > REACH * REACH:
+			e.rest = FAR_LOOK
 			continue
 		_show(e)
 	if gone:

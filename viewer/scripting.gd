@@ -965,6 +965,7 @@ func leave_world() -> void:
 		told_late.clear()
 	actors.clear()
 	look_ids = []
+	lookers_known = false
 	_by_word = {}
 	_worded = 0
 	hears.clear()
@@ -1070,6 +1071,7 @@ func world_ready(entries: Array) -> void:
 		return not t.has("cut") and th.has_meta("of") and scenes.has(String(th.get_meta("of")[0])))
 	actors.clear()
 	look_ids = []
+	lookers_known = false
 	_by_word = {}
 	_worded = 0
 	by_group.clear()
@@ -1281,6 +1283,7 @@ func _group_ranges(by_group: Dictionary) -> void:
 		for mate: float in by_group[gh]:
 			if spawners.has(mate) and not String(actors[mate]["range"]).is_empty():
 				a["range"] = actors[mate]["range"]
+				_note_looker(id)
 				break
 
 
@@ -2844,16 +2847,35 @@ var look_hero := Vector3.INF
 var look_fight := false
 var look_ids: Array = []
 var look_next := 0
+## Those there is something to look for at: with scripts of their own or a quest range (_appear_of and _activate_of pass
+## over all others, most of a world), in the actors' order.
+var lookers := {}
+var lookers_known := false  # false: a world was just built, all its actors are to be gone through
+
+
+func _note_looker(id: float) -> void:
+	var a: Dictionary = actors[id]
+	if not (a.get("hosts", []) as Array).is_empty() or not String(a.get("range", "")).is_empty():
+		lookers[id] = true
+
+
+func _all_lookers() -> Array:
+	if not lookers_known:
+		lookers_known = true
+		lookers.clear()
+		for id: float in actors:
+			_note_looker(id)
+	return lookers.keys()
 
 
 func _look_at_some(delta: float) -> void:
 	if look_next >= look_ids.size():
-		look_ids = actors.keys()
+		look_ids = _all_lookers()
 		look_next = 0
 	var at := _position(PLAYER)
 	var fight: bool = main.call("boss_encounter_running")
 	if at.distance_to(look_hero) > LOOK_JUMP or fight and not look_fight:
-		look_ids = actors.keys()
+		look_ids = _all_lookers()
 		look_next = 0
 		delta = LOOK_PASS
 	look_hero = at
@@ -4530,6 +4552,7 @@ func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Arra
 		for ev: int in hears:
 			hears[ev] = (hears[ev] as Array).filter(kept)
 		watched.append_array(_places_of(_listens(nid)))
+	_note_looker(nid)
 	actors[nid]["marker"] = main.call("way_put_out", monster, piece.position, marker)
 	_way_ids.clear()
 	if _is_spawner(String(actors[nid]["name"])):
@@ -4592,6 +4615,7 @@ func let_go(piece: Node3D) -> void:
 		for list: Array in _of_handle.values():
 			list.erase(id)
 	actors.erase(id)
+	lookers.erase(id)
 
 
 func _join_group(id: float, gh: int) -> void:

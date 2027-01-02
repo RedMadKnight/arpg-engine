@@ -144,11 +144,11 @@ func _fights() -> void:
 
 ## A rare or a champion seen for the first time.
 func _sights(hero: Node3D) -> void:
-	for w: Dictionary in main.get("wanderers"):
+	for w: Dictionary in main.get("awake_wanderers"):  # (one asleep is far beyond SIGHT: main.gd _sleep_or_wake)
 		var p: Variant = w["piece"]
-		if not is_instance_valid(p) or (p as Node3D).has_meta("sighted") or not String(main.call("_rank", p)) in RANKS:
+		if not is_instance_valid(p) or (p as Node3D).position.distance_to(hero.position) > SIGHT or (p as Node3D).has_meta("sighted") or not String(main.call("_rank", p)) in RANKS:
 			continue
-		if (p as Node3D).get_meta("dead", false) or not (p as Node3D).visible or (p as Node3D).position.distance_to(hero.position) > SIGHT \
+		if (p as Node3D).get_meta("dead", false) or not (p as Node3D).visible \
 				or not bool(main.call("_foe", p)) or not bool(main.call("_in_sight", p)):
 			continue
 		(p as Node3D).set_meta("sighted", true)

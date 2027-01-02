@@ -453,6 +453,80 @@ func _burst() -> void:
 	check(copies == 2 and mid > 1.5 and mid < 2.5 and gone,
 			"a burst of actor particles: 2 copies, grown halfway (%.2f), gone after their life" % mid)
 	holder.queue_free()
+	# out of the camera's view they wait from one look to the next, and lose no time by it
+	var PS := preload("res://viewer/particle_system.gd")
+	var was := [PS.view, PS.seen_from, PS.sleepers, PS.clock, PS.sleeper_next, PS.centre]
+	PS.view = [Plane(Vector3.RIGHT, 100.0)]
+	PS.seen_from = root
+	PS.sleepers = []
+	PS.sleeper_next = 0
+	PS.centre = Vector3.ZERO
+	check(PS.out_of_view(Vector3(111, 0, 0), 10.0) and not PS.out_of_view(Vector3(109, 0, 0), 10.0), "out of view with all it reaches")
+	var drift: Node3D = AP.new()
+	drift.read({"particle_duration": curve.call([[0.0, 100.0, 100.0]]), "system_spawn_rate": curve.call([[0.0, 0.01, 0.01]]),
+			"motion_cartesian_vel": curve.call([[0.0, Vector3(1, 0, 0), Vector3(1, 0, 0)]])})
+	drift.add_child(Node3D.new())
+	root.add_child(drift)
+	drift.position = Vector3(50, 0, 0)
+	drift._process(0.1)
+	check(drift.is_processing() and PS.sleepers.is_empty(), "one in view runs each frame")
+	drift.position = Vector3(118, 0, 0)
+	PS.clock += 0.1
+	drift._process(0.1)
+	var waits: bool = drift.aside and not drift.is_processing() and PS.sleepers.size() == 1
+	var x := (drift.get_child(0) as Node3D).position.length()
+	PS.wake_waiting(0.2)
+	drift._process(0.05)
+	check(waits and is_equal_approx(drift.time, 0.4) and is_equal_approx((drift.get_child(0) as Node3D).position.length() - x, 0.2),
+			"one out of view waits, then makes up for it (%s, %.2f, %.2f)" % [waits, drift.time, (drift.get_child(0) as Node3D).position.length() - x])
+	drift.free()
+	PS.view = was[0]
+	PS.seen_from = was[1]
+	PS.sleepers = was[2]
+	PS.clock = was[3]
+	PS.sleeper_next = was[4]
+	PS.centre = was[5]
+	_heard_around()
+
+
+## The ambient spots (emitters.gd): some looked at each frame, a sound just put on weighed at once.
+func _heard_around() -> void:
+	var em: Node = preload("res://viewer/emitters.gd").new()
+	var ears := Ears.new()
+	em.audio = ears
+	em.main = ears
+	ears.walker = Node3D.new()
+	ears.add_child(ears.walker)
+	var on_it := Node3D.new()
+	root.add_child(on_it)
+	for i in 8:
+		var s: Node3D = em.add("a%d.ams" % i, on_it)
+		s.info = {"background": "b"}
+		s.known = true
+	em.round_heard = []
+	var near: Array = []
+	for _i in 4:
+		em._look_at_some(Vector3(5, 0, 0), em.LOOK_EVERY / 4.0)
+		near.append(em.near_last.size())
+	check(near == [0, 0, 0, 8] and em.heard_last.size() == 8, "the spots looked at some each frame, heard once all were (%s, %d)" % [near, em.heard_last.size()])
+	em.spots[3].free()
+	em.add_sound("hum.snd", on_it)
+	em._look_at_some(Vector3(5, 0, 0), 0.001)
+	check(em.heard_last.size() == 8 and em.heard_last[-1][1].file == "hum.snd", "a sound put on is heard at once, one gone no more (%d)" % em.heard_last.size())
+	em._look_at_some(Vector3(5, 0, 0), em.LOOK_EVERY * 2.0)
+	check(em.spots.size() == 8 and em.near_last.size() == 8, "and is off the list (%d)" % em.spots.size())
+	on_it.free()
+	em.free()
+	ears.free()
+
+
+class Ears extends Node:
+	var fetch := Callable()
+	var walker: Node3D = null
+	func sound_rules(_s: String) -> Dictionary:
+		return {"falloff_type": 0}
+	func background_pick(_s: String) -> Dictionary:
+		return {}
 
 
 ## An open world (dungeon.gd _run_open) on a made-up set: ground tiles (all exits, no edge tags),
@@ -2377,6 +2451,9 @@ func _step_over_checks() -> void:
 	for id: float in [2.0, 3.0, 4.0]:
 		s.actors[id] = {"piece": null, "marker": {"position": Vector3.ZERO, "tags": {}}, "hosts": ["Script\\Gate.scr"], "actor": "",
 				"name": "Gate", "range": "QuestRange\\R.qsr", "deleted": false}
+	s.actors[5.0] = {"piece": null, "marker": {}, "hosts": [], "actor": "", "name": "Reed", "range": "", "deleted": false}
+	s.lookers_known = false
+	check(s._all_lookers() == [1.0, 2.0, 3.0, 4.0], "only those with scripts or a quest range are looked at (%s)" % [s.lookers.keys()])
 	s.actors[1.0].merge({"appeared": true}, true)
 	var seen: Array = []
 	s.look_hero = s._position(s.PLAYER)

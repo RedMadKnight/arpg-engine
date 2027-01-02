@@ -42,7 +42,15 @@ var audio: Node = null
 var spots: Array[Spot] = []
 var players: Array[AudioStreamPlayer3D] = []
 var on := {}                # Spot instance id -> its player
-var look_wait := 0.0
+## The spots are looked at some each frame, all of them in LOOK_EVERY (a bog's thousand at once held every 15th
+## frame for over 10 ms); a sound an effect just put on is weighed at once against those of the last round.
+var look_next := -1         # the next to look at in this round, the last first; -1 a new round
+var round_heard: Array = []  # what this round heard so far [[loudness, spot, place, gain], ...]
+var round_near: Array = []
+var round_ranges := {}
+var heard_last: Array = []  # of the last whole round
+var near_last: Array = []   # its near spots
+var fresh: Array = []       # sounds put on since the last frame
 
 
 func _ready() -> void:
@@ -64,6 +72,9 @@ func clear() -> void:
 			s.queue_free()
 	spots.clear()
 	on.clear()
+	look_next = -1
+	for list: Array in [round_heard, round_near, heard_last, near_last, fresh]:
+		list.clear()
 	for p in players:
 		p.stop()
 
@@ -83,7 +94,7 @@ func add(file: String, parent: Node3D, at := Transform3D.IDENTITY, length := 0.0
 
 
 ## A spot of one looping sound (.snd), under `parent` until the spot is freed. Each effect has its own, so
-## that one's end does not end another's; of those alike on one actor one is heard (_look).
+## that one's end does not end another's; of those alike on one actor one is heard (_one_each).
 func add_sound(sound: String, parent: Node3D, at := Transform3D.IDENTITY) -> Spot:
 	if parent == null:
 		return null
@@ -95,7 +106,7 @@ func add_sound(sound: String, parent: Node3D, at := Transform3D.IDENTITY) -> Spo
 	s.transform = at
 	parent.add_child(s)
 	spots.append(s)
-	look_wait = 0.0
+	fresh.append(s)
 	return s
 
 
@@ -142,10 +153,7 @@ func _process(delta: float) -> void:
 			on.clear()
 		return
 	var hero: Vector3 = main.walker.global_position
-	look_wait -= delta
-	if look_wait <= 0.0:
-		look_wait = LOOK_EVERY
-		_look(hero)
+	_look_at_some(hero, delta)
 	for p in players:
 		if not p.playing:
 			continue
@@ -159,7 +167,7 @@ func _process(delta: float) -> void:
 			_go_along(instance_from_id(id), on[id], hero, delta)
 			if ((instance_from_id(id) as Spot).info).has("joint"):
 				_swing(instance_from_id(id), on[id], delta)
-	for s in spots:
+	for s: Variant in near_last:
 		if is_instance_valid(s) and s.near and s.known:
 			_tick(s, hero, delta)
 
@@ -251,49 +259,87 @@ static func _unseen(s: Spot) -> bool:
 	return on_it != null and on_it.has_meta("los_hidden") and on_it.is_visible_in_tree()
 
 
-func _look(hero: Vector3) -> void:
-	var ranges := {}
-	var heard: Array = []  # [gain, spot, place, rules]
-	for i in range(spots.size() - 1, -1, -1):
-		var s := spots[i]
-		if not is_instance_valid(s) or s.is_queued_for_deletion():
-			spots.remove_at(i)
-			continue
-		s.near = false
-		if not s.is_inside_tree() or not (s.is_visible_in_tree() or _unseen(s)):
-			continue
-		if s.event and s.get_parent().get_meta("dead", false):
-			continue  # what lies dead hums no more (ours)
-		var place := s.nearest(hero)
-		var d := place.distance_to(hero)
-		if d > FAR:
-			continue
-		if not s.quest_range.is_empty():
-			if not ranges.has(s.quest_range):
-				ranges[s.quest_range] = bool(main.call("_range_holds", s.quest_range))
-			if not ranges[s.quest_range]:
-				continue
-		if not s.known:
-			var fetch: Callable = audio.get("fetch")
-			if fetch.is_valid() and bool(fetch.call("ambient", s.file, Callable())):
-				continue  # being read
-			s.info = audio.call("scene_info", "ambient", s.file)
-			s.known = true
-			for k in 2:
-				s.waits[k] = AudioLib.random_period(s.info, k)
-			s.fixed_wait = AudioLib.fixed_first(s.info)
-		s.near = true
-		var background := String(s.info.get("background", ""))
-		if background.is_empty():
-			continue
-		var fetch_sound: Callable = audio.get("fetch")
-		if fetch_sound.is_valid() and bool(fetch_sound.call("sound", background, Callable())):
-			continue
-		var rules: Dictionary = audio.call("sound_rules", background)
-		var gain := AudioLib.falloff_gain(rules, d)
-		if gain > 0.001:
-			var held := 1.41 if on.has(s.get_instance_id()) else 1.0  # (3 dB: two of one sound do not take turns)
-			heard.append([gain * db_to_linear(float(rules.get("volume", 0.0))) * held, s, place, gain])
+func _look_at_some(hero: Vector3, delta: float) -> void:
+	if look_next < 0:
+		look_next = spots.size() - 1
+		round_heard = []
+		round_near = []
+		round_ranges = {}
+	look_next = mini(look_next, spots.size() - 1)
+	for _n in ceili(spots.size() * delta / LOOK_EVERY):
+		if look_next < 0:
+			break
+		var s: Variant = spots[look_next]
+		if not is_instance_valid(s) or (s as Spot).is_queued_for_deletion():
+			spots.remove_at(look_next)
+		else:
+			var row := _hear(s, hero, round_ranges)
+			if (s as Spot).near:
+				round_near.append(s)
+			if not row.is_empty():
+				round_heard.append(row)
+		look_next -= 1
+	var whole := look_next < 0
+	if whole:
+		heard_last = round_heard
+		near_last = round_near
+	if not fresh.is_empty():
+		for s: Variant in fresh:
+			if is_instance_valid(s) and not (s as Spot).is_queued_for_deletion() \
+					and not heard_last.any(func(h: Array) -> bool: return is_same(h[1], s)):
+				var row := _hear(s, hero, {})
+				if not row.is_empty():
+					heard_last.append(row)
+		fresh.clear()
+		whole = true
+	if whole:
+		heard_last = heard_last.filter(func(h: Array) -> bool:
+			return is_instance_valid(h[1]) and not (h[1] as Spot).is_queued_for_deletion() and (h[1] as Spot).is_inside_tree())
+		_play(heard_last.duplicate())
+
+
+## A spot looked at: whether it is near (Spot.near) and how it is heard, [loudness, spot, place, gain] ([] not at all).
+func _hear(s: Spot, hero: Vector3, ranges: Dictionary) -> Array:
+	s.near = false
+	if not s.is_inside_tree() or not (s.is_visible_in_tree() or _unseen(s)):
+		return []
+	if s.event and s.get_parent().get_meta("dead", false):
+		return []  # what lies dead hums no more (ours)
+	var place := s.nearest(hero)
+	var d := place.distance_to(hero)
+	if d > FAR:
+		return []
+	if not s.quest_range.is_empty():
+		if not ranges.has(s.quest_range):
+			ranges[s.quest_range] = bool(main.call("_range_holds", s.quest_range))
+		if not ranges[s.quest_range]:
+			return []
+	if not s.known:
+		var fetch: Callable = audio.get("fetch")
+		if fetch.is_valid() and bool(fetch.call("ambient", s.file, Callable())):
+			return []  # being read
+		s.info = audio.call("scene_info", "ambient", s.file)
+		s.known = true
+		for k in 2:
+			s.waits[k] = AudioLib.random_period(s.info, k)
+		s.fixed_wait = AudioLib.fixed_first(s.info)
+	s.near = true
+	var background := String(s.info.get("background", ""))
+	if background.is_empty():
+		return []
+	var fetch_sound: Callable = audio.get("fetch")
+	if fetch_sound.is_valid() and bool(fetch_sound.call("sound", background, Callable())):
+		return []
+	var rules: Dictionary = audio.call("sound_rules", background)
+	var gain := AudioLib.falloff_gain(rules, d)
+	if gain <= 0.001:
+		return []
+	var held := 1.41 if on.has(s.get_instance_id()) else 1.0  # (3 dB: two of one sound do not take turns)
+	return [gain * db_to_linear(float(rules.get("volume", 0.0))) * held, s, place, gain]
+
+
+## The loudest of those heard play.
+func _play(heard: Array) -> void:
 	heard.sort_custom(func(a: Array, b: Array) -> bool:
 		return a[0] > b[0] if a[0] != b[0] else on.has(a[1].get_instance_id()) and not on.has(b[1].get_instance_id()))
 	heard = _one_each(heard)

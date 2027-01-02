@@ -49,6 +49,7 @@ const TINT_SATURATION := 0.2              # a coloured alpha texture: its pixels
 static var live := true                   # set by the viewer: false while the camera is free (all wait)
 static var centre := Vector3.ZERO         # and where the world runs: systems farther than reach wait
 static var reach := NEAR
+static var view: Array = []                # its planes, facing out of it ([]: no camera)
 static var seen_from: Viewport = null     # the view whose camera look_from() gave: only its systems are passed by
 static var clock := 0.0                   # seconds of play (wake_waiting's)
 
@@ -618,6 +619,11 @@ static func _relative(node: Node3D, ancestor: Node3D) -> Transform3D:
 ## its last particles are gone.
 var stopping := false
 var foliage := false  # pushed by the hero: push_from kept at the camera's target (the hero)
+# How near the hero must be for it to be told where he is: past it none of its cards is pushed (a bog's 450 patches
+# told each frame took 2 ms). How far its cards reach counts, and PUSH_AHEAD for the frames until it is looked at again.
+const PUSH_RADIUS := 4.0   # particle.gdshader's push_radius
+const PUSH_AHEAD := 10.0
+var push_reach := INF
 
 
 ## What it was on is gone (a missile struck, an actor removed): the game lets its particle systems go
@@ -777,8 +783,17 @@ static func wake_waiting(delta := 0.0) -> void:
 ## times a second (D3Particles.skip), a town's 170 mostly out of view cost 2 ms a frame.
 static func look_from(camera: Camera3D) -> void:
 	seen_from = camera.get_viewport() if camera != null and camera.is_inside_tree() else null
+	view = camera.get_frustum() if seen_from != null else []
 	if ClassDB.class_exists(&"D3Particles"):
-		ClassDB.class_call_static(&"D3Particles", &"look", camera.get_frustum() if seen_from != null else [])
+		ClassDB.class_call_static(&"D3Particles", &"look", view)
+
+
+## Whether what reaches `far` round `at` is wholly out of that view.
+static func out_of_view(at: Vector3, far: float) -> bool:
+	for p: Plane in view:
+		if p.distance_to(at) > far:
+			return true
+	return false
 
 
 ## The box it is drawn within, from how far its cards reach (sim.extent): a system out of view is not drawn.
@@ -798,14 +813,14 @@ func _sleep() -> void:
 
 
 ## Whether a waiting system has something to do again: stopped, following, unplaced or, near and seen,
-## to run (one of the static kinds: only to sway away from the hero).
+## to run (one of the static kinds: only to sway away from the hero, once he is at it).
 func wanted() -> bool:
 	if not is_inside_tree():
 		return false  # what it stands on is taken out for now (visible all the same, by is_visible_in_tree)
 	if stopping or follow.is_valid() or fan_unplaced or lean_unplaced:
 		return true
 	if still:
-		return foliage and is_visible_in_tree()
+		return foliage and is_visible_in_tree() and global_position.distance_to(centre) <= push_reach
 	return live and is_visible_in_tree() and global_position.distance_to(centre) <= reach
 
 
@@ -902,12 +917,14 @@ func _process(delta: float) -> void:
 	if foliage and is_visible_in_tree() and get_child_count() > 0:
 		((get_child(0) as MultiMeshInstance3D).material_override as ShaderMaterial).set_shader_parameter(
 				"push_from", centre)
+		if push_reach == INF:
+			push_reach = PUSH_RADIUS + PUSH_AHEAD + float(sim.call("extent")) * global_basis.get_scale().x
 	if stopping and still:
 		queue_free()  # the static kinds go at once (PA10.6)
 		return
 	if still:  # made at start(), only swayed
 		if long_rays.is_empty() and not fan_unplaced and not lean_unplaced and not follow.is_valid() \
-				and not (foliage and is_visible_in_tree()):
+				and not (foliage and is_visible_in_tree() and global_position.distance_to(centre) <= push_reach):
 			_sleep()
 		return
 	if stopping and (bool(sim.call("finished")) or not is_visible_in_tree()

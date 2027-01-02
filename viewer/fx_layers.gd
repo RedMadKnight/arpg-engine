@@ -207,14 +207,14 @@ static func _by_steps(how: Dictionary, stages: PackedInt32Array, slots: Dictiona
 	m.set_shader_parameter("edge_power", EDGE_POWER)
 	m.set_shader_parameter("alpha_ref", float(how.get("ref", 0)) / 255.0)
 	m.set_shader_parameter("lift", lift)
-	m.shader = _drawn_so(modes, cull == CULL_BACK, how.has("depth"))
+	m.shader = _drawn_so(modes, cull == CULL_BACK, how.has("depth"), how.has("lit"))
 	m.set_meta("glow", true)
 	m.set_meta("fx_layers", true)
 	return m
 
 
-static func _drawn_so(modes: String, back := false, depth := false) -> Shader:
-	var key := modes + (" back" if back else "") + (" depth" if depth else "")
+static func _drawn_so(modes: String, back := false, depth := false, lit := false) -> Shader:
+	var key := modes + (" back" if back else "") + (" depth" if depth else "") + (" lit" if lit else "")
 	if not programs.has(key):
 		var variant := Shader.new()
 		variant.code = PROGRAM.code.replace("blend_mix;", modes + ";")
@@ -222,6 +222,9 @@ static func _drawn_so(modes: String, back := false, depth := false) -> Shader:
 			variant.code = variant.code.replace("cull_disabled,", "cull_back,")
 		if depth:
 			variant.code = variant.code.replace("depth_draw_never,", "depth_draw_always,")
+		if lit:
+			variant.code = variant.code.replace("unshaded, ", "").replace("fog_disabled, ", "").replace("shadows_disabled, ", "") \
+					.replace("void fragment() {", "void fragment() {\n\tROUGHNESS = 1.0;\n\tSPECULAR = 0.0;")
 		programs[key] = variant
 	return programs[key]
 
@@ -245,6 +248,8 @@ static func all_shaders() -> Array[Shader]:
 		out.append(_drawn_so(blend, true))
 		out.append(_drawn_so(blend, false, true))
 		out.append(_drawn_so(blend, true, true))
+	out.append(_drawn_so("blend_mix", false, false, true))
+	out.append(_drawn_so("blend_mix", true, false, true))
 	return out
 
 

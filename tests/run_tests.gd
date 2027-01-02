@@ -563,15 +563,25 @@ func _open_world() -> void:
 				tags[edge[d]] = 2
 		tiles.append({"exits": shapes[k][0], "tile_set": 100, "handle": 10 + k, "weight": 100, "tags": tags})
 	for x in [11, 7, 14, 13]:
-		tiles.append({"exits": x, "tile_set": 200, "handle": 100 + x, "weight": 100, "tags": {}})
-		tiles.append({"exits": x, "tile_set": 300, "handle": 200 + x, "weight": 100, "tags": {}})
-	var gen := {"tiles": tiles, "tags": {0xd0002: 120, 0xd0003: 120}, "commands": [
+		tiles.append({"exits": x, "tile_set": 200, "handle": 100 + x, "custom": 0, "weight": 100, "tags": {}})
+		tiles.append({"exits": x, "tile_set": 300, "handle": 200 + x, "custom": 0, "weight": 100, "tags": {}})
+	var commands := [
 		{"name": "Group", "kind": 9, "parent": -1, "tags": {0xd000f: 77}},
 		{"name": "Neck", "kind": 18, "parent": 0, "tags": {0xf8022: 2, 0xf8024: 2}},
 		{"name": "Fields A", "kind": 16, "parent": 1, "tags": {0xf8000: 6, 0xf9310: 0.6, 0xf9500: 0}},
 		{"name": "Fields B", "kind": 16, "parent": 1, "tags": {0xf8000: 5, 0xf9310: 0.6, 0xf9500: 1}},
 		{"name": "Perimeter", "kind": 15, "parent": 0, "tags": {0xf9130: 2}},
-		{"name": "Ways", "kind": 19, "parent": 4, "tags": {0xf8012: 200, 0xf8014: 300, 0xf9600: 0, 0xf9601: 1}}]}
+		{"name": "Ways", "kind": 19, "parent": 4, "tags": {0xf8012: 200, 0xf8014: 300, 0xf9600: 0, 0xf9601: 1}}]
+	var gen := {"tiles": tiles, "tags": {0xd0002: 120, 0xd0003: 120}, "commands": commands}
+	# ways of the weight 0 among others: none is laid, and no layout fails for them (the oasis rift's)
+	var light: Array = tiles.map(func(t: Dictionary) -> Dictionary:
+		return t.merged({"weight": 0}, true) if int(t["handle"]) in [111, 107, 211, 207] else t)
+	var light_ok := true
+	for s in range(1, 9):
+		var got := Dungeon.generate({"tiles": light, "tags": gen["tags"], "commands": commands}, s)
+		light_ok = light_ok and (got["failed"] as Array).is_empty() and not (got["placed"] as Array).any(func(e: Dictionary) -> bool:
+			return int(e.get("handle", 0)) in [111, 107, 211, 207])
+	check(light_ok, "a way in or out of the weight 0 is never laid while others weigh more")
 	var made := Dungeon.generate(gen, 11)
 	check((made["failed"] as Array).is_empty(), "an open world is laid with every command (failed %s)" % [made["failed"]])
 	var placed: Array = made["placed"]
@@ -2300,6 +2310,19 @@ func _near_target_checks() -> void:
 	main.current_hero = {"id": "x", "removed": true}
 	main._save_hero()
 	check(main.current_hero.size() == 2, "nor is one deleted ever again")
+	var clad := Node3D.new()
+	var part := MeshInstance3D.new()
+	part.mesh = BoxMesh.new()
+	part.set_surface_override_material(0, StandardMaterial3D.new())
+	clad.add_child(part)
+	var kept_mat: WeakRef = weakref(part.get_surface_override_material(0))
+	main._hold_materials(clad)
+	clad.free()
+	main._let_materials_go()
+	var at_first: bool = kept_mat.get_ref() != null
+	main.held_materials[0][0] = 0
+	main._let_materials_go()
+	check(at_first and kept_mat.get_ref() == null and main.held_materials.is_empty(), "a piece's materials go a few frames after it")
 	main.save_clock = 3.0
 	main._save_soon()
 	var soon: float = main.save_clock

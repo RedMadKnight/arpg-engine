@@ -871,9 +871,12 @@ func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i
 		return [Vector2i(999999, 0)]  # no such tiles here (a rift's piece: its ways are the rift level's)
 	var options: Array = []  # [score, {cell: tile}]
 	var rooms: Array = []    # the same, of rooms (_room_at)
+	var light: Array = []    # the same, of tiles that can never be picked as a scene (_weightless): the last resort
+	var some_weigh := not _set_weightless(tile_set)
 	for t: Dictionary in gen.get("tiles", []):
 		if int(t.get("tile_set", 0)) != tile_set or _used_up(t):
 			continue
+		var into := light if some_weigh and _weightless(t) else options
 		if int(t.get("custom", 0)) == 0 and _scene_size(t) != Vector2i.ONE:  # a scene of several cells: on open
 			for at: Vector2i in cells:  # ground, clear of the border
 				var over := {}
@@ -885,7 +888,7 @@ func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i
 								and (cells[m]["want"] as Dictionary).values().all(func(e: int) -> bool: return e == 0):
 							over[m] = t if m == at else {"void": true}
 				if over.size() == _scene_size(t).x * _scene_size(t).y:
-					options.append([at, over])
+					into.append([at, over])
 			continue
 		if int(t.get("custom", 0)) == 0:
 			for at: Vector2i in cells:
@@ -893,7 +896,7 @@ func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i
 				if taken.has(at) or label >= 0 and _label_near(at) != label:
 					continue
 				if int(t.get("exits", 0)) == int(c["links"]):
-					options.append([at, {at: t}])
+					into.append([at, {at: t}])
 			continue
 		var width := maxi((t.get("size", Vector2i.ONE) as Vector2i).x, 1)
 		var subs: Array = t.get("cells", [])
@@ -926,6 +929,8 @@ func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i
 					put[pos] = sc
 			if ok and near_label and not put.is_empty():
 				options.append([put.keys()[0], put])
+	if options.is_empty() and rooms.is_empty():
+		options = light  # (laid, it fails the attempt: another is made)
 	if required_scene > 0 and not cells.values().any(func(c: Dictionary) -> bool:
 			return int((c["tile"] as Dictionary).get("handle", -1)) == required_scene):
 		# an open bounty's scene before the set's others (the coast's tower among its plain clearings)
@@ -981,6 +986,20 @@ func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i
 		taken.append(pos)
 		(made[i] as Array).append(pos)
 	return (chosen[1] as Dictionary).keys()
+
+
+## Whether every tile of a set has the weight 0.
+func _set_weightless(tile_set: int) -> bool:
+	return not (gen.get("tiles", []) as Array).any(func(t: Dictionary) -> bool:
+		return int(t.get("tile_set", 0)) == tile_set and int(t.get("weight", 1)) > 0)
+
+
+## Whether a plain tile's whole type has the weight 0: none of it is ever picked as its scene (_pick_scene), so a cell
+## given one fails the layout (the oasis rift's ways in and out on two of its four corners). An open bounty's stays.
+func _weightless(t: Dictionary) -> bool:
+	if int(t.get("custom", 0)) != 0 or required_scene > 0 and int(t.get("handle", -1)) == required_scene:
+		return false
+	return int(t.get("weight", 1)) <= 0 and _same_type(t).all(func(one: Dictionary) -> bool: return int(one.get("weight", 1)) <= 0)
 
 
 ## Whether every tile of a plain tile's type is laid as often as its Max Frequency lets it.
@@ -2072,6 +2091,8 @@ func _place() -> Array:
 			if options.is_empty():  # no tile with exactly these exits: the fewest extra ones (walled by filler)
 				options = _superset(int(c["set"]), links)
 			tile = _pick_scene(options, at, uses)
+			if tile.is_empty() and c.has("dead_end") and links in [1, 2, 4, 8]:
+				continue  # a dead end without one is a gap, no failure (braki2 _opis_spoke_ends 5)
 			if tile.is_empty():  # every candidate of weight 0 or used up: the attempt fails (ours: the
 				failed.append("no scene for exits %d" % links)  # best attempt still gets one by weight)
 				tile = _pick(options)
@@ -2084,7 +2105,9 @@ func _place() -> Array:
 				required_placed = true  # laid for the open bounty (_substitute): it stays
 			elif not same.is_empty():
 				var again := _pick_scene(same, at, uses)
-				if again.is_empty():
+				if again.is_empty() and _set_weightless(int(tile.get("tile_set", 0))):
+					pass  # (a set of weight 0 alone that a command asks for: no layout could ever do; ours: it is laid)
+				elif again.is_empty():
 					failed.append("no scene for a fixed tile of exits %d" % int(tile.get("exits", 0)))
 				else:
 					tile = again

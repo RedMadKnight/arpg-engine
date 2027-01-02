@@ -4,7 +4,7 @@
 ## the body. A state's end fades by the appearance's own times. The textures and their tiling are the
 ## material's own (texture slots 26 to 38). `material_overlay` holds this and whatever lies over it (the hit
 ## flash, the pointer's glow, the hero's silhouette: `put`). Ours: the projection taken in the model's space.
-## Not done: zombified (Buff_Visual_Effect), sand, stoned and plague have no caller yet.
+## Not done: zombified (Buff_Visual_Effect 27: no power's script gives it); sand and stoned nothing in the game starts.
 ## Beside them the effects its actor names for a state (_effects): burning, poisoned, frozen, and its rank's own.
 extends Node
 
@@ -219,7 +219,7 @@ func _process(_delta: float) -> void:
 			if left <= 0.0:
 				_off(piece)
 			else:
-				_share(piece, left)
+				_share(piece, sqrt(left))  # slow at first, quick at the end
 	if now < next_look:
 		return
 	next_look = now + LOOK_EVERY

@@ -1,6 +1,6 @@
 // An effect's surface as its shader map's own steps say (viewer/actor_programs.gd, fx_layers.gd): up to six
 // textures multiplied and added in turn, each on its own coordinates, worked out on the stored (sRGB) values as the
-// game does; no light, no fog. The blend, the culling and the depth are replaced per material.
+// game does; no light, no fog (but for a program marked "lit"). The blend, the culling and the depth are replaced per material.
 shader_type spatial;
 render_mode unshaded, cull_disabled, depth_draw_never, fog_disabled, shadows_disabled, blend_mix;
 

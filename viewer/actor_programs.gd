@@ -571,8 +571,13 @@ const FX_VALUE := {
 	"spectralshield_additive_skin": 2,
 	"spectralshield_inverse_additive": 2,
 }
-## Maps of one or two pictures that the tables' making left out.
+## Maps of one or two pictures that the tables' making left out, and the forest coast's waters ("lit": their colour
+## takes the light of the place, and the fog).
 const PLAIN := {
+	"p4_forest_coast_largewater_a": {"c": [[1, 0, 1, 0], [1, 2, 1, 1]], "a": [[3, 0, 1, 0], [1, 0, 1, 0], [1, 1, 1, 0], [1, 2, 2, 1]],
+			"edge": 3, "flow": [[3], 0.5, [0, 1, 2]], "lit": true},
+	"p4_forest_coast_water_b": {"c": [[1, 0, 1, 0], [1, 2, 1, 1]], "a": [[3, 0, 1, 0], [1, 0, 1, 0], [1, 1, 1, 0], [1, 2, 2, 1]],
+			"edge": 3, "flow": [[3], 0.5, [0, 1, 2]], "lit": true, "ref": 50},
 	"actor_skeletonmage_death": {"c": [[1, 0, 1, 1]], "a": [[3, 0, 1, 0], [1, 0, 1, 0], [1, 1, 2, 1]]},
 	"scene_additive_glow": {"c": [[1, 0, 1, 1]], "a": [[3, 0, 1, 0], [1, 0, 1, 1]]},
 	"scene_overlay_glow": {"c": [[1, 0, 1, 1]], "a": [[3, 0, 1, 0], [1, 0, 1, 1]]},

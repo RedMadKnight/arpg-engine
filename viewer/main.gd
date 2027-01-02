@@ -625,6 +625,7 @@ func _bob_tick() -> void:
 
 
 func _process(_delta: float) -> void:
+	_let_materials_go()
 	_place_mic()
 	_rules_for_foes(_delta)
 	_bob_tick()
@@ -20757,6 +20758,27 @@ func _gone_follower() -> void:
 	follower_piece = null
 
 
+## A piece's own materials outlive it by a few frames: freed with it, Godot's renderer still asked for them once (its
+## error "material is null", at each guard of Westmarch turned into a skeleton).
+const HELD_FRAMES := 3
+var held_materials: Array = []  # [the frame they may go at, the materials]
+
+
+func _hold_materials(piece: Node3D) -> void:
+	var own := []
+	for mi: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
+		for s in mi.get_surface_override_material_count():
+			if mi.get_surface_override_material(s) != null:
+				own.append(mi.get_surface_override_material(s))
+	if not own.is_empty():
+		held_materials.append([Engine.get_process_frames() + HELD_FRAMES, own])
+
+
+func _let_materials_go() -> void:
+	while not held_materials.is_empty() and Engine.get_process_frames() >= int(held_materials[0][0]):
+		held_materials.pop_front()
+
+
 ## A put-out actor taken out of the world (a follower sent away, a pet dismissed): off the wanderers,
 ## the pickable actors, the animated ones, the bodies in the way, then freed.
 func _take_out_piece(piece: Node3D) -> void:
@@ -20772,6 +20794,7 @@ func _take_out_piece(piece: Node3D) -> void:
 		_leave_square(sq, piece)
 		body_square.erase(piece)
 	turn_targets.erase(piece)
+	_hold_materials(piece)
 	piece.queue_free()
 
 

@@ -404,11 +404,11 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 	# (name, actor, actor): which one it is sent to is not told apart, so each that listens for it hears it (ours)
 	h.set_value("EventSendToActor", func(a: Array) -> Array:
 		var who: Array = [Lua._arg(a, 1), Lua._arg(a, 2)].filter(func(id: Variant) -> bool: return id is float)
-		s.call("user_event", Lua.to_text(Lua._arg(a, 0)), who[0] if not who.is_empty() else -1.0, who)
+		s.call("user_event", Lua.to_text(Lua._arg(a, 0)), who[0] if not who.is_empty() else -1.0, who, s.call("sent_value", a, 3))
 		return [])
 	h.set_value("QActorEventSendToActor", func(a: Array) -> Array:  # (the queue's actor, name, actor)
 		var who: Array = [Lua._arg(a, 2), Lua._arg(a, 0)].filter(func(id: Variant) -> bool: return id is float)
-		s.call("user_event", Lua.to_text(Lua._arg(a, 1)), who[0] if not who.is_empty() else -1.0, who)
+		s.call("user_event", Lua.to_text(Lua._arg(a, 1)), who[0] if not who.is_empty() else -1.0, who, s.call("sent_value", a, 3))
 		return [])
 	h.set_value("WaitForUserEvent", func(a: Array) -> Variant:  # until EventSend sends it
 		return Lua.Suspend.new("event|" + Lua.to_text(Lua._arg(a, 0)).to_lower(), 3600.0))

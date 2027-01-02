@@ -4343,7 +4343,8 @@ func _hydra_actors() -> void:
 	_h("EventSend", func(a: Array) -> Array:  # (name, actor, value): the world's scripts and quests hear it
 		if main.scripting != null and _arg(a, 0) != null:  # (HulkOut_Cain_is_Hit: Maghda's blow at Cain)
 			var about: Variant = _script_id(_arg(a, 1))
-			main.scripting.call("user_event", Lua.to_text(_arg(a, 0)), float(about) if about != null else HERO if _num(a, 1, NO_ACTOR) == HERO else -1.0)
+			main.scripting.call("user_event", Lua.to_text(_arg(a, 0)), float(about) if about != null else HERO if _num(a, 1, NO_ACTOR) == HERO else -1.0,
+					[], float(int(_num(a, 2))))
 		return [])
 	_h("ActorGetAttribute", func(a: Array) -> Array: return [_attribute(_arg(a, 0), int(_num(a, 1, -1.0)), _arg(a, 2))])
 	_h("PowerActorHeal", func(a: Array) -> Array:

@@ -471,7 +471,7 @@ static func _player(s: Object, main: Node, put: Callable) -> void:
 			var by: Variant = _world_number(s, world, s.call("_arg", a, 1))
 			var to: Variant = _world_number(s, world, s.call("_arg", a, 2))
 			world.call("user_event", Lua.to_text(s.call("_arg", a, 0)), float(by) if by != null else -1.0,
-					[to] if to != null else [])
+					[to] if to != null else [], float(int(s.call("_num", a, 3))))
 		return [])
 	put.call("PowerGoldDropOnMonster", func(a: Array) -> Array:  # (attacker, target, gold)
 		var at: Vector3 = s.call("_pos", s.call("_arg", a, 1))

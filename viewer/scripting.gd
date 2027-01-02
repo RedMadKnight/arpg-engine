@@ -218,16 +218,23 @@ func entered_area(area: String) -> void:
 	callouts.tell(EV_ENTERED_AREA, [PLAYER, float(handle)], fits)
 
 
+## The number a script sends with a user event as its argument `i`: 0 by default.
+static func sent_value(a: Array, i: int) -> float:
+	var v: Variant = Lua._arg(a, i)
+	return float(int(v)) if v is float or v is int else 0.0
+
+
 ## A user event (27: EventSend, the town portal's StoneOfRecallUsed): every script and scene whose message
 ## names it (its first filter) and takes the one it is sent about (its second: any, itself, the hero, an
 ## actor's kind...), then the quests waiting for it (braki2 _opis_quest_step_progress 4: a step it opens is
 ## told after them; the Armorer's scene keeps the scabbard it is about, then frees it on the step). The
 ## threads already in WaitForUserEvent for it go on at the next update; one that begins to wait in a handler
 ## of it waits for the next. `only`: the actors that alone hear it (EventSendToActor; no quest does), [] all.
-func user_event(name: String, about := -1.0, only: Array = []) -> void:
+## `value`: the sender's number, the handlers' last (how many foes one corpse lance hit: a set dungeon's goal).
+func user_event(name: String, about := -1.0, only: Array = [], value := 0.0) -> void:
 	_note("event " + name)
 	_release("event|" + name.to_lower())
-	tell(EV_USER, [name, about], Callable(), only)
+	tell(EV_USER, [name, about, value], Callable(), only)
 	if only.is_empty():
 		quests.happened("event", name)
 
@@ -4799,7 +4806,7 @@ func _build_hydra() -> void:
 		# (name, actor): all who listen for it hear it, about that actor (Blacksmith_Wife: TRANSFORM about
 		# each villager, who turns into a zombie; Tristram's west gate, opened by its marker's script)
 		var target: Variant = Lua._arg(a, 1)
-		user_event(Lua.to_text(Lua._arg(a, 0)), float(target) if target is float else -1.0)
+		user_event(Lua.to_text(Lua._arg(a, 0)), float(target) if target is float else -1.0, [], sent_value(a, 2))
 		return [])
 	h.set_value("GameFlagSet", func(a: Array) -> Array:
 		var name := Lua.to_text(Lua._arg(a, 0))
@@ -5032,7 +5039,7 @@ func _build_hydra() -> void:
 		return [])
 	h.set_value("QActorEventSend", func(a: Array) -> Array:  # (actor, event): the event, about that actor
 		var target: Variant = Lua._arg(a, 0)
-		user_event(Lua.to_text(Lua._arg(a, 1)), float(target) if target is float else -1.0)
+		user_event(Lua.to_text(Lua._arg(a, 1)), float(target) if target is float else -1.0, [], sent_value(a, 2))
 		return [])
 	h.set_value("ActorSetAIBehavior", func(a: Array) -> Array:  # escort-follow: it follows the hero
 		var id: Variant = Lua._arg(a, 0)

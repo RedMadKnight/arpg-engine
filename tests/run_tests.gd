@@ -3157,7 +3157,9 @@ func _event_order_checks() -> void:
 	of_quests.reload()
 	var of_scripts := GDScript.new()
 	of_scripts.source_code = "\n".join(["extends \"res://viewer/scripting.gd\"",
-			"func tell(_e: int, _p: Array, _also := Callable(), _only: Array = []) -> void:",
+			"var sent := []",
+			"func tell(_e: int, p: Array, _also := Callable(), _only: Array = []) -> void:",
+			"	sent = p",
 			"	quests.get(\"told\").append(\"scripts\")",
 			"	threads.append({\"wait\": \"event|x\", \"until\": 5})"]) + "\n"
 	of_scripts.reload()
@@ -3167,7 +3169,8 @@ func _event_order_checks() -> void:
 	s.user_event("X")
 	check(s.quests.told == ["scripts", "quests eventX"], "an event is told to the scripts, then to the quests (%s)" % [s.quests.told])
 	check(int(s.threads[0]["until"]) == 0 and int(s.threads[1]["until"]) == 5, "who waited for it goes on, who begins to wait does not")
-	s.user_event("X", 1.0, [1.0])
+	s.user_event("X", 1.0, [1.0], 3.0)
+	check(s.sent == ["X", 1.0, 3.0], "a user event brings its sender's number to the handlers (%s)" % [s.sent])
 	check(s.quests.told.back() == "scripts", "an event sent to one actor is not told to the quests")
 	s.free()
 

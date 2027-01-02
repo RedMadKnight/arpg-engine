@@ -5287,12 +5287,7 @@ func _reset_bar(g: Object) -> void:
 
 
 func _show_slots(g: Object) -> void:
-	for i in 4:
-		hud.set_key(i + 1, OS.get_keycode_string(key_of("skill%d" % (i + 1))))
-	hud.set_key(hud.POTION_SLOT, OS.get_keycode_string(key_of("potion")))
-	for i in skill_slots.size():  # the pad's glyphs in place of the keys while it is used (braki2 195)
-		hud.call("set_key_glyph", i, pad_slot_button(i) if pad_prompts else "", pad_kind_now)
-	hud.call("set_key_glyph", hud.POTION_SLOT, "r1" if pad_prompts else "", pad_kind_now)
+	_show_slot_keys()
 	_show_potion()
 	for i in skill_slots.size():
 		var power: String = skill_slots[i]
@@ -5301,6 +5296,17 @@ func _show_slots(g: Object) -> void:
 		if not power.is_empty() and g != null:  # its icons pointed at, pressed and not to be used
 			hud.set_slot_looks(i, SkillsLib.ICON_LOOKS.map(func(tag: int) -> Texture2D:
 				return SkillsLib.icon(g, power, func(n: String) -> Texture2D: return _cached_texture(g, n), tag)))
+
+
+## The keys on the bar, or the pad's buttons while it is used (by themselves as the two change: the icons, read
+## anew, held that frame for 60 ms).
+func _show_slot_keys() -> void:
+	for i in 4:
+		hud.set_key(i + 1, OS.get_keycode_string(key_of("skill%d" % (i + 1))))
+	hud.set_key(hud.POTION_SLOT, OS.get_keycode_string(key_of("potion")))
+	for i in skill_slots.size():  # the pad's glyphs in place of the keys while it is used (braki2 195)
+		hud.call("set_key_glyph", i, pad_slot_button(i) if pad_prompts else "", pad_kind_now)
+	hud.call("set_key_glyph", hud.POTION_SLOT, "r1" if pad_prompts else "", pad_kind_now)
 
 
 ## Whether the hero can pay for `power` now (its icon is the inactive one when not).
@@ -20728,8 +20734,8 @@ func _take_out_piece(piece: Node3D) -> void:
 		scripting.call("let_go", piece)
 	_take_row(piece)
 	_actor_gone(piece)
-	for p: AnimationPlayer in world_players.duplicate():  # its animations, its sounds' players
-		if p.get_parent() == piece:
+	for p: Node in piece.get_children():  # its animations, its sounds' players
+		if p is AnimationPlayer:
 			world_players.erase(p)
 	var sq: Variant = body_square.get(piece)  # no longer in anyone's way
 	if sq != null:
@@ -25607,6 +25613,7 @@ const WAKE_NEAR := 110.0  # and within which it wakes again (at least: _sleep_or
 const WAKE_SLACK := 10.0  # between the two for one that sees farther
 const SCENE_FAR := 160.0  # ours: beyond it a place is out of the hero's active scenes (the game: twice the
                           # camera's view, plus 50; 317), its hunters forget, its bodies go
+const SCENE_BUDGET := 3000  # microseconds of bodies taken away in a frame (ours)
 const SCENE_CHECK := 2.0  # seconds between the looks (the game's 120 ticks)
 const SCRIPT_HUNT_FAR := 400.0  # ours: a script's hunter (ActorSetEnemyTarget) keeps its hunt within this
 # How long an item lies on the ground (317.6: the game's 18000 / 36000 / 144000 ticks by quality: normal,
@@ -25622,6 +25629,7 @@ func _step_scenes(delta: float) -> void:
 	if scene_checked < SCENE_CHECK or walker == null or not is_instance_valid(walker):
 		return
 	scene_checked = 0.0
+	var began := Time.get_ticks_usec()
 	var at := walker.position
 	var now := _now()
 	for piece: Variant in drops.duplicate():  # items left on the ground too long go (317.6)
@@ -25633,6 +25641,9 @@ func _step_scenes(delta: float) -> void:
 		elif _flat_distance((c as Node3D).position, at) > SCENE_FAR:
 			kept_corpses.erase(c)
 			_fade_corpse(c, 0.0)
+			if Time.get_ticks_usec() - began > SCENE_BUDGET:
+				scene_checked = SCENE_CHECK  # (many, as after a jump: the rest from the next frame on)
+				return
 ## --- AI broadcasts (braki2 354): an actor (or the marker that placed it, which wins) with up to eight
 ## triples of an AI state (0x3C000 + 0x100 i; marker 0x83000 + 0x100 i), a radius (0x3C040, 0x83040)
 ## and a condition (0x3C080, 0x83080) merges each state, every BROADCAST_EVERY, onto every live monster
@@ -32372,7 +32383,7 @@ func _pad_prompts_step() -> void:
 	pad_prompts = on
 	var g := _native_game()
 	if hud != null and g != null and not current_hero.is_empty():
-		_show_slots(g)
+		_show_slot_keys()
 	if journal != null:
 		var names := HudScript.pad_glyph_set(pad_kind_now) if on else {"r1": OS.get_keycode_string(key_of("potion"))}
 		journal.set("icon_keys", names)

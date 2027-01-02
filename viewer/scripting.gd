@@ -964,6 +964,7 @@ func leave_world() -> void:
 		world_here = ""
 		told_late.clear()
 	actors.clear()
+	look_ids = []
 	_by_word = {}
 	_worded = 0
 	hears.clear()
@@ -1068,6 +1069,7 @@ func world_ready(entries: Array) -> void:
 		var th: Lua.LuaThread = t["thread"]
 		return not t.has("cut") and th.has_meta("of") and scenes.has(String(th.get_meta("of")[0])))
 	actors.clear()
+	look_ids = []
 	_by_word = {}
 	_worded = 0
 	by_group.clear()
@@ -1358,10 +1360,18 @@ var appearing := -1.0  # the actor whose Spawned scripts run now
 
 
 func _appear(tell_arrival := true) -> void:
+	_appear_of(actors.keys())
+	if tell_arrival:
+		_tell_begun()
+
+
+func _appear_of(ids: Array) -> void:
 	var fight: bool = main.call("boss_encounter_running")
 	var hero_at := _position(PLAYER)
-	for id: float in actors.keys():
-		var a: Dictionary = actors[id]
+	for id: float in ids:
+		var a: Dictionary = actors.get(id, {})
+		if a.is_empty():
+			continue
 		if (a["hosts"] as Array).is_empty() and not a.get("appeared", false):
 			continue
 		var on := _active(id)
@@ -1371,7 +1381,10 @@ func _appear(tell_arrival := true) -> void:
 				and (not String(a["range"]).is_empty() or (fight or _position(id).distance_to(hero_at) <= APPEAR_REACH)
 				and _scene_of_mode(id)):
 			_spawned_here(id)
-	if tell_arrival and not begun_here.is_empty():
+
+
+func _tell_begun() -> void:
+	if not begun_here.is_empty():
 		var begun := begun_here
 		begun_here = []
 		for cn: String in begun:
@@ -2575,8 +2588,12 @@ var _changing := 0  # quest changes being told, one within another
 
 
 func _activate(all: bool) -> void:
+	_activate_of(actors.keys(), all)
+
+
+func _activate_of(ids: Array, all: bool) -> void:
 	var hero_at := _position(PLAYER)
-	for id: float in actors.keys():
+	for id: float in ids:
 		var a: Dictionary = actors.get(id, {})
 		if a.is_empty() or not all and String(a["range"]).is_empty():
 			continue
@@ -2818,6 +2835,25 @@ func warp_done() -> void:
 
 ## The spawners are looked at SPAWN_LOOK_MS apart, not every frame (ours).
 const SPAWN_LOOK_MS := 100
+## Everyone in the world is looked at (who appears or is activated as the hero comes near: _appear, _activate)
+## once in LOOK_PASS seconds, some each frame (ours): the bog's 7300 at once held every sixth frame for 12 ms.
+const LOOK_PASS := 0.2
+var look_ids: Array = []
+var look_next := 0
+
+
+func _look_at_some(delta: float) -> void:
+	if look_next >= look_ids.size():
+		look_ids = actors.keys()
+		look_next = 0
+	var some := look_ids.slice(look_next, look_next + maxi(ceili(look_ids.size() * delta / LOOK_PASS), 1))
+	look_next += some.size()
+	_appear_of(some)
+	_activate_of(some, false)
+	if look_next >= look_ids.size():  # all of them seen
+		_tell_begun()
+
+
 var spawn_look_at := 0
 
 
@@ -2991,10 +3027,9 @@ func _process(_delta: float) -> void:
 			_note("entered " + String(tg[1]))
 			trigger_goals.erase(tg)
 			quests.happened("trigger", String(tg[1]))
+	_look_at_some(_delta)
 	if now >= spawn_look_at:  # (every frame it took ~3 ms in a town; its waits are seconds)
 		spawn_look_at = now + SPAWN_LOOK_MS
-		_appear()
-		_activate(false)
 		_spawn_ready()
 
 

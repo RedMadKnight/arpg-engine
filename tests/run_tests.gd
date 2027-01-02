@@ -2007,6 +2007,9 @@ class AnyRange:
 
 
 class WorldsApart extends Node3D:
+	func boss_encounter_running() -> bool:
+		return false
+
 	var walker := Node3D.new()
 
 	func spawn_monster(_actor: String, _at: Vector3, _alive: bool) -> Node3D:
@@ -2177,6 +2180,12 @@ func _near_target_checks() -> void:
 	main._brain_to_idle(lost, 1.0)
 	check(int(lost["brain_slot"]) == 0, "one that lost the hero out of view looks as an idle one again")
 	lost = {"brain_slots": ["a", "b", "c", "d", "", "", "", "e"], "brain_slot": 7, "seen_at": 0.0}
+	main._leave_square(Vector2i(3, 3), hero)  # no one there
+	main.bodies = {Vector2i(1, 1): [hero, near], Vector2i(2, 2): [near]}
+	main._leave_square(Vector2i(1, 1), hero)
+	main._leave_square(Vector2i(2, 2), near)
+	check(main.bodies == {Vector2i(1, 1): [near]}, "a square is forgotten once the last one leaves it")
+	main.bodies = {}
 	main._brain_to_idle(lost, 1.0)
 	check(int(lost["brain_slot"]) == 7, "one in its setup state is not taken out of it by losing the hero")
 	root.remove_child(space)
@@ -2361,6 +2370,22 @@ func _step_over_checks() -> void:
 	at.done = true
 	s._activate(false)
 	check(ran == ["Any", "Any"], "and again when it begins anew (%s)" % [ran])
+	# looked at some each frame, everyone once a pass, each told that it is there before it is active
+	ran.clear()
+	s.vms["Script\\Gate.scr"]["messages"] = [
+		{"event": 7, "handler": "Any", "filters": []}, {"event": 4, "handler": "Named", "filters": []}]
+	for id: float in [2.0, 3.0, 4.0]:
+		s.actors[id] = {"piece": null, "marker": {"position": Vector3.ZERO, "tags": {}}, "hosts": ["Script\\Gate.scr"], "actor": "",
+				"name": "Gate", "range": "QuestRange\\R.qsr", "deleted": false}
+	s.actors[1.0].merge({"appeared": true}, true)
+	var seen: Array = []
+	for _frame in 4:
+		s._look_at_some(s.LOOK_PASS / 4.0)
+		seen.append(ran.size())
+	check(ran == ["Named", "Any", "Named", "Any", "Named", "Any"] and seen == [0, 2, 4, 6],
+			"the world's actors looked at a few a frame (%s %s)" % [ran, seen])
+	s._look_at_some(s.LOOK_PASS * 5.0)
+	check(ran.size() == 6, "and told once (%s)" % [ran])
 	there.walker.free()
 	there.free()
 	s.free()

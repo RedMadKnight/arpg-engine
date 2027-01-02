@@ -10521,7 +10521,7 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 func _remove_walker() -> void:
 	var old: Variant = body_square.get(walker)
 	if old != null:
-		bodies[old].erase(walker)
+		_leave_square(old, walker)
 		body_square.erase(walker)
 	world_players.erase(walker_player)
 	walker.get_parent().remove_child(walker)  # its name is free for the next one at once
@@ -12946,7 +12946,7 @@ func _die(g: Object, piece: Node3D) -> void:
 			break
 	var sq: Variant = body_square.get(piece)
 	if sq != null:
-		bodies[sq].erase(piece)
+		_leave_square(sq, piece)
 		body_square.erase(piece)
 	_actor_gone(piece)  # no longer pointed at, picked or hit
 	piece.set_meta("posed", false)
@@ -20735,7 +20735,7 @@ func _take_out_piece(piece: Node3D) -> void:
 			world_players.erase(p)
 	var sq: Variant = body_square.get(piece)  # no longer in anyone's way
 	if sq != null:
-		bodies[sq].erase(piece)
+		_leave_square(sq, piece)
 		body_square.erase(piece)
 	turn_targets.erase(piece)
 	piece.queue_free()
@@ -21219,7 +21219,7 @@ func _dismiss_hero_pet(e: Dictionary, dies := false) -> void:
 	_actor_gone(piece)
 	var sq: Variant = body_square.get(piece)
 	if sq != null:
-		bodies[sq].erase(piece)
+		_leave_square(sq, piece)
 		body_square.erase(piece)
 	var fall := _act_once(g, piece, int(_death_pair(g, piece, {})[0]), true, DEATH_FALL, false)
 	if fall <= 0.0:
@@ -21246,7 +21246,7 @@ func _fade_out_piece(piece: Node3D, deleted := false) -> void:
 	_actor_gone(piece)
 	var sq: Variant = body_square.get(piece)
 	if sq != null:
-		bodies[sq].erase(piece)
+		_leave_square(sq, piece)
 		body_square.erase(piece)
 	if not had:
 		_take_out_piece(piece)
@@ -28573,7 +28573,7 @@ func _follower_falls() -> void:
 	_actor_gone(piece)
 	var sq: Variant = body_square.get(piece)
 	if sq != null:
-		bodies[sq].erase(piece)
+		_leave_square(sq, piece)
 		body_square.erase(piece)
 	var g := _native_game()
 	var fall := _act_once(g, piece, int(_death_pair(g, piece, {})[0]), true, DEATH_FALL, false) if g != null else 0.0
@@ -30314,6 +30314,14 @@ func _notices_hero(piece: Node3D) -> bool:
 	return Vector2(d.x, d.y).length() < NOTICE_REACH and absf(d.z) < 8.0
 
 
+## `body` is off square `sq`; a square no one is on is forgotten (crossed once they stayed: 36000 in the bog).
+func _leave_square(sq: Vector2i, body: Node3D) -> void:
+	var there: Array = bodies.get(sq, [])
+	there.erase(body)
+	if there.is_empty():
+		bodies.erase(sq)
+
+
 ## Puts `body` in the square of its position (characters only: props and the ground do not move).
 func _move_body(body: Node3D) -> void:
 	var sq := Vector2i(floori(body.position.x / 2.5), floori(body.position.y / 2.5))
@@ -30321,7 +30329,7 @@ func _move_body(body: Node3D) -> void:
 	if old == sq:
 		return
 	if old != null:
-		bodies[old].erase(body)
+		_leave_square(old, body)
 	if not bodies.has(sq):
 		bodies[sq] = []
 	bodies[sq].append(body)
@@ -30545,7 +30553,7 @@ func _critter_dies(g: Object, piece: Node3D) -> void:
 			wanderers.erase(w)
 	var sq: Variant = body_square.get(piece)
 	if sq != null:
-		bodies[sq].erase(piece)
+		_leave_square(sq, piece)
 		body_square.erase(piece)
 	_actor_gone(piece)
 	_change_look(piece, MESSAGE_DEAD)

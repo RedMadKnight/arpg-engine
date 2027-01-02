@@ -672,9 +672,12 @@ var companions_known := false            # this world's companions are in place 
 ## Who follows the hero now: [{"marker": its marker (text, for the save), "vars": what scripts kept on it,
 ## "list": the conversation list a script gave it, "global": comes on every warp, "near": near enough to come through a portal, "left": a global follower
 ## who stays behind (Leah before the temple): the scripts of the next world still find it by its name}].
-func companions() -> Array:
+## Only those of `ids` (looked_over), when given.
+func companions(ids: Variant = null) -> Array:
 	var out := []
-	for id: float in actors:
+	for id: float in (ids if ids is Array else actors):
+		if not actors.has(id) or not _could_follow(actors[id]):  # (first: of thousands a few are left)
+			continue
 		var a: Dictionary = actors[id]
 		if a.get("away", false) and not a["deleted"]:
 			out.append({"marker": var_to_str(a["marker"]), "vars": var_to_str(a.get("vars", {})), "global": true,
@@ -683,16 +686,14 @@ func companions() -> Array:
 		if not is_instance_valid(a["piece"]) or a["deleted"] or not a["alive"] or a.get("hidden", false):
 			continue
 		var piece: Node3D = a["piece"]
-		if not piece.get_meta("creature", false) or piece.get_meta("dead", false) \
-				or bool(main.call("_foe", piece)) or piece.has_meta("hero_pet") or piece == main.follower_piece:
+		var follows := bool(piece.get_meta("follow", false))
+		var everywhere := _global_follower(String(a["actor"]))
+		if piece.get_meta("dead", false) or bool(main.call("_foe", piece)) or piece.has_meta("hero_pet") or piece == main.follower_piece:
 			continue
 		var m: Dictionary = (a["marker"] as Dictionary).duplicate()
 		m["actor"] = a["actor"]
 		m["quest_range"] = a["range"]
-		var tags: Dictionary = (g.call("actor_info", String(a["actor"])) as Dictionary).get("tags", {})
-		var follows := bool(piece.get_meta("follow", false))
-		var everywhere := int(tags.get(TAG_GLOBAL_FOLLOWER, 0)) != 0
-		if not follows and (not everywhere or not _there(id) or _own_hash(m) == 0):
+		if not follows and (not _there(id) or _own_hash(m) == 0):
 			continue
 		out.append({"marker": var_to_str(m), "vars": var_to_str(a.get("vars", {})),
 				"list": String(conversation_lists.get(id, "")), "global": everywhere, "left": not follows, "id": id, "run": this_run,
@@ -700,6 +701,52 @@ func companions() -> Array:
 				"near": is_instance_valid(main.walker) and main.walker.position.distance_to(piece.position) <= ESCORT_WARP_RANGE,
 				"scene": String(a.get("scene", "")) if everywhere else _scene_of(id)})
 	return out
+
+
+# Before a save made now and then, the world's actors (thousands, most of them things) are gone through some each
+# frame for those who could follow the hero; a save for a reason goes through all of them itself.
+var over_ids: Array = []
+var over_next := -1  # -1: not begun
+var over_kept: Array = []
+
+
+func look_over(share: float) -> void:
+	if over_next < 0:
+		over_ids = actors.keys()
+		over_kept = []
+		over_next = 0
+	for id: float in over_ids.slice(over_next, over_next + maxi(ceili(over_ids.size() * share), 1)):
+		over_next += 1
+		if actors.has(id) and _could_follow(actors[id]):
+			over_kept.append(id)
+
+
+## Whether it is a follower left behind, or a creature that follows the hero or is of a kind that does.
+func _could_follow(a: Dictionary) -> bool:
+	if a.get("away", false):
+		return true
+	var piece: Variant = a["piece"]
+	return is_instance_valid(piece) and piece.get_meta("creature", false) \
+			and (piece.get_meta("follow", false) or _global_follower(String(a["actor"])))
+
+
+## Those found, once; null when not all were looked at.
+func looked_over() -> Variant:
+	var found: Variant = over_kept if over_next >= 0 and over_next >= over_ids.size() else null
+	over_next = -1
+	over_ids = []
+	return found
+
+
+var global_followers := {}  # actor -> bool (read once: of a thousand beasts at every save it took 50 ms)
+
+
+## Whether an actor follows the hero to every world (its record's tag).
+func _global_follower(actor: String) -> bool:
+	if not global_followers.has(actor):
+		var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {})
+		global_followers[actor] = int(tags.get(TAG_GLOBAL_FOLLOWER, 0)) != 0
+	return global_followers[actor]
 
 
 ## The scene of an event under way in this world that keeps something on this one of its people (a variable
@@ -966,6 +1013,7 @@ func leave_world() -> void:
 	actors.clear()
 	look_ids = []
 	lookers_known = false
+	over_next = -1
 	_by_word = {}
 	_worded = 0
 	hears.clear()
@@ -1072,6 +1120,7 @@ func world_ready(entries: Array) -> void:
 	actors.clear()
 	look_ids = []
 	lookers_known = false
+	over_next = -1
 	_by_word = {}
 	_worded = 0
 	by_group.clear()

@@ -700,7 +700,9 @@ func _process(_delta: float) -> void:
 		save_clock += _delta
 		if save_clock >= SAVE_EVERY:
 			save_clock = 0.0
-			_save_hero()
+			_save_hero(true)
+		elif save_clock >= SAVE_EVERY - SAVE_LOOK and scripting != null:
+			scripting.call("look_over", _delta * 1.5 / SAVE_LOOK)
 	_pad_poll(_delta)
 	_pad_step(_delta)
 	_hover()
@@ -4540,6 +4542,7 @@ const FIRST_START_MARKER := "Start_Location_Team_0"
 var first_start := {}
 const START_MARKER := "Start_Location_0"   # a world's start locations (gizmo Portal Destination)
 const TOWN_WAYPOINT := "Waypoint_Town"
+const SAVE_LOOK := 1.0                     # of them, over which who follows the hero is looked for (ours)
 const SAVE_EVERY := 20.0                   # seconds between saves of the hero being played
 var current_hero := {}                     # the hero being played (heroes.gd), empty in the viewer
 var start_points: Array = []               # the world's start location markers
@@ -19868,7 +19871,7 @@ func _frame_preview(piece: Node3D) -> void:
 
 
 ## Writes the hero being played (nothing in the viewer).
-func _save_hero() -> void:
+func _save_hero(now_and_then := false) -> void:
 	if current_hero.is_empty():
 		return
 	current_hero["actor"] = player_choice
@@ -19911,7 +19914,7 @@ func _save_hero() -> void:
 	current_hero["attributes"] = spent_points.duplicate()
 	current_hero["follower"] = follower_kind
 	if scripting != null and bool(scripting.get("companions_known")):
-		current_hero["companions"] = scripting.call("companions")  # who follows the hero by a script
+		current_hero["companions"] = scripting.call("companions", scripting.call("looked_over") if now_and_then else null)  # who follows the hero by a script
 		current_hero["scenes_away"] = scripting.call("scenes_away")  # and the scenes of other worlds
 	var kept_gear := {}  # each follower's gear, as a worn item is kept (our side data)
 	for kind: String in follower_gear:

@@ -2091,6 +2091,11 @@ class AnyRange:
 		return []
 
 
+class NoEvents extends AnyRange:
+	func events_in(_world: String) -> Array:
+		return []
+
+
 class WorldsApart extends Node3D:
 	func boss_encounter_running() -> bool:
 		return false
@@ -2100,8 +2105,19 @@ class WorldsApart extends Node3D:
 	func spawn_monster(_actor: String, _at: Vector3, _alive: bool) -> Node3D:
 		return Node3D.new()
 
-	func actor_info(_actor: String) -> Dictionary:
-		return {}
+	var read: Array[String] = []
+
+	func actor_info(actor: String) -> Dictionary:
+		read.append(actor)
+		return {"tags": {0x10c10: 1}} if actor == "Leah" else {}
+
+	func _foe(piece: Node3D) -> bool:
+		return piece.has_meta("foe")
+
+	func hired(_actor: String) -> bool:
+		return false
+
+	var follower_piece: Node3D = null
 
 	func has(_path: String) -> bool:
 		return false
@@ -2419,6 +2435,35 @@ func _escort_checks() -> void:
 	for c: Array in come:
 		c[0]["piece"].free()
 	entries[0]["piece"].free()
+	# who follows the hero: a follower to every world with a place of her own, one told to follow; no beast, whose
+	# kind is read once
+	s.actors = {}
+	m.read.clear()
+	for who: Array in [[1.0, "Leah", 5], [2.0, "Hen", 6], [3.0, "Hen", 7], [4.0, "Guard", 0], [5.0, "Leah", 0]]:
+		var body := Node3D.new()
+		body.set_meta("creature", true)
+		if who[1] == "Guard":
+			body.set_meta("follow", true)
+		s.actors[who[0]] = {"piece": body, "marker": {"hash": who[2], "tags": {}}, "hosts": [], "actor": who[1], "name": who[1],
+				"range": "", "deleted": false, "alive": true}
+	var had: Variant = s.quests
+	s.quests = NoEvents.new()
+	var follow := func() -> Array: return s.companions().map(func(c: Dictionary) -> Array: return [c["id"], c["global"], c["left"]])
+	var first: Array = follow.call()
+	check(first == [[1.0, true, true], [4.0, false, false]] and follow.call() == first, "who follows the hero (%s)" % [first])
+	check(s.looked_over() == null, "nobody looked over yet")
+	s.look_over(0.5)
+	check(s.looked_over() == null, "nor when only some are")
+	for _i in 3:
+		s.look_over(0.5)
+	var over: Variant = s.looked_over()
+	check(over is Array and over.size() == 3 and s.companions(over).size() == 2 and s.companions([1.0, 99.0]).size() == 1 and s.looked_over() == null,
+			"found some each frame before a save, the same (%s)" % [over])
+	check(m.read.count("Hen") == 1 and m.read.count("Leah") == 1, "a kind of actor is read once, not at every save (%s)" % [m.read])
+	for id: float in s.actors:
+		s.actors[id]["piece"].free()
+	s.actors = {}
+	s.quests = had
 	m.walker.free()
 	m.free()
 	s.free()

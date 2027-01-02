@@ -938,6 +938,9 @@ func _video_tab(box: VBoxContainer) -> void:
 	box.add_child(_check("Reflections", "reflections", false, "Screen space reflections.",
 			func(_on: bool) -> void: apply_video()))
 	box.add_child(_check("Low FX", "low_fx", false, "Hides the particle effects."))
+	box.add_child(_check("Separate Drawing Thread (experimental)", "render_thread", false,
+			"Smoother on computers with many cores. Godot still has faults with it: a letter may be missing, a crash is possible. Takes effect at the next start.",
+			func(_on: bool) -> void: apply_video()))
 
 
 func _sound_tab(box: VBoxContainer) -> void:
@@ -992,6 +995,23 @@ func remember_bus_levels() -> void:
 			set_meta("base_" + pair[1], AudioServer.get_bus_volume_db(at))
 
 
+## Whether the engine draws on a thread of its own is settled before any script runs: it is kept in override.cfg
+## beside the project (read by Godot over project.godot at its start; the file's other lines stay, one left empty goes).
+const OVERRIDE := "res://override.cfg"
+const THREAD_KEY := "driver/threads/thread_model"
+const THREAD_OWN := 2  # RenderingServer's own thread ("Separate")
+static func keep_render_thread(own: bool, path := OVERRIDE) -> void:
+	var file := ConfigFile.new()
+	var there := FileAccess.file_exists(path)
+	if there and file.load(path) != OK or own == (int(file.get_value("rendering", THREAD_KEY, 0)) == THREAD_OWN):
+		return
+	file.set_value("rendering", THREAD_KEY, THREAD_OWN if own else null)  # (null: the line goes)
+	if file.get_sections().is_empty():
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	else:
+		file.save(path)
+
+
 ## The saved video settings on the window, viewport, environment and sun.
 func apply_video() -> void:
 	var mode := int(_load_setting("display_mode", 0))
@@ -1001,6 +1021,7 @@ func apply_video() -> void:
 		DisplayServer.window_set_mode(want)
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if bool(_load_setting("vsync", true))
 			else DisplayServer.VSYNC_DISABLED)
+	keep_render_thread(bool(_load_setting("render_thread", false)))
 	Engine.max_fps = FPS_LIMITS[clampi(int(_load_setting("max_fps", 0)), 0, FPS_LIMITS.size() - 1)]
 	var vp := get_viewport()
 	var scale: float = RESOLUTIONS[clampi(int(_load_setting("resolution", 1)), 0, RESOLUTIONS.size() - 1)][0]

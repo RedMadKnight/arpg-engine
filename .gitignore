@@ -24,3 +24,6 @@ bin/
 tools/godot/
 start-game.cmd
 start-game.sh
+
+# the options' Separate Drawing Thread (viewer/menus.gd)
+/override.cfg

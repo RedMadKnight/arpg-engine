@@ -696,7 +696,7 @@ func _process(_delta: float) -> void:
 		block_wait = BLOCK_EVERY
 		_sync_blockers()
 	_refresh_marker_view(_delta)
-	if not current_hero.is_empty():  # the hero being played, saved now and then
+	if _played():  # the hero being played, saved now and then
 		save_clock += _delta
 		if save_clock >= SAVE_EVERY:
 			save_clock = 0.0
@@ -4206,7 +4206,7 @@ func _rift_kill(piece: Node3D) -> void:
 				unlock_rift_levels(tier)
 				if rift_unlocked() > was:
 					said += "  ->  %s" % rift_word(rift_unlocked())
-				_save_hero()
+				_save_soon()
 				# the tier's JewelUpgradeCharges (row tier - 1, clamped) and the bonus tries: +1 when
 				# no death in the rift, +1 for an empowered rift
 				var tries := LegendaryGemsLib.upgrade_tries(int((rift_tiers[clampi(tier - 1, 0, rift_tiers.size() - 1)] \
@@ -4829,7 +4829,7 @@ func set_skill_rune(power: String, rune: int) -> void:
 	charge_specs.erase(power)  # its charges by the new rune
 	if not current_hero.is_empty():
 		current_hero["skill_runes"] = skill_runes.duplicate()
-		_save_hero()
+		_save_soon()
 	_apply_passives()  # a Synergy Power reads its skill's rune (braki2 206)
 var last_cast := -100.0       # when a skill was last used (s): Fury ebbs only after a while
 var life := 100.0             # the hero's life
@@ -14706,7 +14706,7 @@ func _reward(g: Object, piece: Node3D) -> void:
 			current_hero["first_kills"] = firsts
 			which = 0
 			if not current_hero.is_empty():
-				_save_hero()
+				_save_soon()
 	if rank in [ElitesLib.BOSS, ElitesLib.UNIQUE]:
 		_viewer_status("%s: killed" % _creature_name(piece))
 	if rank in [ElitesLib.BOSS, ElitesLib.UNIQUE, ElitesLib.CHAMPION, ElitesLib.RARE] and audio != null:
@@ -17114,7 +17114,7 @@ func _check_save_points() -> void:
 		if String(saved.get("world", "")) == world and int(saved.get("number", -1)) == int(sp["number"]):
 			return
 		current_hero["save_point"] = {"world": world, "number": int(sp["number"])}
-		_save_hero()
+		_save_soon()
 		if notices == null or not notices.add("savepoint_splash"):
 			_status(_word("Checkpoint Reached."))
 		return
@@ -17606,7 +17606,7 @@ func _reach_waypoints(at: Vector3) -> void:
 		if not String(waypoint_panel.call("area_name", area)).is_empty():
 			_status(_word_filled("Waypoint {s1} found!", [waypoint_panel.call("area_name", area)]))
 		if not current_hero.is_empty():
-			_save_hero()
+			_save_soon()
 
 
 ## The waypoints the story itself opens (braki2 _opis_left_powers 10): those of the hero's act whose entry in the act's
@@ -19870,6 +19870,24 @@ func _frame_preview(piece: Node3D) -> void:
 	cam.look_at_from_position(centre + Vector3(0, -dist, height * 0.12), centre, Vector3(0, 0, 1))
 
 
+## The window closed (its cross, Alt+F4) while a hero is played: as Exit Game, saved first.
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST and _played():
+		menus.leaving.emit()
+
+
+## Whether a hero is being played: after Leave Game his world runs on behind the start screen, but he is not saved any
+## more (one deleted there came back with the next save).
+func _played() -> bool:
+	return not current_hero.is_empty() and menus != null and not menus.start.visible
+
+
+## The save for what happened in play (a waypoint found, a checkpoint): the next one made now and then comes forward, a
+## moment from now (SAVE_LOOK), so that the game does not stop for it. Travel, death and leaving save at once.
+func _save_soon() -> void:
+	save_clock = maxf(save_clock, SAVE_EVERY - SAVE_LOOK)
+
+
 ## Writes the hero being played (nothing in the viewer).
 func _save_hero(now_and_then := false) -> void:
 	if current_hero.is_empty():
@@ -19995,7 +20013,7 @@ func spend_point(name: String) -> void:
 		return
 	spent_points[name] = int(spent_points.get(name, 0)) + 1
 	_hero_progress(_native_game(), false)
-	_save_hero()
+	_save_soon()
 
 
 ## What the hero has above its class's growth: the worn items' attributes (attribute name -> amount;
@@ -21918,7 +21936,7 @@ func unlock_follower(name: String) -> void:
 	if not current_hero.has("followers"):
 		current_hero["followers"] = []
 	(current_hero["followers"] as Array).append(name)
-	_save_hero()
+	_save_soon()
 	achieve(AchievementsLib.FOLLOWER, ["", "Templar", "Scoundrel", "Enchantress"].find(name))
 	if notices != null:
 		notices.add("newhireling", _follower_name(name))
@@ -21957,7 +21975,7 @@ func unlock_crafter(kind: int) -> void:
 	if kind < 0 or crafter_unlocked(kind):
 		return
 	(current_hero["crafters"] as Array).append(kind)
-	_save_hero()
+	_save_soon()
 	achieve(AchievementsLib.CRAFTER, kind)
 	show_workshops()
 	if scripting != null:

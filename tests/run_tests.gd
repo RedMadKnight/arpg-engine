@@ -346,6 +346,7 @@ func _run() -> void:
 	_event_checks()
 	_step_over_checks()
 	_escort_checks()
+	_render_thread_checks()
 	_spoke_end_checks()
 	_near_target_checks()
 	_flight_checks()
@@ -2091,6 +2092,14 @@ class AnyRange:
 		return []
 
 
+class Screens extends Control:
+	signal leaving
+	var start := Control.new()
+
+	func _init() -> void:
+		start.visible = false
+
+
 class NoEvents extends AnyRange:
 	func events_in(_world: String) -> Array:
 		return []
@@ -2256,6 +2265,33 @@ func _near_target_checks() -> void:
 	check(main.folk_near.size() == 5 and not main.folk_near.has(herd[2]), "the folk near looked for some each frame (%d)" % main.folk_near.size())
 	main.walker = was_walker
 	stood.free()
+	# who is saved: the hero being played, not one left at the start screen; what happens in play saves in a moment
+	var was_hero: Dictionary = main.current_hero
+	var was_menus: Variant = main.menus
+	var screens := Screens.new()
+	main.menus = screens
+	main.current_hero = {}
+	var played := [main._played()]
+	main.current_hero = {"id": "x"}
+	played.append(main._played())
+	var left := [0]
+	screens.leaving.connect(func() -> void: left[0] += 1)
+	main._notification(Node.NOTIFICATION_WM_CLOSE_REQUEST)
+	screens.start.visible = true
+	played.append(main._played())
+	main._notification(Node.NOTIFICATION_WM_CLOSE_REQUEST)
+	check(played == [false, true, false] and left[0] == 1, "a hero is saved while played, and as the window closes (%s %s)" % [played, left])
+	main.save_clock = 3.0
+	main._save_soon()
+	var soon: float = main.save_clock
+	main.save_clock = main.SAVE_EVERY - 0.1
+	main._save_soon()
+	check(soon == main.SAVE_EVERY - main.SAVE_LOOK and main.save_clock == main.SAVE_EVERY - 0.1, "a save in a moment, none put off")
+	main.save_clock = 0.0
+	main.current_hero = was_hero
+	main.menus = was_menus
+	screens.start.free()
+	screens.free()
 	main.folk = []
 	main.folk_near = []
 	for p: Node3D in herd:
@@ -2344,6 +2380,28 @@ func _near_target_checks() -> void:
 	main.walker = null
 	space.free()
 	main.free()
+
+
+## The option that Godot reads before any script: its own line in override.cfg, the others left alone.
+func _render_thread_checks() -> void:
+	var Menus: GDScript = load("res://viewer/menus.gd")
+	var path := "user://override_test.cfg"
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	Menus.keep_render_thread(false, path)
+	check(not FileAccess.file_exists(path), "no override is written for the thread as it is")
+	Menus.keep_render_thread(true, path)
+	check(FileAccess.get_file_as_string(path).contains("[rendering]") \
+			and FileAccess.get_file_as_string(path).contains("driver/threads/thread_model=2"), "the drawing thread's line")
+	Menus.keep_render_thread(false, path)
+	check(not FileAccess.file_exists(path), "an override left empty goes")
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string("[display]\n\nwindow/size/mode=3\n")
+	f.close()
+	Menus.keep_render_thread(true, path)
+	Menus.keep_render_thread(false, path)
+	var left := FileAccess.get_file_as_string(path)
+	check(left.contains("window/size/mode=3") and not left.contains("thread_model"), "what else is in it stays (%s)" % left)
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
 
 ## An escort too far from the hero to come through the portal waits in the world left, and follows again

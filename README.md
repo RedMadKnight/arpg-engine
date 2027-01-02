@@ -1400,7 +1400,9 @@ offered):
   from the game in a row that scrolls at the right, **OK** and **Cancel**.
 - **Options** has its pages as a column of buttons, in the game's order. **Video**: Window Mode,
   Resolution (the 3D scene's, with FSR), Vertical Sync, Max Foreground FPS, Calibrate Gamma, Shadow
-  Quality, Anti-Aliasing, SSAO, Reflections, Low FX (hides particles). **Sound**: Master, Effects,
+  Quality, Anti-Aliasing, SSAO, Reflections, Low FX (hides particles), Separate Drawing Thread
+  (experimental, off at first: drawing on a thread of its own, from the next start on; kept in
+  `override.cfg`, which can be deleted should the game not start with it). **Sound**: Master, Effects,
   Voice, Ambient and Music Volume, each with its share and a switch (Enable Sound, Enable Music; the other three switches are ours). **Gameplay**: Text Language (the
   names' language), Item Labels, Quest Dialog Subtitles, Show Clock. **Key Bindings**: a table of
   Command, Key 1 and Key 2 (fixed for now). A change shows at once; **Cancel** (or Esc) puts back

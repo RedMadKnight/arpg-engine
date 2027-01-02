@@ -461,6 +461,8 @@ func _burst() -> void:
 	PS.sleepers = []
 	PS.sleeper_next = 0
 	PS.centre = Vector3.ZERO
+	check(PS.cards_reach(PackedFloat32Array([2, 0, 0, 3, 0, 2, 0, 4, 0, 0, 2, 0, 9, 9, 9, 9, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 9, 9, 9, 9]), 2, 1) == 7.0,
+			"how far a patch's cards reach")
 	check(PS.out_of_view(Vector3(111, 0, 0), 10.0) and not PS.out_of_view(Vector3(109, 0, 0), 10.0), "out of view with all it reaches")
 	var drift: Node3D = AP.new()
 	drift.read({"particle_duration": curve.call([[0.0, 100.0, 100.0]]), "system_spawn_rate": curve.call([[0.0, 0.01, 0.01]]),
@@ -513,6 +515,15 @@ func _heard_around() -> void:
 	em.add_sound("hum.snd", on_it)
 	em._look_at_some(Vector3(5, 0, 0), 0.001)
 	check(em.heard_last.size() == 8 and em.heard_last[-1][1].file == "hum.snd", "a sound put on is heard at once, one gone no more (%d)" % em.heard_last.size())
+	em._look_at_some(Vector3(5, 0, 0), em.LOOK_EVERY * 2.0)
+	em._look_at_some(Vector3(5, 0, 0), em.LOOK_EVERY / 2.0)
+	var amid: Node3D = em.add_sound("amid.snd", on_it)
+	em._look_at_some(Vector3(5, 0, 0), 0.001)
+	var at_once: bool = em.heard_last.any(func(h: Array) -> bool: return is_same(h[1], amid))
+	em._look_at_some(Vector3(5, 0, 0), em.LOOK_EVERY * 2.0)
+	check(at_once and em.look_next < 0 and em.heard_last.any(func(h: Array) -> bool: return is_same(h[1], amid)),
+			"and still is as the round it came in the midst of ends")
+	amid.free()
 	em._look_at_some(Vector3(5, 0, 0), em.LOOK_EVERY * 2.0)
 	check(em.spots.size() == 8 and em.near_last.size() == 8, "and is off the list (%d)" % em.spots.size())
 	on_it.free()
@@ -2224,6 +2235,8 @@ func _near_target_checks() -> void:
 	main.walker = stood
 	for _i in 8:
 		main._look_for_folk(main.MARK_EVERY / 6.0)
+	main.folk_next = 2
+	main._look_for_folk(0.0001)
 	check(main.folk_near.size() == 5 and not main.folk_near.has(herd[2]), "the folk near looked for some each frame (%d)" % main.folk_near.size())
 	main.walker = was_walker
 	stood.free()

@@ -24472,7 +24472,7 @@ func _look_for_folk(delta: float) -> void:
 		folk_next -= 1
 		if is_instance_valid(one) and Vector2((one as Node3D).position.x, (one as Node3D).position.y).distance_to(hero_at) < MARK_REACH + 20.0:
 			folk_found.append(one)
-	if folk_next < 0:
+	if folk_next < 0:  # (a round over, or nobody there)
 		folk_near = folk_found
 		folk_found = []
 		folk_next = folk.size() - 1
@@ -24493,8 +24493,6 @@ func _step_quest_marks(delta: float) -> void:
 		breakables_to_read.clear()
 		by_actor = {}
 		folk = []
-		folk_near = []
-		folk_next = -1
 		news = world_actors
 	for piece: Variant in news:
 		if is_instance_valid(piece):
@@ -24507,7 +24505,9 @@ func _step_quest_marks(delta: float) -> void:
 					breakables_to_read.append(piece)
 			by_actor[actor].append(piece)
 	if is_same(news, world_actors):
-		folk_near = folk.duplicate()  # (a world just come into: all of them, once)
+		folk_near = folk.duplicate()  # (a world just come into: all of them, until each was looked at)
+		folk_found = []
+		folk_next = folk.size() - 1
 	var icons := {}  # piece -> its icon
 	for actor: Variant in talkers:
 		for piece: Variant in by_actor.get(String(actor), []):

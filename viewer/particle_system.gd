@@ -745,6 +745,17 @@ static func full(file: String, most: int) -> bool:
 	return now >= most
 
 
+## How far the `shown` first cards of a multimesh's buffer of `count` (a 3 x 4 matrix first in each) lie from its origin, with their own size.
+static func cards_reach(buffer: PackedFloat32Array, count: int, shown: int) -> float:
+	var most := 0.0
+	var each := buffer.size() / maxi(count, 1)
+	for i in shown if each >= 12 else 0:
+		var at := i * each
+		most = maxf(most, Vector3(buffer[at + 3], buffer[at + 7], buffer[at + 11]).length()
+				+ Vector3(buffer[at], buffer[at + 4], buffer[at + 8]).length())
+	return most
+
+
 static func count_in(file: String, node: Node3D) -> void:
 	(running.get_or_add(file, []) as Array).append(node.get_instance_id())
 var wants_inputs := false  # a curve of its goes by its actor, the hero or the weather
@@ -918,7 +929,7 @@ func _process(delta: float) -> void:
 		((get_child(0) as MultiMeshInstance3D).material_override as ShaderMaterial).set_shader_parameter(
 				"push_from", centre)
 		if push_reach == INF:
-			push_reach = PUSH_RADIUS + PUSH_AHEAD + float(sim.call("extent")) * global_basis.get_scale().x
+			push_reach = PUSH_RADIUS + PUSH_AHEAD + cards_reach(sim.call("buffer"), multimesh.instance_count, multimesh.visible_instance_count) * global_basis.get_scale().x
 	if stopping and still:
 		queue_free()  # the static kinds go at once (PA10.6)
 		return

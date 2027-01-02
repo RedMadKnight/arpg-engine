@@ -290,6 +290,8 @@ func _look_at_some(hero: Vector3, delta: float) -> void:
 				var row := _hear(s, hero, {})
 				if not row.is_empty():
 					heard_last.append(row)
+					if look_next >= 0 and not round_heard.any(func(h: Array) -> bool: return is_same(h[1], s)):
+						round_heard.append(row)  # (the round under way, from the last down, is past it)
 		fresh.clear()
 		whole = true
 	if whole:

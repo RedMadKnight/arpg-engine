@@ -19871,6 +19871,14 @@ func _frame_preview(piece: Node3D) -> void:
 	cam.look_at_from_position(centre + Vector3(0, -dist, height * 0.12), centre, Vector3(0, 0, 1))
 
 
+## With the drawing on a thread of its own Godot 4.7 hangs now and then as it cleans up (1 exit in 8 of a small
+## test of ours), and the game would stay open, dead: its process ends here, everything being saved.
+func _end_at_once() -> void:
+	if int(ProjectSettings.get_setting("rendering/driver/threads/thread_model", 1)) == menus.THREAD_OWN \
+			and DisplayServer.get_name() != "headless":
+		OS.kill(OS.get_process_id())
+
+
 ## The window closed (its cross, Alt+F4) while a hero is played: as Exit Game, saved first.
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST and _played() and not menus.is_loading():  # (travel has saved already)
@@ -36037,6 +36045,7 @@ func _build_ui() -> void:
 	menus.leaving.connect(_boss_close)
 	menus.leaving.connect(_leave_achievements)
 	tree_exiting.connect(_leave_achievements)  # (the window closed)
+	tree_exiting.connect(_end_at_once)  # (the last of them: all is saved)
 	menus.setting_changed.connect(_on_setting_changed)
 	menus.env = scene_env
 	menus.sun = scene_sun

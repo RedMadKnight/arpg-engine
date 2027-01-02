@@ -11220,10 +11220,10 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		if monster_on_monster:  # a charmed monster's blow, or one on a charmed monster: it looks again (_choose_enemy)
 			_rescan_enemy(piece)
 			return
-		for w: Dictionary in wanderers:
-			if w["piece"] == piece:
-				w["forced"] = true  # hit: the hero stays on its list (_hunts)
-			if w["piece"] == piece and not w.get("hero_on", w.get("hunting", false)):
+		var w := row_of(piece)
+		if not w.is_empty():
+			w["forced"] = true  # hit: the hero stays on its list (_hunts)
+			if not w.get("hero_on", w.get("hunting", false)):
 				w["hero_on"] = true
 				if not w.get("hunting", false):
 					w["hunting"] = true
@@ -12231,9 +12231,8 @@ func _enlarge_rank(piece: Node3D) -> float:
 func _fights_rooted(piece: Node3D) -> void:
 	if not _foe(piece) or piece.has_meta("hero_pet"):
 		return
-	for w: Dictionary in wanderers:
-		if w["piece"] == piece:
-			return
+	if not row_of(piece).is_empty():
+		return
 	var player := _actor_player(piece)
 	if player == null or not player.has_animation(&"idle"):
 		return
@@ -12510,9 +12509,9 @@ func _death_replaced(g: Object, piece: Node3D) -> bool:
 	piece.set_meta("invulnerable", true)
 	piece.set_meta("ai_off", true)  # its moving and its power cut off
 	_interrupt_swing(piece)
-	for w: Dictionary in wanderers:
-		if w["piece"] == piece:
-			w["path"] = PackedVector3Array()
+	var w := row_of(piece)
+	if not w.is_empty():
+		w["path"] = PackedVector3Array()
 	if power_scripts != null and bool(power_scripts.call("runs", power)):
 		power_scripts.call("cast_by", power, piece, piece, piece.position)
 		var length := _power_act(g, piece, "", SkillsLib.int_tag(g, power, SkillsLib.TAG_ANIMATION, -1))
@@ -12563,10 +12562,10 @@ func _death_spawn(target: Variant, kid: String) -> void:
 	takes_side(made, piece)
 	made.rotation.z = randf() * TAU
 	made.set_meta("summoner", piece)
-	for w: Dictionary in wanderers:
-		if w["piece"] == made:
-			w["hunting"] = true
-			w["hero_on"] = true
+	var w := row_of(made)
+	if not w.is_empty():
+		w["hunting"] = true
+		w["hero_on"] = true
 
 
 ## The power instead of death has ended: the monster really dies (experience and loot given).
@@ -12873,10 +12872,10 @@ func _crawler_out(target: Variant) -> void:
 	made.rotation.z = piece.rotation.z
 	made.set_meta("no_reward", true)
 	made.set_meta("no_crawler", true)
-	for w: Dictionary in wanderers:
-		if w["piece"] == made:
-			w["hunting"] = true
-			w["hero_on"] = true
+	var w := row_of(made)
+	if not w.is_empty():
+		w["hunting"] = true
+		w["hero_on"] = true
 
 
 ## Whether an actor is one of the monsters a world is to be cleared of (braki2 _opis_register_quest_actor
@@ -12940,10 +12939,7 @@ func _die(g: Object, piece: Node3D) -> void:
 			if g != null else ""
 	if not mon.is_empty() and not quiet:  # its kind's bestiary entry, learnt at the first kill
 		learn_lore(String((g.call("monster_info", mon) as Dictionary).get("lore", "")).get_file().get_basename(), true)
-	for i in range(wanderers.size() - 1, -1, -1):
-		if wanderers[i]["piece"] == piece:  # (its one row)
-			wanderers.remove_at(i)
-			break
+	_take_row(piece)
 	var sq: Variant = body_square.get(piece)
 	if sq != null:
 		_leave_square(sq, piece)
@@ -13872,10 +13868,10 @@ func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, tu
 	var anim := _bound_animation(g, piece, piece.get_meta("app"), ani) if not ani.is_empty() else null
 	if anim == null or anim.length < 0.0:
 		return -1.0
-	for w: Dictionary in wanderers:
-		if w["piece"] == piece:
-			w["path"] = PackedVector3Array()
-			w["rest"] = 1.0 + randf()
+	var w := row_of(piece)
+	if not w.is_empty():
+		w["path"] = PackedVector3Array()
+		w["rest"] = 1.0 + randf()
 	if turn:
 		var d := walker.position - piece.position
 		var s := piece.basis.x.length()
@@ -16740,6 +16736,8 @@ func _ahead_work(i: int) -> void:
 ## last helper's game: the helpers are idle once the world is built), into `ahead` as _bound_animation
 ## takes them.
 const FIGHT_LOOK_MS := 500
+const FIGHT_PARTS := 5  # of the wanderers, one looked at at a time (thousands at once took 3 to 5 ms; ours)
+var fight_part := -1
 const FIGHT_PREPARE_REACH := 150.0
 var fight_queue: Array = []   # [ani, app]
 var fight_thread: Thread = null
@@ -16773,22 +16771,24 @@ func _prepare_fights() -> void:
 	if now < fight_look_at or walker == null or not is_instance_valid(walker) or not ahead_threads.is_empty() \
 			or helpers.size() < AHEAD_THREADS:
 		return
-	fight_look_at = now + FIGHT_LOOK_MS
+	fight_look_at = now + FIGHT_LOOK_MS / FIGHT_PARTS
+	fight_part = (fight_part + 1) % FIGHT_PARTS
 	ahead_lock.lock()
 	var open := String(helper_state[AHEAD_THREADS - 1]) == "open" if helper_state.size() >= AHEAD_THREADS else false
 	ahead_lock.unlock()
 	var g := _native_game()
 	if not open or g == null:
 		return
-	var jobs: Array = _hero_fight_jobs(g)
+	var jobs: Array = _hero_fight_jobs(g) if fight_part == 0 else []
 	var reach2 := FIGHT_PREPARE_REACH * FIGHT_PREPARE_REACH
 	var own_deaths := []  # the special deaths of the hero's skills
 	for power: String in skill_slots:
 		for tag: int in PowerRules.deaths_of(g, power) if not power.is_empty() else []:
 			if tag not in own_deaths:
 				own_deaths.append(tag)
-	for w: Dictionary in wanderers:
-		var piece: Node3D = w["piece"]
+	for i in range(fight_part, wanderers.size(), FIGHT_PARTS):
+		var w: Dictionary = wanderers[i]
+		var piece: Variant = w["piece"]
 		if not is_instance_valid(piece) or not piece.has_meta("actor"):
 			continue
 		var actor := String(piece.get_meta("actor"))
@@ -20726,9 +20726,7 @@ func _gone_follower() -> void:
 func _take_out_piece(piece: Node3D) -> void:
 	if piece.has_meta("adopted") and scripting != null:
 		scripting.call("let_go", piece)
-	for w: Dictionary in wanderers.duplicate():
-		if w["piece"] == piece:
-			wanderers.erase(w)
+	_take_row(piece)
 	_actor_gone(piece)
 	for p: AnimationPlayer in world_players.duplicate():  # its animations, its sounds' players
 		if p.get_parent() == piece:
@@ -21213,9 +21211,7 @@ func _dismiss_hero_pet(e: Dictionary, dies := false) -> void:
 		SpellEffectsLib.died(piece)
 	if effect_groups != null:
 		effect_groups.call("end_burrow_trail", piece)
-	for w: Dictionary in wanderers.duplicate():
-		if w["piece"] == piece:
-			wanderers.erase(w)
+	_take_row(piece)
 	_actor_gone(piece)
 	var sq: Variant = body_square.get(piece)
 	if sq != null:
@@ -21240,9 +21236,7 @@ func _fade_out_piece(piece: Node3D, deleted := false) -> void:
 	if not deleted:
 		_actor_effects(piece, MESSAGE_DEAD)
 	had = had or piece.has_meta("actor_effects")
-	for w: Dictionary in wanderers.duplicate():
-		if w["piece"] == piece:
-			wanderers.erase(w)
+	_take_row(piece)
 	_actor_gone(piece)
 	var sq: Variant = body_square.get(piece)
 	if sq != null:
@@ -23873,10 +23867,10 @@ func forget_return_points(world: String) -> void:
 
 ## A script's ActorClearEnemyTarget: a foe sent at the hero (set_foe_hunting) hunts by its own rules again.
 func clear_foe_target(piece: Node3D) -> void:
-	for w: Dictionary in wanderers:
-		if w["piece"] == piece:
-			for k: String in ["forced", "script_hunt"]:
-				w.erase(k)
+	var w := row_of(piece)
+	if not w.is_empty():
+		for k: String in ["forced", "script_hunt"]:
+			w.erase(k)
 
 
 ## A switch as it was before it was used (a script's Gizmo_State 0): it can be thrown again.
@@ -24459,8 +24453,34 @@ func _sort_targets() -> void:
 			target_big.append(piece)
 
 
+## The creatures about the hero that may bear a mark, some of all looked at each frame, all in MARK_EVERY (4000 at once
+## took 4 ms): from the last, so that one taken out meanwhile makes none be passed over.
+var folk_near: Array = []
+var folk_found: Array = []
+var folk_next := -1
+
+
+func _look_for_folk(delta: float) -> void:
+	if walker == null or not is_instance_valid(walker):
+		return
+	var hero_at := Vector2(walker.position.x, walker.position.y)
+	folk_next = mini(folk_next, folk.size() - 1)
+	for _n in ceili(folk.size() * delta / MARK_EVERY):
+		if folk_next < 0:
+			break
+		var one: Variant = folk[folk_next]
+		folk_next -= 1
+		if is_instance_valid(one) and Vector2((one as Node3D).position.x, (one as Node3D).position.y).distance_to(hero_at) < MARK_REACH + 20.0:
+			folk_found.append(one)
+	if folk_next < 0:
+		folk_near = folk_found
+		folk_found = []
+		folk_next = folk.size() - 1
+
+
 func _step_quest_marks(delta: float) -> void:
 	mark_wait -= delta
+	_look_for_folk(delta)
 	if mark_wait > 0.0 or scripting == null or scripting.get("g") == null or current_hero.is_empty() or walker == null:
 		return
 	mark_wait = MARK_EVERY
@@ -24473,6 +24493,8 @@ func _step_quest_marks(delta: float) -> void:
 		breakables_to_read.clear()
 		by_actor = {}
 		folk = []
+		folk_near = []
+		folk_next = -1
 		news = world_actors
 	for piece: Variant in news:
 		if is_instance_valid(piece):
@@ -24484,12 +24506,14 @@ func _step_quest_marks(delta: float) -> void:
 				if not breakable_cache.has(actor):
 					breakables_to_read.append(piece)
 			by_actor[actor].append(piece)
+	if is_same(news, world_actors):
+		folk_near = folk.duplicate()  # (a world just come into: all of them, once)
 	var icons := {}  # piece -> its icon
 	for actor: Variant in talkers:
 		for piece: Variant in by_actor.get(String(actor), []):
 			icons[piece] = 1
 	var hero_at := Vector2(walker.position.x, walker.position.y)
-	for one: Variant in folk:  # (untyped: a piece freed since is skipped)
+	for one: Variant in folk_near:  # (untyped: a piece freed since is skipped)
 		if not is_instance_valid(one):
 			continue
 		var piece := one as Node3D
@@ -25977,6 +26001,62 @@ func _sync_awake() -> void:
 	awake_last = last
 
 
+## The wanderers' rows by their pieces: a big world has thousands, and each blow, swing and death went through them all
+## (over a millisecond each time). One added at the end is taken in when next asked for; a list changed otherwise
+## than by _take_row is gone through anew.
+var rows := {}             # piece -> its row
+var rows_at := {}          # piece -> where the row was when taken in (at most farther on than now)
+var rows_of: Array = []    # the list they were taken from, how far, and the last one
+var rows_size := 0
+var rows_last: Variant = null
+
+
+## A wanderer's row, {} when it has none (never change that one).
+func row_of(piece: Variant) -> Dictionary:
+	_index_rows()
+	return rows.get(piece, NO_ROW)
+const NO_ROW := {}
+
+
+func _index_rows() -> void:
+	if not is_same(rows_of, wanderers) or wanderers.size() < rows_size \
+			or rows_size > 0 and not is_same(wanderers[rows_size - 1], rows_last):
+		rows_of = wanderers
+		rows.clear()
+		rows_at.clear()
+		rows_size = 0
+	for i in range(rows_size, wanderers.size()):
+		var piece: Variant = wanderers[i].get("piece")
+		if is_instance_valid(piece) and not rows.has(piece):
+			rows[piece] = wanderers[i]
+			rows_at[piece] = i
+	rows_size = wanderers.size()
+	rows_last = wanderers.back() if rows_size > 0 else null
+
+
+## A piece's row off the wanderers, and off those awake.
+func _take_row(piece: Node3D) -> void:
+	_index_rows()
+	if not rows.has(piece):
+		return
+	_sync_awake()
+	var w: Dictionary = rows[piece]
+	var i := mini(int(rows_at[piece]), wanderers.size() - 1)
+	while i >= 0 and not is_same(wanderers[i], w):
+		i -= 1  # (as many as were taken out before it since)
+	rows.erase(piece)
+	rows_at.erase(piece)
+	if i < 0:
+		return
+	wanderers.remove_at(i)
+	rows_size -= 1
+	rows_last = wanderers.back() if rows_size > 0 else null
+	awake_size = rows_size
+	awake_last = rows_last
+	if not w.get("asleep", false):  # (another list: whoever goes through the old one goes on)
+		awake_wanderers = awake_wanderers.filter(func(x: Dictionary) -> bool: return not is_same(x, w))
+
+
 func _sleep_or_wake(w: Dictionary, piece: Node3D, player: AnimationPlayer, hero_at: Vector3) -> void:
 	if w.get("asleep", false) and hero_at != Vector3.INF and _flat_distance(piece.position, hero_at) > SCENE_FAR \
 			and not (piece.has_meta("go_to") or piece.has_meta("follow") or piece.has_meta("fights") or piece.has_meta("acting") \
@@ -27014,6 +27094,11 @@ func _go_near_hero(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 ## found again every half second; on `move` as its movement style turns it (_style_move; `plain`: a
 ## move started with no animation of its own): a stop stands turned to the hero (its path kept), a walk,
 ## run or sprint goes at that rate times the style's speed (_style_speed).
+# A pack that saw the hero at once looked for its ways at once too, each half second, 15 ms in one frame: once the
+# frame's ways took PATHS_BUDGET the others wait for the next one (ours).
+const PATHS_BUDGET := 3000  # microseconds
+var paths_frame := -1
+var paths_took := 0
 const CHASE_STRAIGHT := 20.0  # ours: within it a monster with no path goes straight at the hero (_chase)
 
 
@@ -27021,7 +27106,11 @@ func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float,
 	var style := _movement_style(w, piece)
 	var gait := _style_move(w, piece, style, move, plain)
 	w["repath"] = float(w.get("repath", 0.0)) - delta
-	if w["repath"] <= 0.0:
+	if paths_frame != Engine.get_process_frames():
+		paths_frame = Engine.get_process_frames()
+		paths_took = 0
+	if w["repath"] <= 0.0 and paths_took < PATHS_BUDGET:
+		var began := Time.get_ticks_usec()
 		w["repath"] = 0.5
 		var foe := _enemy(piece)  # the hero or another enemy (_choose_enemy)
 		var goal: Vector3 = _flank_goal(w, piece, style, foe.position)
@@ -27036,6 +27125,7 @@ func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float,
 			# steps straight at the hero, so a monster near the hero never stands out of its reach
 			path = PackedVector3Array([foe.position])
 		w["path"] = path
+		paths_took += Time.get_ticks_usec() - began
 	if (bool(w.get("cut_off", false)) or _now() < float(w.get("breaking_until", -INF))) \
 			and _breaks_way(w, piece, _enemy(piece).position):
 		return
@@ -33823,7 +33913,7 @@ func _update_world_players(delta: float) -> void:
 			var again := _shown_again.bind(piece, p)
 			if p.active and not piece.visibility_changed.is_connected(again):
 				piece.visibility_changed.connect(again, CONNECT_ONE_SHOT)
-		if piece.get_meta("corpse_still", false) and piece.get_meta("dead", false) and not piece.get_meta("fading", false):
+		if on and piece.get_meta("corpse_still", false) and piece.get_meta("dead", false) and not piece.get_meta("fading", false):
 			on = false  # a body lying still keeps its last pose, nothing plays on it (braki2 318)
 		if p.active != on:
 			p.active = on

@@ -361,14 +361,11 @@ func _remove(_g: Object, args: Array) -> String:
 		(main.get("drops") as Array).clear()
 		return "removed %d drops" % drops.size()
 	var list := _chosen(args, false)
-	var wanderers: Array = main.get("wanderers")
 	for p: Node3D in list:
 		p.visible = false
 		p.set_meta("ai_off", true)
 		p.set_meta("dead", true)
-		for w: Dictionary in wanderers.duplicate():
-			if w["piece"] == p:
-				wanderers.erase(w)
+		main.call("_take_row", p)
 		(main.get("world_actors") as Array).erase(p)  # hidden, not freed: the scripts may still hold it
 	return "removed %d" % list.size()
 

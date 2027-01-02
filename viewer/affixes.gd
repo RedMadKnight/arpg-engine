@@ -912,10 +912,10 @@ func _illusions(piece: Node3D) -> void:
 		copy.set_meta("life_scale", 0.2)
 		copy.set_meta("damage_scale", 0.3)
 		copy.set_meta("elite_name", main.call("_creature_name", piece))
-		for w: Dictionary in main.wanderers:
-			if w["piece"] == copy:
-				w["hunting"] = true
-				w["hero_on"] = true
+		var w: Dictionary = main.row_of(copy)
+		if not w.is_empty():
+			w["hunting"] = true
+			w["hero_on"] = true
 		if _fx_on("Illusionist", copy, INF).is_empty():  # a ghostly glow on it while it lasts
 			_flash(at, COLOURS["ArcaneEnchanted"], 2.0)
 

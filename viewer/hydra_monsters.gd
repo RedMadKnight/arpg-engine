@@ -199,10 +199,7 @@ static func _summons(s: Object, main: Node, put: Callable) -> void:
 # --- whom it is after ---
 
 static func _hunts(main: Node, p: Node3D) -> bool:
-	for w: Dictionary in main.get("wanderers"):
-		if is_instance_valid(w.get("piece")) and w["piece"] == p:
-			return bool(w.get("hunting", false))
-	return false
+	return bool((main.call("row_of", p) as Dictionary).get("hunting", false))
 
 
 static func _targets(s: Object, main: Node, put: Callable) -> void:

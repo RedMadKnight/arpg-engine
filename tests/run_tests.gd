@@ -2194,6 +2194,43 @@ func _near_target_checks() -> void:
 	main._sync_awake()
 	check(main.awake_wanderers.map(func(w: Dictionary) -> int: return w["n"]) == [0, 2, 3, 4],
 			"one dies as two come: both of them are stepped, the dead one is not")
+	# the rows by their pieces, whatever is added, taken out or changed behind their back
+	var herd: Array = []
+	for i in 6:
+		herd.append(Node3D.new())
+	main.wanderers = []
+	for i in 5:
+		main.wanderers.append({"piece": herd[i], "n": i, "asleep": i == 1})
+	main._sync_awake()
+	check(main.row_of(herd[3])["n"] == 3 and main.row_of(herd[5]).is_empty(), "a wanderer's row by its piece")
+	main._take_row(herd[0])
+	main._take_row(herd[3])
+	main.wanderers.append({"piece": herd[5], "n": 5})
+	main._take_row(herd[4])
+	main._take_row(herd[4])
+	var ns := func(list: Array) -> Array: return list.map(func(w: Dictionary) -> int: return w["n"])
+	check(ns.call(main.wanderers) == [1, 2, 5] and main.row_of(herd[5])["n"] == 5 and main.row_of(herd[3]).is_empty(),
+			"rows taken out, in order (%s)" % [ns.call(main.wanderers)])
+	main._sync_awake()
+	check(ns.call(main.awake_wanderers) == [2, 5], "and off those awake (%s)" % [ns.call(main.awake_wanderers)])
+	main.wanderers.remove_at(0)
+	check(main.row_of(herd[1]).is_empty() and main.row_of(herd[2])["n"] == 2, "one taken out otherwise is off too")
+	main.folk = herd.duplicate()
+	herd[2].position = Vector3(main.MARK_REACH * 3.0, 0, 0)
+	main.folk_near = []
+	main.folk_next = -1
+	var was_walker: Variant = main.walker
+	var stood := Node3D.new()
+	main.walker = stood
+	for _i in 8:
+		main._look_for_folk(main.MARK_EVERY / 6.0)
+	check(main.folk_near.size() == 5 and not main.folk_near.has(herd[2]), "the folk near looked for some each frame (%d)" % main.folk_near.size())
+	main.walker = was_walker
+	stood.free()
+	main.folk = []
+	main.folk_near = []
+	for p: Node3D in herd:
+		p.free()
 	main.wanderers = []
 	main._sync_awake()
 	var lens: Camera3D = (load("res://viewer/orbit_camera.gd") as GDScript).new()
